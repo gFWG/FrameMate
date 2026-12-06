@@ -13,7 +13,7 @@ public:
 private:
     static LRESULT CALLBACK procedure(HWND,UINT,WPARAM,LPARAM);
     void addIcon();
-    void menu(POINT);
+    void menu(std::optional<POINT> anchor = std::nullopt);
     DesktopViewModel& model_;
     HWND hwnd_{};
     HICON icon_{};

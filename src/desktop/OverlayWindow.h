@@ -23,6 +23,7 @@ private:
     void followScreen(QScreen*);
     DesktopViewModel& model_;
     QTimer layoutTimer_;
+    bool inSizeMove_{};
     QMetaObject::Connection screenGeometry_;
 };
 }

@@ -13,9 +13,11 @@ public:
     void powerChange(WPARAM kind);
 private:
     void unavailable();
+    void publish(bool available);
     std::function<void(core::SessionInput)> send_;
     DesktopQuery query_;
     QTimer retry_;
+    std::optional<bool> published_;
     HWND hwnd_{};
     DWORD session_{};
     bool registered_{}, haveSession_{};

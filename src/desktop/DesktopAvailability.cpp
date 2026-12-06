@@ -33,6 +33,7 @@ void DesktopAvailability::attach(HWND hwnd) {
     retry_.stop();
     if (registered_) WTSUnRegisterSessionNotification(hwnd_);
     registered_ = false;
+    published_.reset();
     hwnd_ = hwnd;
     refresh();
 }
@@ -41,13 +42,18 @@ void DesktopAvailability::refresh() {
     if (!haveSession_) haveSession_ = ProcessIdToSessionId(GetCurrentProcessId(),&session_);
     if (!registered_) registered_ = WTSRegisterSessionNotification(hwnd_,NOTIFY_FOR_THIS_SESSION);
     auto state = (registered_ && haveSession_) ? query_() : std::nullopt;
-    send_(DesktopAvailable{state.value_or(false)});
+    publish(state.value_or(false));
     if (state) retry_.stop();
     else retry_.start(1500);
 }
 void DesktopAvailability::unavailable() {
     retry_.stop();
-    send_(DesktopAvailable{false});
+    publish(false);
+}
+void DesktopAvailability::publish(bool available) {
+    if (published_ == available) return;
+    published_ = available;
+    send_(DesktopAvailable{available});
 }
 void DesktopAvailability::sessionChange(WPARAM kind, DWORD session) {
     if (!haveSession_ || session != session_) return;
@@ -59,6 +65,18 @@ void DesktopAvailability::sessionChange(WPARAM kind, DWORD session) {
     }
 }
 void DesktopAvailability::powerChange(WPARAM kind) {
-    if (kind == PBT_APMSUSPEND) { retry_.stop(); send_(Sleep{}); }
-    if (kind == PBT_APMRESUMEAUTOMATIC || kind == PBT_APMRESUMESUSPEND) send_(Resume{});
+    switch (kind) {
+    case PBT_APMSUSPEND:
+        retry_.stop();
+        published_.reset();
+        send_(Sleep{});
+        break;
+    case PBT_APMRESUMEAUTOMATIC:
+        published_.reset();
+        send_(Resume{}); // The controller invalidates its desktop state and requests a query.
+        break;
+    case PBT_APMRESUMESUSPEND:
+        refresh(); // User activity can follow an already completed automatic wake.
+        break;
+    }
 }

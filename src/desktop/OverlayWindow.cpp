@@ -38,9 +38,11 @@ bool OverlayWindow::initialize() {
     layout();
     return true;
 }
-void OverlayWindow::layoutLater() { layoutTimer_.start(0); }
+void OverlayWindow::layoutLater() {
+    if (!inSizeMove_) layoutTimer_.start(0);
+}
 void OverlayWindow::layout() {
-    if (!rootObject() || !screen()) return;
+    if (inSizeMove_ || !rootObject() || !screen()) return;
     const auto work = screen()->availableGeometry();
     const int w = std::clamp(width(), std::min(260,work.width()),work.width());
     const int h = std::clamp(qCeil(rootObject()->property("desiredHeight").toDouble()),
@@ -55,6 +57,7 @@ myasr::core::Geometry OverlayWindow::placement() const {
             double(work.bottom()-geometry().bottom()),double(width())};
 }
 void OverlayWindow::restoreGeometry(const core::Geometry& g) {
+    if (inSizeMove_) return; // The user is already choosing a placement.
     auto* target = QGuiApplication::primaryScreen();
     for (auto* candidate : QGuiApplication::screens())
         if (candidate->name().toStdString()==g.screenName) target = candidate;
@@ -84,7 +87,11 @@ bool OverlayWindow::event(QEvent* e) {
 bool OverlayWindow::nativeEvent(const QByteArray& kind, void* message, qintptr* result) {
     auto* msg = static_cast<MSG*>(message);
     if (msg->message == WM_MOUSEACTIVATE) { *result = MA_NOACTIVATE; return true; }
-    if (msg->message == WM_EXITSIZEMOVE) {
+    if (msg->message == WM_ENTERSIZEMOVE) {
+        inSizeMove_ = true;
+        layoutTimer_.stop();
+    } else if (msg->message == WM_EXITSIZEMOVE) {
+        inSizeMove_ = false;
         layout();
         emit placementChanged();
     }

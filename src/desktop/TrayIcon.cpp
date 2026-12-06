@@ -55,7 +55,7 @@ void TrayIcon::refresh() {
     StringCchCopyNW(data_.szTip,ARRAYSIZE(data_.szTip),tip.c_str(),ARRAYSIZE(data_.szTip)-1);
     Shell_NotifyIconW(NIM_MODIFY,&data_);
 }
-void TrayIcon::menu(POINT point) {
+void TrayIcon::menu(std::optional<POINT> anchor) {
     auto view = model_.view();
     HMENU popup = CreatePopupMenu();
     if (!popup) return;
@@ -71,7 +71,8 @@ void TrayIcon::menu(POINT point) {
     entry(DesktopViewModel::ToggleVisible,view.value("visible").toBool()?L"隐藏浮窗":L"显示浮窗");
     entry(DesktopViewModel::Settings,L"设置");
     entry(DesktopViewModel::Quit,L"退出");
-    if (point.x == -1 && point.y == -1) {
+    POINT point = anchor.value_or(POINT{});
+    if (!anchor) {
         NOTIFYICONIDENTIFIER id{sizeof(id),hwnd_,data_.uID};
         RECT rect{};
         if (SUCCEEDED(Shell_NotifyIconGetRect(&id,&rect))) point = {rect.left,rect.top};
@@ -82,6 +83,8 @@ void TrayIcon::menu(POINT point) {
     PostMessageW(hwnd_,WM_NULL,0,0);
     DestroyMenu(popup);
     if (cmd) model_.command(cmd);
+    if (cmd != DesktopViewModel::Settings && cmd != DesktopViewModel::Quit)
+        Shell_NotifyIconW(NIM_SETFOCUS,&data_);
 }
 LRESULT CALLBACK TrayIcon::procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     auto* self = reinterpret_cast<TrayIcon*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
@@ -93,8 +96,10 @@ LRESULT CALLBACK TrayIcon::procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     if (self->taskbarCreated_ && msg == self->taskbarCreated_) { self->addIcon(); return 0; }
     switch (msg) {
     case callbackMessage:
-        if (LOWORD(lp)==WM_CONTEXTMENU || LOWORD(lp)==NIN_KEYSELECT || LOWORD(lp)==NIN_SELECT)
-            self->menu({GET_X_LPARAM(wp),GET_Y_LPARAM(wp)});
+        if (LOWORD(lp)==WM_CONTEXTMENU)
+            self->menu(); // Version 4 supplies no coordinates for this notification.
+        else if (LOWORD(lp)==NIN_KEYSELECT || LOWORD(lp)==NIN_SELECT)
+            self->menu(POINT{GET_X_LPARAM(wp),GET_Y_LPARAM(wp)});
         return 0;
     case WM_WTSSESSION_CHANGE: self->desktop_.sessionChange(wp,DWORD(lp)); return 0;
     case WM_POWERBROADCAST: self->desktop_.powerChange(wp); return TRUE;

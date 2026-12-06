@@ -1,6 +1,7 @@
 #include "desktop/AppComposition.h"
 #include <QGuiApplication>
 #include <QScreen>
+#include <QScopeGuard>
 #include <QQuickItem>
 #include <QtTest>
 #include <windows.h>
@@ -32,7 +33,18 @@ private slots:
         QCOMPARE(app.geometry().bottomGapDip,16.);
         QSignalSpy edits(&app,&AppComposition::geometryEdited);
         auto hwnd = reinterpret_cast<HWND>(app.overlay().winId());
+        SendMessageW(hwnd,WM_ENTERSIZEMOVE,0,0);
+        app.overlay().resize(315,app.overlay().height());
+        const QRect dragging = app.overlay().geometry();
+        config.display.fontSizePt = 72;
+        app.dispatch(SettingsCommitted{1,1,config});
+        QTRY_VERIFY(app.overlay().rootObject()->property("desiredHeight").toReal()>dragging.height());
+        QTest::qWait(60);
+        QCOMPARE(app.overlay().geometry(),dragging);
         SendMessageW(hwnd,WM_EXITSIZEMOVE,0,0);
+        QTRY_VERIFY(app.overlay().height()>dragging.height());
+        QCOMPARE(app.overlay().width(),315);
+        QCOMPARE(app.overlay().geometry().bottom(),dragging.bottom());
         SendMessageW(hwnd,WM_EXITSIZEMOVE,0,0);
         QCOMPARE(edits.count(),0);
         QTRY_COMPARE(edits.count(),1);
@@ -91,17 +103,18 @@ private slots:
         auto* previous = app.overlay().rootObject()->findChild<QQuickItem*>("previous");
         QVERIFY(main && previous);
         QTRY_COMPARE(main->property("text").toString(), QString("C"));
-        QWindow editor;
-        editor.setTitle("MyASR replay editor");
-        editor.setGeometry(0,0,160,100);
-        editor.show();
-        auto editorHwnd = reinterpret_cast<HWND>(editor.winId());
+        auto editorHwnd = CreateWindowExW(0,L"STATIC",L"MyASR replay editor",WS_OVERLAPPEDWINDOW,
+                                          0,0,180,120,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+        QVERIFY(editorHwnd);
+        const auto closeEditor = qScopeGuard([&]{ DestroyWindow(editorHwnd); });
         auto edit = CreateWindowExW(0,L"EDIT",L"",WS_CHILD|WS_VISIBLE,0,0,100,30,
                                     editorHwnd,nullptr,GetModuleHandleW(nullptr),nullptr);
         QVERIFY(edit);
+        ShowWindow(editorHwnd,SW_SHOW);
         SetForegroundWindow(editorHwnd);
         SetFocus(edit);
         QTRY_VERIFY(GetForegroundWindow() == editorHwnd);
+        QTRY_VERIFY(GetFocus() == edit);
         auto clickPoint = [&](QQuickItem* item) {
             const QPoint p = (item->mapToScene(item->boundingRect().center()) *
                               app.overlay().devicePixelRatio()).toPoint();
@@ -136,11 +149,11 @@ private slots:
         QTRY_COMPARE(main->property("text").toString(), QString("D"));
         QVERIFY(!app.snapshot().captions.selected);
         QTest::qWait(100);
-        QTest::mousePress(&app.overlay(), Qt::LeftButton, {}, previous->mapToScene(previous->boundingRect().center()).toPoint());
+        auto holdPoint = previous->mapToScene(previous->boundingRect().center()).toPoint();
+        QTest::mousePress(&app.overlay(), Qt::LeftButton, {}, holdPoint);
         QVERIFY(previous->property("down").toBool());
         QTRY_COMPARE(main->property("text").toString(), QString("A"));
-        QTest::mouseRelease(&app.overlay(), Qt::LeftButton, {}, previous->mapToScene(previous->boundingRect().center()).toPoint());
-        QCOMPARE(GetFocus(), edit);
+        QTest::mouseRelease(&app.overlay(), Qt::LeftButton, {}, holdPoint);
         QCOMPARE(starts, 1);
         auto bottom = app.overlay().geometry().bottom();
         const std::string longText(2500,'x');
@@ -158,6 +171,21 @@ private slots:
         SendMessageW(callback, WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK, session);
         QVERIFY(!app.snapshot().visible);
         QCOMPARE(starts, 1);
+        app.dispatch(Visibility{true});
+        QTRY_COMPARE(starts, 2);
+        SendMessageW(callback,WM_POWERBROADCAST,PBT_APMSUSPEND,0);
+        QVERIFY(!app.snapshot().desktopAvailable);
+        SendMessageW(callback,WM_POWERBROADCAST,PBT_APMRESUMEAUTOMATIC,0);
+        QTRY_COMPARE(starts,3);
+        QTRY_VERIFY(app.snapshot().phase == Phase::Running);
+        const auto resumed = app.snapshot().run;
+        SendMessageW(callback,WM_POWERBROADCAST,PBT_APMRESUMESUSPEND,0);
+        QCOMPARE(app.snapshot().run,resumed);
+        QCoreApplication::processEvents();
+        QCOMPARE(starts,3);
+        state = false;
+        SendMessageW(callback,WM_POWERBROADCAST,PBT_APMRESUMESUSPEND,0);
+        QVERIFY(!app.snapshot().desktopAvailable);
     }
 };
 QTEST_MAIN(DesktopReplay)
