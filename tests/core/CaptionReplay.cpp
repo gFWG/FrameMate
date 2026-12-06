@@ -238,6 +238,100 @@ void protocolFaultsStopAdmission()
           "buffered finals accept identical retries but reject conflicting authority");
 }
 
+void bufferedGapRejectsConflictingRetry()
+{
+    for (const bool changeEpoch : {false, true}) {
+        Replay replay;
+        replay.openTurn(1);
+        replay.openTurn(2);
+        const Gap timeout{{firstRun, 2}, final(firstRun, 2, "").sourceSpan, GapReason::Timeout};
+        check(replay.captions.accept(timeout).status == CaptionStatus::Accepted,
+              "Gap 2 waits for Open 1 to settle");
+        check(replay.captions.accept(timeout).status == CaptionStatus::Ignored,
+              "an exact retry of the buffered Gap is idempotent");
+
+        auto conflict = timeout;
+        if (changeEpoch) {
+            ++conflict.sourceSpan->epoch;
+        } else {
+            ++conflict.sourceSpan->endFrame;
+        }
+        const auto result = replay.captions.accept(conflict);
+        check(result.status == CaptionStatus::ProtocolError
+                  && result.gapReason == GapReason::ProtocolViolation,
+              changeEpoch ? "a buffered Gap retry crossing the source epoch must fault the run"
+                          : "a buffered Gap retry with a changed end frame must fault the run");
+        check(replay.finish(1, "late").status == CaptionStatus::Ignored
+                  && replay.history.entries().empty(),
+              "protocol conflict closes further result admission");
+    }
+}
+
+void bufferedAlternateTerminalRejectsCrossEpoch()
+{
+    for (const bool finalFirst : {false, true}) {
+        Replay replay;
+        replay.openTurn(1);
+        replay.openTurn(2);
+        auto success = final(firstRun, 2, "received");
+        Gap timeout{{firstRun, 2}, success.sourceSpan, GapReason::Timeout};
+        CaptionResult rejected;
+        if (finalFirst) {
+            replay.captions.accept(success);
+            ++timeout.sourceSpan->epoch;
+            rejected = replay.captions.accept(timeout);
+        } else {
+            replay.captions.accept(timeout);
+            ++success.sourceSpan.epoch;
+            rejected = replay.captions.accept(success);
+        }
+        check(rejected.status == CaptionStatus::ProtocolError,
+              finalFirst ? "reject a cross-epoch Gap even after a buffered Final"
+                         : "reject a cross-epoch Final even after a buffered Gap");
+    }
+}
+
+void timeoutAndSuccessKeepFirstTerminal()
+{
+    for (const bool finalFirst : {false, true}) {
+        Replay replay;
+        replay.openTurn(1);
+        replay.openTurn(2);
+        const auto success = final(firstRun, 2, "received");
+        const Gap timeout{{firstRun, 2}, success.sourceSpan, GapReason::Timeout};
+        const auto first = finalFirst ? replay.captions.accept(success) : replay.captions.accept(timeout);
+        const auto second = finalFirst ? replay.captions.accept(timeout) : replay.captions.accept(success);
+        check(first.status == CaptionStatus::Accepted && second.status == CaptionStatus::Ignored,
+              "a valid timeout and success racing on the same turn honor the first terminal");
+        replay.finish(1, "previous");
+        const auto& entries = replay.history.entries();
+        check(entries.size() == (finalFirst ? 2u : 1u)
+                  && entries.back().origin.seq == (finalFirst ? 2u : 1u),
+              "only a valid Final that wins the race can enter history");
+    }
+}
+
+void gapReleasesSuccessorOnce()
+{
+    Replay replay;
+    replay.openTurn(1);
+    replay.openTurn(2);
+    replay.finish(2, "received out of order");
+    check(replay.history.entries().empty(), "Final 2 is buffered before Gap 1");
+    const auto timeout = replay.captions.accept(Gap{{firstRun, 1}, std::nullopt, GapReason::Timeout});
+    const auto& entries = replay.history.entries();
+    check(timeout.status == CaptionStatus::Accepted && timeout.gapReason == GapReason::Timeout
+              && timeout.annotationCandidates == std::vector<HistoryId>{{1}}
+              && entries.size() == 1 && entries.front().origin.seq == 2,
+          "Gap 1 reports Timeout and releases Final 2 without allocating its own HistoryId");
+    auto crossed = final(firstRun, 1, "late");
+    ++crossed.sourceSpan.epoch;
+    check(replay.captions.accept(crossed).status == CaptionStatus::Ignored
+              && replay.finish(2, "received out of order").status == CaptionStatus::Ignored
+              && entries.size() == 1,
+          "released turns are ignored before validation and cannot append again");
+}
+
 void openLimitPreservesPendingFinal()
 {
     Replay replay;
@@ -327,6 +421,10 @@ constexpr Case cases[] = {
     {"text_limits", limitsAndPunctuation},
     {"fault_settlement", faultSettlesBeforeRetirement},
     {"protocol_faults", protocolFaultsStopAdmission},
+    {"buffered_gap_conflict", bufferedGapRejectsConflictingRetry},
+    {"buffered_terminal_epoch", bufferedAlternateTerminalRejectsCrossEpoch},
+    {"terminal_race", timeoutAndSuccessKeepFirstTerminal},
+    {"gap_release", gapReleasesSuccessorOnce},
     {"open_limit", openLimitPreservesPendingFinal},
     {"versioned_annotations", versionedAnnotations},
     {"retained_annotation_candidates", releaseSchedulesOnlyRetainedEntries},

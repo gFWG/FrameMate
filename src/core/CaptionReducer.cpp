@@ -215,6 +215,12 @@ CaptionResult CaptionReducer::handle(Final event)
         return {};
     }
     auto& row = run_->rows[*index];
+    const auto& begin = row.registration.sourceBegin;
+    if (!validSpan(event.sourceSpan) || !sameCoordinates(begin, event.sourceSpan)
+        || begin.frame != event.sourceSpan.beginFrame) {
+        return failRun(CaptionStatus::ProtocolError, GapReason::ProtocolViolation);
+    }
+
     if (const auto* final = std::get_if<FinalText>(&row.state)) {
         if (final->event != event) {
             return failRun(CaptionStatus::ProtocolError, GapReason::ProtocolViolation);
@@ -223,12 +229,6 @@ CaptionResult CaptionReducer::handle(Final event)
     }
     if (std::holds_alternative<Gap>(row.state)) {
         return {};
-    }
-
-    const auto& begin = row.registration.sourceBegin;
-    if (!validSpan(event.sourceSpan) || !sameCoordinates(begin, event.sourceSpan)
-        || begin.frame != event.sourceSpan.beginFrame) {
-        return failRun(CaptionStatus::ProtocolError, GapReason::ProtocolViolation);
     }
     if (event.authoritativeUtf8.size() > maxCaptionTextBytes) {
         return handle(Gap{event.turn, event.sourceSpan, GapReason::TextLimit});
@@ -256,14 +256,21 @@ CaptionResult CaptionReducer::handle(Gap event)
         return {};
     }
     auto& row = run_->rows[*index];
-    if (!std::holds_alternative<OpenText>(row.state)) {
-        return {};
-    }
     const auto& begin = row.registration.sourceBegin;
     if (event.sourceSpan
         && (!validSpan(*event.sourceSpan) || !sameCoordinates(begin, *event.sourceSpan)
             || event.sourceSpan->beginFrame < begin.frame)) {
         return failRun(CaptionStatus::ProtocolError, GapReason::ProtocolViolation);
+    }
+
+    if (const auto* previous = std::get_if<Gap>(&row.state)) {
+        if (previous->sourceSpan != event.sourceSpan || previous->reason != event.reason) {
+            return failRun(CaptionStatus::ProtocolError, GapReason::ProtocolViolation);
+        }
+        return {};
+    }
+    if (std::holds_alternative<FinalText>(row.state)) {
+        return {};
     }
     const auto reason = event.reason;
     row.state = std::move(event);

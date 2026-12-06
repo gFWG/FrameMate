@@ -29,6 +29,10 @@ if(BUILD_TESTING)
         text_limits
         fault_settlement
         protocol_faults
+        buffered_gap_conflict
+        buffered_terminal_epoch
+        terminal_race
+        gap_release
         open_limit
         versioned_annotations
         retained_annotation_candidates
