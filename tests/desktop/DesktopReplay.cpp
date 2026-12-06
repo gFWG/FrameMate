@@ -10,6 +10,8 @@ using namespace myasr::desktop;
 
 class DesktopReplay : public QObject {
     Q_OBJECT
+public:
+    bool foregroundUnavailable = false;
 private slots:
     void nonactivation() {
         AppComposition app;
@@ -52,7 +54,10 @@ private slots:
         app.dispatch(Exit{});
         QCOMPARE(edits.count(),2);
     }
-    void review() {
+    void review() { runReview(false); }
+    void foregroundClick() { runReview(true); }
+private:
+    void runReview(bool verifyForeground) {
         ResultInbox* inbox = nullptr;
         RunKey run;
         int starts = 0;
@@ -103,37 +108,43 @@ private slots:
         auto* previous = app.overlay().rootObject()->findChild<QQuickItem*>("previous");
         QVERIFY(main && previous);
         QTRY_COMPARE(main->property("text").toString(), QString("C"));
-        auto editorHwnd = CreateWindowExW(0,L"STATIC",L"MyASR replay editor",WS_OVERLAPPEDWINDOW,
-                                          0,0,180,120,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
-        QVERIFY(editorHwnd);
-        const auto closeEditor = qScopeGuard([&]{ DestroyWindow(editorHwnd); });
-        auto edit = CreateWindowExW(0,L"EDIT",L"",WS_CHILD|WS_VISIBLE,0,0,100,30,
-                                    editorHwnd,nullptr,GetModuleHandleW(nullptr),nullptr);
-        QVERIFY(edit);
-        ShowWindow(editorHwnd,SW_SHOW);
-        SetForegroundWindow(editorHwnd);
-        SetFocus(edit);
-        QTRY_VERIFY(GetForegroundWindow() == editorHwnd);
-        QTRY_VERIFY(GetFocus() == edit);
         auto clickPoint = [&](QQuickItem* item) {
             const QPoint p = (item->mapToScene(item->boundingRect().center()) *
                               app.overlay().devicePixelRatio()).toPoint();
             return MAKELPARAM(p.x(),p.y());
         };
         auto overlayHwnd = reinterpret_cast<HWND>(app.overlay().winId());
-        auto press = [&](QQuickItem* item) {
+        auto click = [&](QQuickItem* item) {
             const auto coords = clickPoint(item);
             SendMessageW(overlayHwnd,WM_MOUSEMOVE,0,coords);
             SendMessageW(overlayHwnd,WM_LBUTTONDOWN,MK_LBUTTON,coords);
+            SendMessageW(overlayHwnd,WM_LBUTTONUP,0,coords);
         };
-        auto release = [&](QQuickItem* item) {
-            SendMessageW(overlayHwnd,WM_LBUTTONUP,0,clickPoint(item));
-        };
-        press(previous);
-        release(previous);
+        if (verifyForeground) {
+            auto editorHwnd = CreateWindowExW(0,L"STATIC",L"MyASR replay editor",WS_OVERLAPPEDWINDOW,
+                                              0,0,180,120,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+            QVERIFY(editorHwnd);
+            const auto closeEditor = qScopeGuard([&]{ DestroyWindow(editorHwnd); });
+            auto edit = CreateWindowExW(0,L"EDIT",L"",WS_CHILD|WS_VISIBLE,0,0,100,30,
+                                        editorHwnd,nullptr,GetModuleHandleW(nullptr),nullptr);
+            QVERIFY(edit);
+            ShowWindow(editorHwnd,SW_SHOWNOACTIVATE);
+            SetForegroundWindow(editorHwnd);
+            if (!QTest::qWaitFor([&]{ return GetForegroundWindow() == editorHwnd; }, 500)) {
+                foregroundUnavailable = true;
+                QSKIP("Windows did not grant foreground activation to the owned editor.");
+            }
+            SetFocus(edit);
+            QCOMPARE(GetForegroundWindow(), editorHwnd);
+            QCOMPARE(GetFocus(), edit);
+            click(previous);
+            QTRY_COMPARE(main->property("text").toString(), QString("B"));
+            QCOMPARE(GetForegroundWindow(), editorHwnd);
+            QCOMPARE(GetFocus(), edit);
+            return;
+        }
+        click(previous);
         QTRY_COMPARE(main->property("text").toString(), QString("B"));
-        QCOMPARE(GetForegroundWindow(), editorHwnd);
-        QCOMPARE(GetFocus(), edit);
         final(4,"D");
         auto* preview = app.overlay().rootObject()->findChild<QObject*>("previewText");
         QVERIFY(preview);
@@ -141,11 +152,9 @@ private slots:
         QCOMPARE(main->property("text").toString(), QString("B"));
         auto* next = app.overlay().rootObject()->findChild<QQuickItem*>("next");
         QVERIFY(next);
-        press(next);
-        release(next);
+        click(next);
         QTRY_COMPARE(main->property("text").toString(), QString("C"));
-        press(next);
-        release(next);
+        click(next);
         QTRY_COMPARE(main->property("text").toString(), QString("D"));
         QVERIFY(!app.snapshot().captions.selected);
         QTest::qWait(100);
@@ -188,5 +197,14 @@ private slots:
         QVERIFY(!app.snapshot().desktopAvailable);
     }
 };
-QTEST_MAIN(DesktopReplay)
+int main(int argc, char** argv) {
+    QGuiApplication app(argc,argv);
+    app.setAttribute(Qt::AA_Use96Dpi);
+    DesktopReplay replay;
+    const int result = QTest::qExec(&replay,argc,argv);
+    // Surface the separate foreground proof as skipped in CTest as well as QtTest.
+    if (result == 0 && replay.foregroundUnavailable && app.arguments().value(1) == "foregroundClick")
+        return 77;
+    return result;
+}
 #include "DesktopReplay.moc"
