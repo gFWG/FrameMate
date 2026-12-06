@@ -56,9 +56,12 @@ private:
         bool visible;
     };
 
+    // A rejected Final settles as a gap without keeping its invalid text.
+    struct RejectedFinal {};
+
     struct Row {
         Open registration;
-        std::variant<OpenText, FinalText, Gap> state{OpenText{}};
+        std::variant<OpenText, FinalText, Gap, RejectedFinal> state{OpenText{}};
     };
 
     struct RunState {

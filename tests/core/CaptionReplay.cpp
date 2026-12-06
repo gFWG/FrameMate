@@ -167,6 +167,10 @@ void limitsAndPunctuation()
     const auto oversized = replay.finish(2, std::string(65537, 'x'));
     check(oversized.status == CaptionStatus::Accepted && oversized.gapReason == GapReason::TextLimit,
           "an oversized final settles as a reported Gap");
+    const Gap competingTimeout{{firstRun, 2}, final(firstRun, 2, "").sourceSpan, GapReason::Timeout};
+    const auto lateTimeout = replay.captions.accept(competingTimeout);
+    check(lateTimeout.status == CaptionStatus::Ignored && !lateTimeout.gapReason,
+          "a timeout racing an oversized buffered Final does not fault the run or settle again");
     const auto legal = replay.finish(1, std::string(65536, 'x'));
     check(legal.status == CaptionStatus::Accepted && replay.history.entries().size() == 1
               && replay.history.entries().front().originalUtf8.size() == 65536,

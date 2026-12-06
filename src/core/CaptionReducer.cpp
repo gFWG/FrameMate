@@ -227,15 +227,17 @@ CaptionResult CaptionReducer::handle(Final event)
         }
         return {};
     }
-    if (std::holds_alternative<Gap>(row.state)) {
+    if (!std::holds_alternative<OpenText>(row.state)) {
         return {};
     }
     if (event.authoritativeUtf8.size() > maxCaptionTextBytes) {
-        return handle(Gap{event.turn, event.sourceSpan, GapReason::TextLimit});
+        row.state = RejectedFinal{};
+        return release(GapReason::TextLimit);
     }
     const auto kind = classifyText(event.authoritativeUtf8);
     if (kind == TextKind::Invalid) {
-        return handle(Gap{event.turn, event.sourceSpan, GapReason::InvalidText});
+        row.state = RejectedFinal{};
+        return release(GapReason::InvalidText);
     }
     const bool visible = kind == TextKind::Visible;
     if (visible) {
@@ -269,7 +271,7 @@ CaptionResult CaptionReducer::handle(Gap event)
         }
         return {};
     }
-    if (std::holds_alternative<FinalText>(row.state)) {
+    if (!std::holds_alternative<OpenText>(row.state)) {
         return {};
     }
     const auto reason = event.reason;
