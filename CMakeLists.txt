@@ -9,6 +9,8 @@ endif()
 include(CTest)
 
 add_library(myasr_core STATIC
+    src/core/SessionController.cpp
+    src/core/ResultInbox.cpp
     src/core/CaptionReducer.cpp
     src/core/HistoryStore.cpp
 )
@@ -40,5 +42,14 @@ if(BUILD_TESTING)
     )
         add_test(NAME core.caption.${replay_case} COMMAND caption_replay ${replay_case})
         set_tests_properties(core.caption.${replay_case} PROPERTIES LABELS core)
+    endforeach()
+
+    add_executable(session_replay tests/core/SessionReplay.cpp)
+    target_link_libraries(session_replay PRIVATE myasr_core)
+    target_compile_options(session_replay PRIVATE /W4 /permissive- /utf-8)
+    foreach(replay_case IN ITEMS readiness deadline pause_drain settings_recovery capacity
+            event_limit tail_history wake_exit concurrent_stop partial_prepare ordered_drafts)
+        add_test(NAME core.session.${replay_case} COMMAND session_replay ${replay_case})
+        set_tests_properties(core.session.${replay_case} PROPERTIES LABELS session)
     endforeach()
 endif()

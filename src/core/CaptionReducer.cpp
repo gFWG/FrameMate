@@ -93,6 +93,11 @@ RunKey runOf(const StreamGap& event)
 
 }  // namespace
 
+bool validCaptionUtf8(std::string_view text)
+{
+    return classifyText(text) != TextKind::Invalid;
+}
+
 std::optional<std::size_t> CaptionReducer::RunState::rowIndex(std::uint64_t seq) const
 {
     if (rows.empty() || seq < rows.front().registration.turn.seq || seq > lastOpened) {

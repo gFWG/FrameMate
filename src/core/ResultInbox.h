@@ -1,0 +1,64 @@
+#pragma once
+
+#include "core/SessionEvents.h"
+
+#include <condition_variable>
+#include <deque>
+#include <map>
+#include <mutex>
+
+namespace myasr::core {
+
+struct Drained { RunKey run; };
+struct DrainExpired { RunKey run; };
+using Delivery = std::variant<CaptionEvent, Drained, DrainExpired, SessionInput>;
+
+// Shared by producers and the single UI consumer. Callbacks inside admission operations
+// only enqueue or initiate asynchronous work. They must not block or re-enter this object.
+class ResultInbox {
+public:
+    static constexpr std::size_t eventLimit = 256, batchLimit = 32;
+    ResultInbox(Clock clock, std::function<void()> wake);
+    bool publishCapture(RunKey, SourcePosition cutoff, const std::function<void()>& enqueue);
+    bool initiatePreparation(RunKey, const std::function<void()>& initiate);
+    bool claimCaptureStart(RunKey);
+    bool initiateAudio(RunKey, const std::function<void()>& initiate);
+    bool publish(CaptionEvent);
+    using EndPublisher = std::function<void(std::optional<SourcePosition>)>;
+    bool captureEnd(RunKey, const EndPublisher&);
+    bool endOfInput(RunKey, const EndPublisher&);
+    bool drained(RunKey);
+    void checkDeadline(RunKey);
+    // Reliable worker notifications, including file receipts. Worker threads only:
+    // backpressure sleeps until the UI takes a batch. Keep pumping until owners exit.
+    void post(SessionInput);
+
+private:
+    friend class SessionController;
+    void prepare(RunKey);
+    void start(RunKey);
+    TimePoint freeze(RunKey);
+    void revoke(RunKey);
+    std::vector<Delivery> takeBatch();
+    void enqueue(Delivery, std::unique_lock<std::mutex>&);
+    bool allow(RunKey, std::unique_lock<std::mutex>&);
+    void interrupt(RunKey, GapReason, std::unique_lock<std::mutex>&);
+    Clock clock_;
+    std::function<void()> wake_;
+    std::mutex mutex_;
+    std::condition_variable space_;
+    std::deque<Delivery> queue_;
+    std::size_t reservedTerminals() const;
+    bool startClaimed_{};
+    bool wakePending_{};
+    std::optional<RunKey> run_;
+    std::optional<TimePoint> deadline_;
+    std::optional<SourcePosition> cutoff_;
+    enum class Tail { Preparing, Capturing, Frozen, CaptureEnded, InputEnded, Closed };
+    Tail tail_ = Tail::Closed;
+    struct TurnAdmission { bool terminal{}, draftsFrozen{}; std::optional<std::uint64_t> revision; };
+    std::map<std::uint64_t, TurnAdmission> turns_;
+    std::uint64_t released_{};
+};
+
+}  // namespace myasr::core

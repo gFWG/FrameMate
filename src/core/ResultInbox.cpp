@@ -1,0 +1,252 @@
+#include "core/ResultInbox.h"
+
+#include <algorithm>
+#include <type_traits>
+#include <utility>
+
+namespace myasr::core {
+namespace {
+const Draft* queuedDraft(const Delivery& delivery)
+{
+    auto* caption = std::get_if<CaptionEvent>(&delivery);
+    return caption ? std::get_if<Draft>(caption) : nullptr;
+}
+}
+
+ResultInbox::ResultInbox(Clock clock, std::function<void()> wake)
+    : clock_(std::move(clock)), wake_(std::move(wake)) {}
+
+void ResultInbox::enqueue(Delivery event, std::unique_lock<std::mutex>& lock)
+{
+    queue_.push_back(std::move(event));
+    if (!std::exchange(wakePending_, true)) {
+        lock.unlock();
+        wake_();
+    }
+}
+
+void ResultInbox::prepare(RunKey run)
+{
+    std::lock_guard lock(mutex_);
+    run_ = run;
+    cutoff_.reset();
+    deadline_.reset();
+    released_ = 0;
+    turns_.clear();
+    tail_ = Tail::Preparing;
+    startClaimed_ = false;
+}
+
+void ResultInbox::start(RunKey run)
+{
+    std::lock_guard lock(mutex_);
+    if (run_ == run && tail_ == Tail::Preparing) tail_ = Tail::Capturing;
+}
+
+TimePoint ResultInbox::freeze(RunKey run)
+{
+    std::lock_guard lock(mutex_);
+    if (run_ == run && tail_ == Tail::Capturing) {
+        deadline_ = clock_() + drainInterval;
+        tail_ = Tail::Frozen;
+    }
+    // A fault may already be ordered in front of the UI's save command.
+    return deadline_.value_or(clock_());
+}
+
+void ResultInbox::revoke(RunKey run)
+{
+    std::lock_guard lock(mutex_);
+    if (run_ != run) return;
+    tail_ = Tail::Closed;
+    run_.reset();
+    deadline_.reset();
+    turns_.clear();
+    // Worker/file receipts are independent of transcription result admission.
+    std::erase_if(queue_, [](const Delivery& d){ return !std::holds_alternative<SessionInput>(d); });
+    space_.notify_all();
+}
+
+bool ResultInbox::allow(RunKey run, std::unique_lock<std::mutex>& lock)
+{
+    if (run_ != run || tail_ == Tail::Preparing || tail_ == Tail::Closed) return false;
+    if (deadline_ && clock_() >= *deadline_) {
+        tail_ = Tail::Closed;
+        enqueue(DrainExpired{run}, lock);
+        return false;
+    }
+    return true;
+}
+
+bool ResultInbox::publishCapture(RunKey run, SourcePosition cutoff, const std::function<void()>& enqueuePacket)
+{
+    std::lock_guard lock(mutex_);
+    if (run_ != run || tail_ != Tail::Capturing) return false;
+    enqueuePacket();
+    cutoff_ = cutoff;
+    return true;
+}
+
+bool ResultInbox::initiateAudio(RunKey run, const std::function<void()>& initiate)
+{
+    std::unique_lock lock(mutex_);
+    if (!allow(run, lock)) return false;
+    initiate();
+    return true;
+}
+
+bool ResultInbox::captureEnd(RunKey run, const EndPublisher& publishMarker)
+{
+    std::unique_lock lock(mutex_);
+    if (!allow(run, lock) || tail_ != Tail::Frozen) return false;
+    publishMarker(cutoff_);
+    tail_ = Tail::CaptureEnded;
+    return true;
+}
+
+bool ResultInbox::endOfInput(RunKey run, const EndPublisher& publishMarker)
+{
+    std::unique_lock lock(mutex_);
+    if (!allow(run, lock) || tail_ != Tail::CaptureEnded) return false;
+    publishMarker(cutoff_);
+    tail_ = Tail::InputEnded;
+    return true;
+}
+
+bool ResultInbox::drained(RunKey run)
+{
+    std::unique_lock lock(mutex_);
+    if (!allow(run, lock) || tail_ != Tail::InputEnded || !turns_.empty()) return false;
+    tail_ = Tail::Closed;
+    enqueue(Drained{run}, lock);
+    return true;
+}
+
+bool ResultInbox::initiatePreparation(RunKey run, const std::function<void()>& initiate)
+{
+    std::lock_guard lock(mutex_);
+    if (run_ != run || tail_ != Tail::Preparing) return false;
+    initiate();
+    return true;
+}
+
+bool ResultInbox::claimCaptureStart(RunKey run)
+{
+    std::lock_guard lock(mutex_);
+    if (run_ != run || tail_ != Tail::Capturing || startClaimed_) return false;
+    startClaimed_ = true;
+    return true;
+}
+
+std::size_t ResultInbox::reservedTerminals() const
+{
+    if (tail_ == Tail::Closed) return 0;
+    return static_cast<std::size_t>(std::count_if(turns_.begin(), turns_.end(), [](const auto& entry){
+        return !entry.second.terminal;
+    }));
+}
+
+void ResultInbox::checkDeadline(RunKey run)
+{
+    std::unique_lock lock(mutex_);
+    allow(run, lock);
+}
+
+void ResultInbox::interrupt(RunKey run, GapReason reason, std::unique_lock<std::mutex>& lock)
+{
+    tail_ = Tail::Closed;
+    enqueue(CaptionEvent{StreamGap{run, {}, reason}}, lock);
+}
+
+bool ResultInbox::publish(CaptionEvent event)
+{
+    // Annotations are independent of run lifetime. Use the reliable worker lane.
+    if (auto* annotation = std::get_if<Annotated>(&event)) {
+        post(std::move(*annotation));
+        return true;
+    }
+    const TurnKey key = std::visit([](const auto& e) -> TurnKey {
+        if constexpr (requires { e.turn; }) return e.turn;
+        else if constexpr (requires { e.run; }) return {e.run,0};
+        else return {};
+    }, event);
+    std::unique_lock lock(mutex_);
+    if (!allow(key.run,lock)) return false;
+    if (std::holds_alternative<StreamGap>(event)) {
+        tail_ = Tail::Closed;
+        enqueue(std::move(event), lock);
+        return true;
+    }
+    if (key.seq && key.seq <= released_) return true;
+
+    auto it = turns_.find(key.seq);
+    if (std::holds_alternative<Open>(event) && it == turns_.end()) {
+        if (turns_.size() >= maxPendingCaptionTurns) {
+            interrupt(key.run, GapReason::CapacityExceeded, lock);
+            return false;
+        }
+        it = turns_.try_emplace(key.seq).first;
+    }
+    auto sameDraft = [&](const Delivery& d){
+        const auto* draft = queuedDraft(d);
+        return draft && draft->turn == key;
+    };
+    bool terminal = std::holds_alternative<Final>(event) || std::holds_alternative<Gap>(event);
+    if (it != turns_.end()) {
+        auto& row = it->second;
+        if (auto* draft = std::get_if<Draft>(&event)) {
+            if (row.terminal || row.draftsFrozen || (row.revision && draft->revision <= *row.revision)) return true;
+
+            if (draft->completeUtf8.size() > maxCaptionTextBytes) {
+                row.draftsFrozen = true;
+                return true;
+            }
+            if (!validCaptionUtf8(draft->completeUtf8)) return true;
+            row.revision = draft->revision;
+            // Append at the new publication position, never move a revision before a file receipt.
+            std::erase_if(queue_, sameDraft);
+        } else if (terminal) {
+            std::erase_if(queue_, sameDraft);
+            row.terminal = true;
+        }
+    }
+    if (queue_.size() + reservedTerminals() >= eventLimit) {
+        interrupt(key.run, GapReason::CapacityExceeded, lock);
+        return false;
+    }
+    // Oversized finals need only their size class and provenance in the reducer.
+    if (auto* final = std::get_if<Final>(&event); final && final->authoritativeUtf8.size() > maxCaptionTextBytes) {
+        final->authoritativeUtf8 = std::string(maxCaptionTextBytes + 1, ' ');
+    }
+    while (!turns_.empty() && turns_.begin()->first == released_ + 1 && turns_.begin()->second.terminal) {
+        ++released_;
+        turns_.erase(turns_.begin());
+    }
+    enqueue(std::move(event), lock);
+    return true;
+}
+
+void ResultInbox::post(SessionInput event)
+{
+    std::unique_lock lock(mutex_);
+    space_.wait(lock, [&]{ return queue_.size() + reservedTerminals() < eventLimit; });
+    enqueue(std::move(event), lock);
+}
+
+std::vector<Delivery> ResultInbox::takeBatch()
+{
+    std::vector<Delivery> result;
+    std::unique_lock lock(mutex_);
+    while (result.size() < batchLimit && !queue_.empty()) {
+
+        result.push_back(std::move(queue_.front()));
+        queue_.pop_front();
+    }
+    const bool more = !queue_.empty();
+    wakePending_ = more;
+    lock.unlock();
+    space_.notify_all();
+    if (more) wake_();
+    return result;
+}
+}  // namespace myasr::core

@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -58,6 +59,7 @@ struct DictVersion {
     auto operator<=>(const DictVersion&) const = default;
 };
 
+bool validCaptionUtf8(std::string_view text);
 inline constexpr std::size_t maxCaptionTextBytes = 64 * 1024;
 inline constexpr std::size_t maxPendingCaptionTurns = 64;
 
