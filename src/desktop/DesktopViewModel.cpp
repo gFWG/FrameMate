@@ -21,6 +21,8 @@ QString myasr::desktop::sessionStatus(const SessionSnapshot& s) {
         case WaitReason::Model: return QStringLiteral("请在设置中检查模型");
         case WaitReason::Credentials: return QStringLiteral("请在设置中检查密钥");
         case WaitReason::Configuration: return QStringLiteral("请检查配置");
+        case WaitReason::MediaFoundation:
+            return QStringLiteral("请修复 Windows 媒体组件（N 版安装 Media Feature Pack），然后重启 MyASR");
         case WaitReason::Stream: return QStringLiteral("等待音频恢复");
         default: return QStringLiteral("等待就绪");
         }

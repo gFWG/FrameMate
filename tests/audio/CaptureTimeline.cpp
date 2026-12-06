@@ -1,4 +1,7 @@
-#include "audio/CaptureQueue.h"
+#include "audio/WasapiEndpoint.h"
+#include "core/SessionController.h"
+#include <latch>
+#include <thread>
 #include <stdexcept>
 #include <cstdio>
 using namespace myasr::audio;
@@ -6,8 +9,48 @@ static void check(bool ok, const char *what) {
     if (!ok)
         throw std::runtime_error(what);
 }
+void gatedRead(bool freeze) {
+    using namespace myasr::audio::native;
+    SessionController s(std::chrono::steady_clock::now, [] {});
+    SessionSettings cfg;
+    s.dispatch(SettingsLoaded{cfg});
+    s.dispatch(DesktopAvailable{true});
+    const auto run = *s.snapshot().run;
+    s.dispatch(EndpointReady{run, {1, 16000, 1, SampleEncoding::Float, 32, 32, 4, 4}});
+    s.dispatch(ProcessorReady{run});
+    s.dispatch(RouteReady{run});
+    s.dispatch(Started{run});
+    std::latch inQuery(1), resume(1);
+    int reads = 0;
+    PacketResult result{};
+    std::jthread driver([&] {
+        result = readCapturePacket(
+            s.inbox(), run,
+            [&] {
+                inQuery.count_down();
+                resume.wait();
+                return true;
+            },
+            [&] {
+                ++reads;
+                return PacketResult{PacketResult::Status::Data};
+            });
+    });
+    inQuery.wait();
+    if (freeze) {
+        cfg.language = "en";
+        s.dispatch(SettingsCommitted{1, 1, cfg});
+    } else
+        s.dispatch(Visibility{false});
+    resume.count_down();
+    driver.join();
+    check(reads == 0 && result.status == PacketResult::Status::Empty,
+          "retired capture queried size but must not read");
+}
 int main() {
     try {
+        gatedRead(true);
+        gatedRead(false);
         EndpointFormat f{7, 16000, 1, SampleEncoding::SignedPcm, 16, 16, 4, 2};
         CaptureClock c(f);
         auto first = c.locate(100, 32, 400, true, true, 500);

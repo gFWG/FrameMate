@@ -93,6 +93,14 @@ bool ResultInbox::acceptingCapture(RunKey run)
     return run_ == run && tail_ == Tail::Capturing;
 }
 
+bool ResultInbox::readCapture(RunKey run, const std::function<void()>& read)
+{
+    std::lock_guard lock(mutex_);
+    if (run_ != run || tail_ != Tail::Capturing) return false;
+    read();
+    return true;
+}
+
 bool ResultInbox::publishCaptureGap(StreamGap gap)
 {
     std::unique_lock lock(mutex_);

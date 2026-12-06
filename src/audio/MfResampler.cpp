@@ -19,7 +19,7 @@ void check(HRESULT hr, const char *what) {
 template <class T> T load(HMODULE dll, const char *name) {
     auto p = GetProcAddress(dll, name);
     if (!p)
-        throw std::system_error(GetLastError(), std::system_category(), name);
+        throw MediaFoundationUnavailable(GetLastError(), std::system_category(), name);
     return reinterpret_cast<T>(p);
 }
 } // namespace
@@ -39,17 +39,19 @@ struct MfRuntime::Api {
             CoUninitialize();
     }
 };
-MfRuntime::MfRuntime() : api(std::make_unique<Api>()) {
+MfRuntime::MfRuntime(ModuleLoader loader) : api(std::make_unique<Api>()) {
     check(CoInitializeEx(nullptr, COINIT_MULTITHREADED), "audio MTA");
     api->com = true;
-    api->dll = LoadLibraryExW(L"mfplat.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    api->dll = loader ? loader() : LoadLibraryExW(L"mfplat.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!api->dll)
-        throw std::system_error(GetLastError(), std::system_category(), "mfplat");
+        throw MediaFoundationUnavailable(GetLastError(), std::system_category(), "mfplat");
     api->shutdown = load<decltype(api->shutdown)>(api->dll, "MFShutdown");
     api->type = load<decltype(api->type)>(api->dll, "MFCreateMediaType");
     api->sample = load<decltype(api->sample)>(api->dll, "MFCreateSample");
     api->buffer = load<decltype(api->buffer)>(api->dll, "MFCreateAlignedMemoryBuffer");
-    check(load<decltype(&MFStartup)>(api->dll, "MFStartup")(MF_VERSION, MFSTARTUP_FULL), "MFStartup");
+    const auto hr = load<decltype(&MFStartup)>(api->dll, "MFStartup")(MF_VERSION, MFSTARTUP_FULL);
+    if (FAILED(hr))
+        throw MediaFoundationUnavailable(hr, std::system_category(), "MFStartup");
     api->started = true;
 }
 MfRuntime::~MfRuntime() = default;
@@ -60,9 +62,12 @@ struct MfResampler::Impl {
     uint32_t rate;
     uint64_t consumed{};
     Impl(MfRuntime &rt, uint32_t in, uint32_t out) : api(*rt.api), rate(in) {
-        check(CoCreateInstance(CLSID_CResamplerMediaObject, nullptr, CLSCTX_INPROC_SERVER,
-                               IID_PPV_ARGS(&transform)),
-              "audio resampler");
+        const auto hr = CoCreateInstance(CLSID_CResamplerMediaObject, nullptr, CLSCTX_INPROC_SERVER,
+                                         IID_PPV_ARGS(&transform));
+        if (hr == REGDB_E_CLASSNOTREG || hr == CLASS_E_CLASSNOTAVAILABLE || hr == CO_E_DLLNOTFOUND ||
+            hr == HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND) || hr == HRESULT_FROM_WIN32(ERROR_PROC_NOT_FOUND))
+            throw MediaFoundationUnavailable(hr, std::system_category(), "audio resampler");
+        check(hr, "audio resampler");
         auto setType = [&](uint32_t hz, bool input) {
             ComPtr<IMFMediaType> t;
             check(api.type(&t), "media type");

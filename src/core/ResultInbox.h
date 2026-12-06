@@ -21,6 +21,8 @@ public:
     ResultInbox(Clock clock, std::function<void()> wake);
     // Capture-only lanes close at freeze. Already-admitted DSP data uses initiateAudio.
     bool acceptingCapture(RunKey);
+    // One nonblocking driver read, bounded copy and release, serialized with freeze/revoke.
+    bool readCapture(RunKey, const std::function<void()>& read);
     bool publishCaptureGap(StreamGap);
     bool publishCapture(RunKey, SourcePosition cutoff, const std::function<void()>& enqueue);
     bool initiatePreparation(RunKey, const std::function<void()>& initiate);

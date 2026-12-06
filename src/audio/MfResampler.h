@@ -1,12 +1,19 @@
 #pragma once
+#include <windows.h>
+#include <system_error>
 #include <memory>
 #include <vector>
 #include <span>
 #include <cstdint>
 namespace myasr::audio {
+class MediaFoundationUnavailable : public std::system_error {
+  public:
+    using std::system_error::system_error;
+};
 class MfRuntime {
   public:
-    MfRuntime();
+    using ModuleLoader = HMODULE (*)();
+    explicit MfRuntime(ModuleLoader = nullptr);
     ~MfRuntime();
     MfRuntime(const MfRuntime &) = delete;
     struct Api;

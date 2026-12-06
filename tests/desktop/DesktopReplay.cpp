@@ -1,5 +1,6 @@
 #include "desktop/AppComposition.h"
 #include <QGuiApplication>
+#include <algorithm>
 #include <QScreen>
 #include <QScopeGuard>
 #include <QQuickItem>
@@ -53,6 +54,23 @@ private slots:
         SendMessageW(hwnd,WM_EXITSIZEMOVE,0,0);
         app.dispatch(Exit{});
         QCOMPARE(edits.count(),2);
+    }
+    void mediaRepair() {
+        AppComposition app([](const Effect& effect, ResultInbox& inbox) {
+            if (const auto* p = std::get_if<PrepareEndpoint>(&effect))
+                inbox.post(EndpointReady{p->run,{1,48000,2,SampleEncoding::Float,32,32,3,8}});
+            else if (const auto* p = std::get_if<PrepareProcessor>(&effect))
+                inbox.post(Failed{p->run,WaitReason::MediaFoundation});
+            else if (const auto* p = std::get_if<CancelRun>(&effect))
+                for (auto owner : {Owner::Endpoint, Owner::Processor, Owner::Route})
+                    inbox.post(Released{p->run,owner});
+        }, std::chrono::steady_clock::now, []{ return true; });
+        QVERIFY(app.start());
+        QTRY_COMPARE(app.snapshot().wait, WaitReason::MediaFoundation);
+        const auto children = app.overlay().rootObject()->findChildren<QQuickItem*>();
+        QVERIFY(std::any_of(children.begin(), children.end(), [](const QQuickItem* item) {
+            return item->isVisible() && item->property("text").toString().contains("Media Feature Pack");
+        }));
     }
     void review() { runReview(false); }
     void foregroundClick() { runReview(true); }

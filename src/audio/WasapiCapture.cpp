@@ -1,4 +1,5 @@
 #include "audio/WasapiCapture.h"
+#include "audio/MfResampler.h"
 #include "audio/WasapiEndpoint.h"
 #include <thread>
 #include <utility>
@@ -85,8 +86,13 @@ struct WasapiCapture::Impl {
         if (!s.run)
             return;
         auto run = *s.run;
-        if (callbacks.release)
-            callbacks.release(run);
+        s.run.reset();
+        try {
+            if (callbacks.release)
+                callbacks.release(run);
+        } catch (...) {
+            OutputDebugStringW(L"MyASR: audio release callback failed.\n");
+        }
         s = {};
         inbox.post(Released{run, Owner::Processor});
     }
@@ -143,6 +149,10 @@ struct WasapiCapture::Impl {
                     processorCommand(s, command);
                 if (processOne(s))
                     continue;
+            } catch (const MediaFoundationUnavailable &) {
+                if (s.run)
+                    inbox.post(Failed{*s.run, WaitReason::MediaFoundation});
+                releaseProcessor(s);
             } catch (const std::exception &) {
                 if (s.run)
                     inbox.post(Failed{*s.run, WaitReason::Configuration});
@@ -212,9 +222,9 @@ struct WasapiCapture::Impl {
             inbox.post(ConditionChanged{WaitReason::Endpoint});
     }
     void readOne(CaptureState &s) {
-        if (!s.running || !inbox.acceptingCapture(*s.run))
+        if (!s.running)
             return;
-        auto packet = s.endpoint->stage(*s.run);
+        auto packet = s.endpoint->read(inbox, *s.run);
         using Status = PacketResult::Status;
         if (packet.status == Status::Empty)
             return;

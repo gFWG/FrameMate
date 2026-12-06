@@ -13,7 +13,7 @@ inline constexpr auto drainInterval = std::chrono::seconds(2);
 enum class Route { Local, CloudFile, CloudRealtime };
 enum class Phase { Paused, Waiting, Preparing, Starting, Running, Draining, Exiting };
 enum class Owner { Endpoint, Processor, Route };
-enum class WaitReason { None, Settings, Releases, Endpoint, Network, Model, Credentials, Configuration, Stream };
+enum class WaitReason { None, Settings, Releases, Endpoint, Network, Model, Credentials, Configuration, Stream, MediaFoundation };
 enum class KeyEdit { Keep, Set, Clear };
 enum class SampleEncoding { SignedPcm, UnsignedPcm, Float };
 struct EndpointFormat {

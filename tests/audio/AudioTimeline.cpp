@@ -68,8 +68,22 @@ void verifyEncodings() {
     f.blockAlign = 8;
     require(!validFormat(f), "reject malformed block alignment");
 }
+void recoveredAnchor() {
+    RunKey run{3, 1};
+    EndpointFormat format{2, 16000, 1, SampleEncoding::Float, 32, 32, 4, 4};
+    std::vector<SourceSpan> spans;
+    AudioProcessor p({run, format, {false, 6000}, Route::Local, "ja"},
+                     [&](Processed result) { spans.push_back(std::get<Block16>(result).source); });
+    p.push({run, {2, 16000, 0, 2, SourceTime{1000, true}, SourceTime{2250, true}}, true, {}});
+    p.push({run, {2, 16000, 2, 3, SourceTime{1900, false}, SourceTime{2525, true}}, true, {}});
+    p.finishInterval();
+    require(spans.size() == 3 && spans[1].endFrame == 2 && spans[2].beginFrame == 2 &&
+                spans[1].endTime == SourceTime{1900, false} && spans[2].beginTime == spans[1].endTime,
+            "a shared boundary uses the recovered trusted timestamp on both spans");
+}
 int main() {
     try {
+        recoveredAnchor();
         verifyShortIntervals();
         verifyEncodings();
         EndpointFormat format{1, 48000, 6, SampleEncoding::Float, 32, 32, 0x3f, 24};

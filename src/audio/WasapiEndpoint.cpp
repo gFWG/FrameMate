@@ -161,10 +161,19 @@ bool Endpoint::readable() const {
     check(capture_->GetNextPacketSize(&frames), "next capture packet");
     return frames != 0;
 }
+PacketResult readCapturePacket(ResultInbox &inbox, RunKey run, const std::function<bool()> &readable,
+                               const std::function<PacketResult()> &read) {
+    if (!inbox.acceptingCapture(run) || !readable())
+        return {PacketResult::Status::Empty};
+    PacketResult packet{PacketResult::Status::Empty};
+    inbox.readCapture(run, [&] { packet = read(); });
+    return packet;
+}
+PacketResult Endpoint::read(ResultInbox &inbox, RunKey run) {
+    return readCapturePacket(inbox, run, [this] { return readable(); }, [this, run] { return stage(run); });
+}
 PacketResult Endpoint::stage(RunKey run) {
     using Status = PacketResult::Status;
-    if (!readable())
-        return {Status::Empty};
     BYTE *data{};
     UINT32 frames{};
     DWORD flags{};

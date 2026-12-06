@@ -1,5 +1,6 @@
 #pragma once
 #include "audio/CaptureQueue.h"
+#include "core/ResultInbox.h"
 #include <windows.h>
 #include <audioclient.h>
 #include <mmdeviceapi.h>
@@ -38,6 +39,8 @@ struct PacketResult {
     enum class Status { Empty, Data, Gap, Full } status;
     std::optional<SourceSpan> source;
 };
+PacketResult readCapturePacket(ResultInbox &, RunKey, const std::function<bool()> &readable,
+                               const std::function<PacketResult()> &read);
 class Endpoint {
   public:
     Endpoint(Monitor &, EndpointEpoch, HANDLE audio);
@@ -45,7 +48,7 @@ class Endpoint {
     void start();
     void stop();
     bool readable() const;
-    PacketResult stage(RunKey);
+    PacketResult read(ResultInbox &, RunKey);
     Identity identity;
     std::wstring friendlyName;
     EndpointFormat format{};
@@ -55,6 +58,7 @@ class Endpoint {
   private:
     ComPtr<IAudioClient> client_;
     ComPtr<IAudioCaptureClient> capture_;
+    PacketResult stage(RunKey);
     bool started_{};
 };
 } // namespace myasr::audio::native

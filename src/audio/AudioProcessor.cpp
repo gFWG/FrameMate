@@ -113,7 +113,9 @@ struct AudioProcessor::Impl {
         }
     }
     std::optional<SourceTime> timeAt(u64 frame) const {
-        for (const auto &a : anchors) {
+        // At a shared boundary the later packet supplies the measured start timestamp.
+        for (auto it = anchors.rbegin(); it != anchors.rend(); ++it) {
+            const auto &a = *it;
             if (frame < a.beginFrame || frame > a.endFrame)
                 continue;
             if (frame == a.endFrame)
