@@ -1,0 +1,5 @@
+file(SIZE "${vad_model}" vad_size)
+file(SHA256 "${vad_model}" vad_sha)
+if(NOT vad_size EQUAL 885098 OR NOT vad_sha STREQUAL "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987")
+    message(FATAL_ERROR "Bundled Silero detector does not match its pinned digest.")
+endif()
