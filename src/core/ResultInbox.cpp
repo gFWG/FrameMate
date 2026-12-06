@@ -76,14 +76,20 @@ std::optional<TimePoint> ResultInbox::revoke(RunKey run)
         return fault && fault->run == run;
     });
     space_.notify_all();
-    return std::exchange(expiredRetryAfter_, {});
+    return std::exchange(observedRetryAfter_, {});
+}
+
+void ResultInbox::observeRetryAfter(RunKey run, TimePoint due)
+{
+    std::lock_guard lock(mutex_);
+    if (run_ == run) observedRetryAfter_ = std::max(observedRetryAfter_.value_or(TimePoint::min()), due);
 }
 
 bool ResultInbox::allow(RunKey run, std::unique_lock<std::mutex>& lock, std::optional<TimePoint> retryAfter)
 {
     if (run_ != run || tail_ == Tail::Preparing || tail_ == Tail::Closed) return false;
     if (tail_ == Tail::Expired || (deadline_ && clock_() >= *deadline_)) {
-        if (!expiredRetryAfter_) expiredRetryAfter_ = retryAfter;
+        if (retryAfter) observedRetryAfter_ = std::max(observedRetryAfter_.value_or(TimePoint::min()), *retryAfter);
         if (tail_ != Tail::Expired) {
             tail_ = Tail::Expired;
             enqueue(DrainExpired{run}, lock);

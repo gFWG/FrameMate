@@ -11,4 +11,5 @@ void assign(QJsonObject&, const QString&, const QJsonValue&);
 bool valid(const QString&, const QJsonValue&);
 core::SessionSettings decode(const QJsonObject&);
 QJsonObject defaults();
+QString cloudIssue(const QJsonObject&);
 }

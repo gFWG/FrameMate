@@ -50,10 +50,22 @@ QString readSettings(const QString& path,QJsonObject& disk) {
             const auto name=group.key()+"."+it.key();
             const auto value=codec::field(root,name);
             if(!codec::valid(name,value)) {
-                if(!value.isUndefined() && group.key()!="display") issue=QStringLiteral("无效字段：")+name;
+                if(!value.isUndefined() && group.key()!="display") {
+                    issue=QStringLiteral("无效字段：")+name;
+                    if(name=="recognition.language") {
+                        const auto detail=codec::cloudIssue(root);
+                        if(!detail.isEmpty()) issue=detail;
+                    }
+                }
                 codec::assign(root,name,it.value());
             }
         }
+    }
+    const auto languageIssue=codec::cloudIssue(root);
+    if(!languageIssue.isEmpty()) {
+        issue=languageIssue;
+        // Offer the standard repair draft. Only an explicit confirmed save commits it.
+        codec::assign(root,"recognition.language",codec::field(defaults,"recognition.language"));
     }
     root["schemaVersion"]=1;
     disk=root;
@@ -128,6 +140,8 @@ struct SettingsStore::Impl {
             }
             codec::assign(next,it.key(),value);
         }
+        const auto cloudProblem=codec::cloudIssue(next);
+        if(!cloudProblem.isEmpty()) { fail(cloudProblem); return; }
         if(edit.intent==KeyEdit::Set && (edit.key.isEmpty() || !codec::valid("cloud.apiKey",edit.key))) {
             fail(QStringLiteral("密钥为空或含有控制字符"));
             return;

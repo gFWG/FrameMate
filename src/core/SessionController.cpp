@@ -2,10 +2,20 @@
 
 #include <algorithm>
 #include <utility>
+#include <random>
 
 namespace myasr::core {
 namespace {
 template<class... Handlers> struct Overload : Handlers... { using Handlers::operator()...; };
+std::chrono::milliseconds cloudBackoff(unsigned failures)
+{
+    using namespace std::chrono_literals;
+    if (failures >= 6) return 60s;
+    const auto ceiling = std::min(30u, 1u << failures);
+    static thread_local std::minstd_rand random(std::random_device{}());
+    const auto ms = std::uniform_int_distribution<unsigned>(800 * ceiling, 1000 * ceiling)(random);
+    return std::chrono::milliseconds(ms);
+}
 bool automaticRetry(WaitReason reason)
 {
     return reason == WaitReason::Network || reason == WaitReason::Endpoint || reason == WaitReason::Stream;
@@ -44,6 +54,7 @@ void SessionController::promote(Config target)
 {
     cancelRetry();
     active_ = std::move(target);
+    cloudFailures_ = 0;
     ++session_;
     wait_ = WaitReason::None;
 }
@@ -87,6 +98,7 @@ void SessionController::reconcile()
     wait_ = WaitReason::None;
     run_ = RunKey{session_, ++generation_};
     endpointReady_ = processorReady_ = routeReady_ = false;
+    realtimeReadyAt_.reset();
     phase_ = Phase::Preparing;
     droppedSegments_ = 0;
     inbox_.prepare(*run_);
@@ -150,8 +162,16 @@ void SessionController::failed(Failed event)
     phase_ = Phase::Waiting;
     wait_ = event.reason;
     if (automaticRetry(wait_)) {
-        const auto due = event.retryAfter.value_or(clock_() + std::chrono::seconds(1));
-        retryAt(std::max(due, active_->route == Route::Local ? TimePoint::min() : cooldown_.value_or(TimePoint::min())));
+        auto delay = std::chrono::milliseconds(1000);
+        if (active_->route != Route::Local && wait_ == WaitReason::Network) {
+            if (realtimeReadyAt_ && clock_() - *realtimeReadyAt_ >= std::chrono::seconds(30))
+                cloudFailures_ = 0;
+            delay = cloudBackoff(cloudFailures_);
+            cloudFailures_ = std::min(6u, cloudFailures_ + 1);
+        }
+        const auto due = clock_() + delay;
+        if (active_->route == Route::Local) retryAt(event.retryAfter.value_or(due));
+        else retryAt(std::max(due, cooldown_.value_or(TimePoint::min())));
     }
 }
 
@@ -188,7 +208,8 @@ void SessionController::committed(SettingsCommitted event)
         stop(false);
         promote(std::move(target));
     } else if (event.explicitSave && phase_ == Phase::Waiting &&
-               (wait_ == WaitReason::Credentials || wait_ == WaitReason::Configuration) &&
+               (wait_ == WaitReason::Credentials || wait_ == WaitReason::Configuration ||
+                wait_ == WaitReason::AccountQuota || wait_ == WaitReason::Proxy || wait_ == WaitReason::Certificate) &&
                active_->route != Route::Local && !active_->key.empty()) {
         wait_ = WaitReason::None;
     }
@@ -265,6 +286,7 @@ void SessionController::handle(SessionInput input)
         },
         [&](RouteReady e){
             if (phase_ != Phase::Preparing || run_ != e.run) return;
+            if (active_->route == Route::CloudRealtime && !routeReady_) realtimeReadyAt_ = clock_();
             routeReady_ = true;
             reconcile();
         },
@@ -302,7 +324,14 @@ Effects SessionController::consumeBatch()
     for (auto& delivery : inbox_.takeBatch()) {
         std::visit(Overload{
             [&](SessionInput e){ handle(std::move(e)); },
-            [&](CaptionEvent e){ if (run_) captions(reducer_.accept(std::move(e))); },
+            [&](CaptionEvent e){
+                if (!run_) return;
+                const auto* final = std::get_if<Final>(&e);
+                const bool fileFinal = active_->route == Route::CloudFile && final && final->turn.run == *run_;
+                auto result = reducer_.accept(std::move(e));
+                if (fileFinal && result.status == CaptionStatus::Accepted && !result.gapReason) cloudFailures_ = 0;
+                captions(std::move(result));
+            },
             [&](InferenceStarted start){ if (run_==start.turn.run) effects_.push_back(start); },
             [&](auto marker){ finishDrain(marker.run); }
         },std::move(delivery));

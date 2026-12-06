@@ -70,6 +70,8 @@ private:
     std::set<std::pair<RunKey,Owner>> owners_;
     std::size_t droppedSegments_{};
     bool endpointReady_{}, processorReady_{}, routeReady_{};
+    unsigned cloudFailures_{};
+    std::optional<TimePoint> realtimeReadyAt_;
     std::optional<ScheduleRetry> retry_;
     std::optional<TimePoint> cooldown_;
 };

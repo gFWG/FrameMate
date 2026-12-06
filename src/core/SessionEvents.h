@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/HistoryStore.h"
+#include "cloud/CloudModelSpec.h"
 
 #include <chrono>
 #include <functional>
@@ -10,10 +11,10 @@ namespace myasr::core {
 using TimePoint = std::chrono::steady_clock::time_point;
 using Clock = std::function<TimePoint()>;
 inline constexpr auto drainInterval = std::chrono::seconds(2);
-enum class Route { Local, CloudFile, CloudRealtime };
+
 enum class Phase { Paused, Waiting, Preparing, Starting, Running, Draining, Exiting };
 enum class Owner { Endpoint, Processor, Route };
-enum class WaitReason { None, Settings, Releases, Endpoint, Network, Model, Credentials, Configuration, Stream, MediaFoundation };
+enum class WaitReason { None, Settings, Releases, Endpoint, Network, Model, Credentials, Configuration, Stream, MediaFoundation, AccountQuota, Proxy, Certificate };
 enum class KeyEdit { Keep, Set, Clear };
 enum class SampleEncoding { SignedPcm, UnsignedPcm, Float };
 struct EndpointFormat {
@@ -40,7 +41,7 @@ struct DisplaySettings {
 struct SettingsView {
     Route route = Route::Local;
     std::string language = "ja", localModel = "base-q5_1";
-    std::string fileModel = "gpt-transcribe", realtimeModel = "gpt-live-transcribe";
+    std::string fileModel{cloud::defaultModel(Route::CloudFile)}, realtimeModel{cloud::defaultModel(Route::CloudRealtime)};
 
     bool vadEnabled = true;
     int endSilenceMs = 300, fixedWindowMs = 6000;

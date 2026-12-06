@@ -11,8 +11,11 @@ namespace {
 const QStringList routes{"local","cloudFile","cloudRealtime"};
 const QStringList languages{"ja","en","zh"};
 const QStringList localModels=localModelIds();
-const QStringList fileModels{QString::fromStdString(SettingsView{}.fileModel)};
-const QStringList realtimeModels{QString::fromStdString(SettingsView{}.realtimeModel),"gpt-realtime-whisper"};
+QStringList modelIds(Route route) {
+    QStringList ids;
+    for (const auto& spec : cloud::models()) if(spec.route==route) ids << QString::fromUtf8(spec.id);
+    return ids;
+}
 bool finite(QJsonValue v) { return v.isDouble() && std::isfinite(v.toDouble()); }
 bool range(QJsonValue v,double low,double high,bool integer=false) {
     return finite(v) && v.toDouble()>=low && v.toDouble()<=high &&
@@ -20,9 +23,15 @@ bool range(QJsonValue v,double low,double high,bool integer=false) {
 }
 }
 QVariantMap options() {
-    return {{"recognition.route",routes},{"recognition.language",languages},
-            {"recognition.localModelId",localModels},{"recognition.fileModelId",fileModels},
-            {"recognition.realtimeModelId",realtimeModels}};
+    QVariantMap byModel;
+    for(const auto& spec:cloud::models()) {
+        QStringList codes;
+        for(auto code:spec.languages) codes << QString::fromUtf8(code);
+        byModel.insert(QString::fromUtf8(spec.id),codes);
+    }
+    return {{"recognition.route",routes},{"recognition.language",languages},{"cloudLanguages",byModel},
+            {"recognition.localModelId",localModels},{"recognition.fileModelId",modelIds(Route::CloudFile)},
+            {"recognition.realtimeModelId",modelIds(Route::CloudRealtime)}};
 }
 QVariantMap fields(const SettingsView& s) {
     const auto& d=s.display;
@@ -72,7 +81,9 @@ QJsonObject defaults() {
 }
 bool valid(const QString& name,const QJsonValue& v) {
     static const auto choices=options();
-    if(choices.contains(name)) return v.isString() && choices[name].toStringList().contains(v.toString());
+    // Check the selected language against the final route and model once all fields are present.
+    if(name=="recognition.language") return v.isString();
+    if(name.startsWith("recognition.") && choices.contains(name)) return v.isString() && choices[name].toStringList().contains(v.toString());
     if(name=="cloud.apiKey") {
         if(!v.isString()) return false;
         for(auto c:v.toString()) if(c.category()==QChar::Other_Control) return false;
@@ -100,6 +111,16 @@ bool valid(const QString& name,const QJsonValue& v) {
             finite(g["bottomGapDip"]) && finite(g["widthDip"]) && g["widthDip"].toDouble()>0);
     }
     return false;
+}
+QString cloudIssue(const QJsonObject& root) {
+    const auto route=static_cast<Route>(routes.indexOf(field(root,"recognition.route").toString()));
+    const auto language=field(root,"recognition.language").toString();
+    if(route==Route::Local)
+        return languages.contains(language)?QString{}:QStringLiteral("请检查 recognition.language");
+    const auto id=field(root,route==Route::CloudFile?"recognition.fileModelId":"recognition.realtimeModelId").toString();
+    const auto* spec=cloud::findModel(route,id.toStdString());
+    if(spec && spec->supports(language.toStdString())) return {};
+    return QStringLiteral("请检查模型 %1 的 recognition.language（%2）").arg(id,language);
 }
 SessionSettings decode(const QJsonObject& root) {
     const auto get=[&](const char* k){return field(root,k);};

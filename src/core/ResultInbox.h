@@ -37,6 +37,8 @@ public:
     bool endOfInput(RunKey, const EndPublisher&);
     bool drained(RunKey);
     void checkDeadline(RunKey);
+    // Remember a server cooldown as soon as its response headers have arrived.
+    void observeRetryAfter(RunKey, TimePoint);
     // Reliable worker notifications, including file receipts. Worker threads only:
     // ordinary receipts wait for capacity. Active failures close admission in a reserved
     // FIFO slot. Keep pumping until owners exit and all releases have been delivered.
@@ -70,7 +72,7 @@ private:
     std::optional<TimePoint> deadline_;
     std::optional<SourcePosition> cutoff_;
     // Metadata stays with the generation even if the UI already took its expiry marker.
-    std::optional<TimePoint> expiredRetryAfter_;
+    std::optional<TimePoint> observedRetryAfter_;
     enum class Tail { Preparing, Capturing, Frozen, CaptureEnded, InputEnded, Expired, Closed };
     Tail tail_ = Tail::Closed;
     struct TurnAdmission { bool terminal{}, draftsFrozen{}; std::optional<std::uint64_t> revision; };

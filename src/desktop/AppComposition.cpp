@@ -48,6 +48,7 @@ struct AppComposition::Impl {
         QObject::connect(&retry,&QTimer::timeout,&app,[this]{
             if (!scheduled) return;
             auto timer = *scheduled;
+            if (clock() < timer.due) { retry.start(delay(timer.due)); return; }
             scheduled.reset();
             app.dispatch(RetryDue{timer.session,timer.token});
         });

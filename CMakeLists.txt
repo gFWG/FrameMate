@@ -9,6 +9,7 @@ endif()
 include(CTest)
 
 add_library(myasr_core STATIC
+    src/cloud/CloudModelSpec.cpp
     src/core/SessionController.cpp
     src/core/ResultInbox.cpp
     src/core/CaptionReducer.cpp
@@ -197,3 +198,14 @@ if(BUILD_TESTING)
     set_tests_properties(local.queue local.watchdog local.contract local.drain local.cpu PROPERTIES LABELS local TIMEOUT 150)
     set_tests_properties(local.cpu PROPERTIES SKIP_RETURN_CODE 77)
 endif()
+if(BUILD_TESTING)
+    add_executable(file_protocol tests/cloud/FileProtocol.cpp)
+    target_link_libraries(file_protocol PRIVATE myasr_desktop)
+    target_compile_options(file_protocol PRIVATE /utf-8)
+    foreach(scenario IN ITEMS protocol capabilities invalid limits failures backoff lifecycle)
+        add_test(NAME cloudfile.${scenario} COMMAND file_protocol ${scenario})
+        set_tests_properties(cloudfile.${scenario} PROPERTIES LABELS cloudfile TIMEOUT 30)
+    endforeach()
+endif()
+target_sources(myasr_desktop PRIVATE src/cloud/FileTranscriber.cpp)
+set_property(SOURCE src/cloud/FileTranscriber.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${whisper_SOURCE_DIR}/examples")

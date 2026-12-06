@@ -7,6 +7,9 @@
 #include <thread>
 
 namespace myasr::net {
+bool validToken(std::string_view s) {
+    return !s.empty() && std::all_of(s.begin(), s.end(), [](unsigned char c) { return c >= 33 && c <= 126; });
+}
 Admit admission(core::ResultInbox &inbox, core::RunKey run) {
     return [&inbox, run](Lane lane, const std::function<void()> &start) {
         return lane == Lane::Preparation ? inbox.initiatePreparation(run, start)
@@ -32,9 +35,7 @@ bool notify(const Sink &sink, Transfer id, Event event) noexcept {
         return false;
     }
 }
-bool validToken(const std::string &s) {
-    return !s.empty() && std::all_of(s.begin(), s.end(), [](unsigned char c) { return c >= 33 && c <= 126; });
-}
+
 std::wstring widen(const std::string &s) { return {s.begin(), s.end()}; }
 
 bool modelTarget(const std::string &address, Target &target) {

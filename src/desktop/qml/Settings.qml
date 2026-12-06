@@ -45,7 +45,7 @@ Pane {
         required property string field
         required property string title
         property var names: []
-        readonly property var codes: settingsStore.options[field] || []
+        property var codes: settingsStore.options[field] || []
         Label { text: title; Layout.preferredWidth: 110 }
         ComboBox {
             Accessible.name: title
@@ -142,7 +142,13 @@ Pane {
                     }
                     Choice { Layout.fillWidth: true; visible: root.value("recognition.route")==="cloudFile"; title: "分段模型"; field: "recognition.fileModelId" }
                     Choice { Layout.fillWidth: true; visible: root.value("recognition.route")==="cloudRealtime"; title: "实时模型"; field: "recognition.realtimeModelId" }
-                    Choice { Layout.fillWidth: true; title: "识别语言"; field: "recognition.language"; names: ["日语","英语","中文"] }
+                    Choice {
+                        Layout.fillWidth: true; title: "识别语言"; field: "recognition.language"
+                        readonly property string route: root.value("recognition.route") || "local"
+                        readonly property var modelId: root.value(route === "cloudFile" ? "recognition.fileModelId" : "recognition.realtimeModelId")
+                        codes: route === "local" ? settingsStore.options[field] : (settingsStore.options.cloudLanguages[modelId] || [])
+                        names: codes.map(code => ({"ja":"日语", "en":"英语", "zh":"中文"}[code] || code))
+                    }
                     CheckBox {
                         text: "按语音停顿断句（本机 VAD）"
                         checked: root.value("segmentation.vadEnabled") === true

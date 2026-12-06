@@ -8,6 +8,7 @@ using Bytes = std::vector<std::uint8_t>;
 using Buffer = std::shared_ptr<const Bytes>;
 enum class Lane { Preparation, Audio };
 using Admit = std::function<bool(Lane, const std::function<void()> &)>;
+bool validToken(std::string_view);
 Admit admission(core::ResultInbox &, core::RunKey);
 
 struct FileRequest {

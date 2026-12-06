@@ -68,6 +68,7 @@ enum class GapReason {
     Cancelled,
     QueueDropped,
     RecognitionFailed,
+    ResultUnknown,
     InputDiscontinuity,
     TextLimit,
     InvalidText,

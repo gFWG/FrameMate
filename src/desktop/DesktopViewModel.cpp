@@ -21,6 +21,9 @@ QString myasr::desktop::sessionStatus(const SessionSnapshot& s) {
         case WaitReason::Endpoint: return QStringLiteral("等待播放设备");
         case WaitReason::Network: return QStringLiteral("等待网络重连");
         case WaitReason::Model: return QStringLiteral("请在设置中检查模型");
+        case WaitReason::AccountQuota: return QStringLiteral("请检查云账户额度或账单");
+        case WaitReason::Proxy: return QStringLiteral("请检查系统代理认证");
+        case WaitReason::Certificate: return QStringLiteral("请检查系统时钟和服务器证书链");
         case WaitReason::Credentials: return QStringLiteral("请在设置中检查密钥");
         case WaitReason::Configuration: return QStringLiteral("请检查配置");
         case WaitReason::MediaFoundation:
