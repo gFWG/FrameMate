@@ -19,6 +19,7 @@ struct RuntimeOptions {
 class AppRuntime {
 public:
     AppRuntime(QString directory,bool writable,std::unique_ptr<net::Transport>,RuntimeOptions = {});
+    ~AppRuntime();
     bool start();
     AppComposition& app() { return composition_; }
     resources::SettingsStore& settings() { return settings_; }

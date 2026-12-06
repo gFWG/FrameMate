@@ -8,6 +8,7 @@
 #include "resources/ThreadReturn.h"
 #include "audio/Segmenter.h"
 #include <QDir>
+#include <QEventLoop>
 #include <QPointer>
 #include <QGuiApplication>
 #include <QQuickItem>
@@ -39,7 +40,7 @@ struct AppComposition::Impl {
     CaptureDispatch capture;
     std::shared_ptr<Binding> retiring;
     std::function<void()> finalCleanup;
-    bool servicesReturning{};
+    bool servicesReturning{},quitOnFinish{true};
     bool returningCapture{},captureReturned{},shutdownComplete{};
     DesktopViewModel model;
     OverlayWindow overlay{model};
@@ -211,8 +212,11 @@ struct AppComposition::Impl {
         tray.refresh();
         pumpLexicon();
     }
-    // Completion runs on the GUI only after the native handle is signalled,
-    // including all thread-local destructors on the worker and joiner.
+    void shutdownReturned() {
+        shutdownComplete=true;
+        if(quitOnFinish) QCoreApplication::quit();
+    }
+    // The GUI receives completion after both the worker and the joiner have returned.
     void joinAway(std::function<void()> work,std::function<void()> complete) {
         auto* thread=QThread::create(std::move(work));
         thread->setParent(&app);
@@ -338,7 +342,22 @@ AppComposition::AppComposition(WorkerDispatch workers,Clock clock,DesktopQuery q
     QGuiApplication::setQuitOnLastWindowClosed(false);
     impl_ = std::make_unique<Impl>(*this,std::move(workers),std::move(clock),std::move(query),std::move(analyze));
 }
-AppComposition::~AppComposition() = default;
+AppComposition::~AppComposition() {
+    if(impl_->wire || impl_->returningCapture || impl_->servicesReturning || (!impl_->workers && impl_->finalCleanup))
+        finishBeforeDestruction();
+}
+void AppComposition::finishBeforeDestruction() {
+    if(impl_->shutdownComplete) return;
+    if(!impl_->closing) {
+        // A scoped runtime can be destroyed while its host still needs the application.
+        impl_->quitOnFinish=false;
+        dispatch(Exit{});
+    }
+    // Routine Exit returns to the outer event loop. An explicit early destructor
+    // keeps its own members alive while servicing the same inbox and native fences.
+    while(!impl_->shutdownComplete)
+        QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents|QEventLoop::WaitForMoreEvents);
+}
 bool AppComposition::start(bool loadDefaults) {
     if (impl_->initialized) return true;
     impl_->model.refresh(snapshot(),impl_->settingsRepairRequired);
@@ -415,12 +434,11 @@ void AppComposition::checkFinished() {
        state.servicesReturning) return;
     if(state.finalCleanup || state.defaultWire) {
         state.servicesReturning=true;
-        state.joinAway([this,cleanup=std::move(state.finalCleanup)]{
+        state.joinAway([wire=state.defaultWire.get(),cleanup=std::move(state.finalCleanup)]{
             if(cleanup) cleanup();
-            if(impl_->defaultWire) impl_->defaultWire->shutdown();
-        },[this]{impl_->shutdownComplete=true;QCoreApplication::quit();});
+            if(wire) wire->shutdown();
+        },[this]{impl_->shutdownReturned();});
     } else {
-        state.shutdownComplete=true;
-        QCoreApplication::quit();
+        state.shutdownReturned();
     }
 }

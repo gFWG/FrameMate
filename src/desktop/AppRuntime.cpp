@@ -23,10 +23,15 @@ AppRuntime::AppRuntime(QString directory,bool writable,std::unique_ptr<net::Tran
     if(diagnostics_) composition_.inbox().setMetrics(*diagnostics_);
     composition_.installRoutes(*transport_,std::move(options.capture),std::move(options.decoder));
     composition_.setModelStore(models_.get());
-    composition_.setFinalCleanup([this]{
-        transport_->shutdown();
-        if(diagnostics_) diagnostics_->finish();
+    composition_.setFinalCleanup([wire=transport_.get(),log=diagnostics_.get()]{
+        wire->shutdown();
+        if(log) log->finish();
     });
+}
+AppRuntime::~AppRuntime() {
+    // Settings, models, diagnostics and transport must still exist for receipts
+    // queued to the composition when the caller ends this scope early.
+    composition_.finishBeforeDestruction();
 }
 bool AppRuntime::start() {
     if(!composition_.start(false) || !settings_.installForm(models_.get())) return false;

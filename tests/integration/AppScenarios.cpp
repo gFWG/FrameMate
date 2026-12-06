@@ -1,6 +1,7 @@
 #include "ReplayDevice.h"
 #include "ReplayTransport.h"
 #include "resources/SettingsCodec.h"
+#include "resources/ThreadReturn.h"
 #include <QCryptographicHash>
 #include <QDirIterator>
 #include <QJsonArray>
@@ -35,6 +36,30 @@ template<class F> void until(F f,const char* message,int timeout=5000) {
     while(!f() && timer.elapsed()<timeout) QTest::qWait(2);
     require(f(),message);
 }
+// Completion can precede a QSignalSpy::wait call. Arm a numbered render fence
+// and wait for its synchronized frame, including under the threaded render loop.
+class FrameFence {
+    struct State { std::atomic_uint requested{},synchronized{},swapped{}; };
+    std::shared_ptr<State> state=std::make_shared<State>();
+    QQuickView& window;
+    QObject connections;
+public:
+    explicit FrameFence(QQuickView& view) : window(view) {
+        QObject::connect(&window,&QQuickWindow::beforeSynchronizing,&connections,[s=state]{
+            s->synchronized=s->requested.load();
+        },Qt::DirectConnection);
+        QObject::connect(&window,&QQuickWindow::frameSwapped,&connections,[s=state]{
+            s->swapped=s->synchronized.load();
+        },Qt::DirectConnection);
+    }
+    void next() {
+        auto revision=++state->requested;
+        // Change actual scene output for repeated repaints of identical text.
+        window.rootObject()->setOpacity(revision%2 ? 0.99 : 1.0);
+        window.update();
+        until([&]{return state->swapped>=revision;},"frame swap after requested scene synchronization");
+    }
+};
 // Stall a real QFile refill after the CSV reader has consumed the header and
 // the first part of a long field. The parser and its partial index stay on the file worker.
 class GatedCsv final : public QFile {
@@ -531,6 +556,100 @@ private slots:
         f.finish();notify(false);notify(true);QCOMPARE(f.wire->sockets,9);
         outcome("networkRestoration",{{"sockets",f.wire->sockets},{"pausedOrExitingRequests",f.wire->sockets-9}});
     }
+    void handleBinding_data() {
+        QTest::addColumn<bool>("denyBoth");
+        QTest::newRow("duplicate-denied")<<false;
+        QTest::newRow("both-denied")<<true;
+    }
+    void handleBinding() {
+        QFETCH(bool,denyBoth);
+        std::atomic_bool inTls{},allow{};
+        struct Guard {
+            std::atomic_bool &entered,&allow;
+            ~Guard(){entered=true;allow.wait(false);}
+        };
+        auto thread=std::unique_ptr<QThread>(QThread::create([&]{thread_local Guard guard{inTls,allow};}));
+        std::atomic_int originalOpens{},lateOpens{};
+        resources::ThreadReturn proof(*thread,[]{return HANDLE{};},[&](DWORD id)->HANDLE {
+            if(GetCurrentThreadId()!=id){
+                ++lateOpens;
+                // A recycled ID can name a still-running unrelated object.
+                return CreateEventW(nullptr,TRUE,FALSE,nullptr);
+            }
+            ++originalOpens;
+            return denyBoth?nullptr:OpenThread(SYNCHRONIZE,FALSE,id);
+        });
+        QObject context;
+        bool stopped{},returned{};
+        connect(thread.get(),&QThread::finished,&context,[&]{
+            stopped=true;proof.after(&context,[&]{returned=true;});
+        },Qt::QueuedConnection);
+        thread->start();
+        auto release=qScopeGuard([&]{allow=true;allow.notify_all();thread->wait();});
+        QTRY_VERIFY(stopped && inTls.load()); QTest::qWait(20);
+        QVERIFY(!returned);
+        allow=true;allow.notify_all();
+        QCOMPARE(lateOpens.load(),0);
+        QCOMPARE(originalOpens.load(),1);
+        QTRY_VERIFY_WITH_TIMEOUT(returned,2000);
+        outcome("handleBinding",{{"opensDuringStartup",originalOpens.load()},
+            {"opensAfterStartup",lateOpens.load()},{"nativeReturned",returned}});
+    }
+    void earlyDestruction_data() {
+        QTest::addColumn<bool>("runtime");
+        QTest::newRow("composition")<<false;
+        QTest::newRow("runtime")<<true;
+    }
+    void earlyDestruction() {
+        QFETCH(bool,runtime);
+        auto previous=SetErrorMode(GetErrorMode()|SEM_NOGPFAULTERRORBOX);
+        auto restore=qScopeGuard([&]{SetErrorMode(previous);});
+        std::atomic_bool entered{},allow{},complete{};
+        auto cleanup=[&]{entered=true;allow.wait(false);complete=true;};
+        QTemporaryDir profile;
+        std::unique_ptr<desktop::AppRuntime> host;
+        std::unique_ptr<desktop::AppComposition> app;
+        if(runtime) {
+            auto transport=std::make_unique<test::ReplayTransport>();
+            transport->onShutdown=cleanup;
+            host=std::make_unique<desktop::AppRuntime>(profile.path(),true,std::move(transport));
+        } else {
+            app=std::make_unique<desktop::AppComposition>();
+            app->setFinalCleanup(cleanup);
+        }
+        auto& composition=host?host->app():*app;
+        composition.dispatch(Exit{});
+        QTRY_VERIFY(entered.load());
+        bool guiTick{},destroyedDuringCleanup{};
+        QObject observer;
+        connect(&composition,&QObject::destroyed,&observer,[&]{destroyedDuringCleanup=!complete;});
+        QTimer::singleShot(10,&composition,[&]{guiTick=true;});
+        std::jthread releaser([&]{std::this_thread::sleep_for(80ms);allow=true;allow.notify_all();});
+        // Destruction begins with the worker still inside finalCleanup.
+        host.reset(); app.reset();
+        QVERIFY(complete.load()); QVERIFY(!destroyedDuringCleanup); QVERIFY(guiTick);
+        outcome("earlyDestruction",{{"cleanupReturned",complete.load()},{"guiTick",guiTick},
+                                    {"destroyedDuringCleanup",destroyedDuringCleanup}});
+    }
+    void earlyActiveRuntime() {
+        Fixture f; f.run(Route::Local);
+        f.holdDecode=true; f.utterance(); QTRY_COMPARE(f.decodes.load(),1);
+        QSignalSpy saved(&f.runtime->settings(),&resources::SettingsStore::saved);
+        f.runtime->settings().submit({{"display.fontSizePt",19}},KeyEdit::Keep,{});
+        bool guiTick{};
+        QTimer::singleShot(10,&f.app(),[&]{guiTick=true;});
+        std::jthread releaser([&]{
+            std::this_thread::sleep_for(80ms);
+            f.holdDecode=false;f.holdDecode.notify_all();
+        });
+        f.runtime.reset(); // No prior Exit. The stores must outlive this drain.
+        QVERIFY(guiTick); QVERIFY(f.device.returned); QCOMPARE(saved.size(),1);
+        QFile disk(QDir(f.directory).filePath("settings.json")); QVERIFY(disk.open(QIODevice::ReadOnly));
+        QCOMPARE(QJsonDocument::fromJson(disk.readAll()).object()["display"].toObject()["fontSizePt"].toInt(),19);
+        QCOMPARE(f.device.borrowed(),0);
+        outcome("earlyActiveRuntime",{{"guiTick",guiTick},{"acceptedSaves",saved.size()},
+            {"captureReturned",f.device.returned.load()},{"borrowedInputs",f.device.borrowed()}});
+    }
     void nativeEpilogue_data() {
         QTest::addColumn<QString>("owner");
         for(auto name:{"decoder","http","websocket","captureJoin","serviceJoin","settings","lexicon","model"})
@@ -592,20 +711,20 @@ private slots:
         QTRY_VERIFY(f.app().overlay().isExposed());
         auto run=f.device.run;
         auto &in=f.app().inbox();
-        QSignalSpy frames(&f.app().overlay(),&QQuickWindow::frameSwapped);
+        FrameFence frames(f.app().overlay());
         QVERIFY(in.publishCapture(run,{1,16000,3200},[]{}));
         QVERIFY(in.publish(Open{{run,1},{1,16000,0},"ja"}));
         QVERIFY(in.publish(Open{{run,2},{1,16000,1600},"ja"}));
         QVERIFY(in.publish(Draft{{run,2},1,"draft two"}));
         QTRY_VERIFY(f.app().snapshot().captions.main && f.app().snapshot().captions.main->draft);
-        QVERIFY(frames.wait());
+        frames.next();
         QVERIFY(in.publish(Final{{run,1},{1,16000,0,1600},"earlier"}));
-        f.app().overlay().update(); QVERIFY(frames.wait());
+        frames.next();
         QCOMPARE(f.app().snapshot().captions.main->text,std::string("draft two"));
         QVERIFY(in.publish(Gap{{run,2},{SourceSpan{1,16000,1600,3200}},GapReason::Timeout}));
         QTRY_COMPARE(f.last(),1u);
-        QVERIFY(frames.wait());
-        f.app().overlay().update(); QVERIFY(frames.wait());
+        frames.next();
+        frames.next();
         f.finish();
         QFile log(QDir(f.directory).filePath("logs/diagnostics.jsonl")); QVERIFY(log.open(QIODevice::ReadOnly));
         QList<int> turns; QList<bool> finals;
@@ -631,8 +750,8 @@ private slots:
         f.wire->acknowledge("2");
         f.wire->complete("1");
         f.final(2,1600,3200);
-        QSignalSpy frames(&f.app().overlay(),&QQuickWindow::frameSwapped);
-        f.app().overlay().update(); QVERIFY(frames.wait()); f.finish();
+        FrameFence frames(f.app().overlay());
+        frames.next(); f.finish();
         QFile log(QDir(f.directory).filePath("logs/diagnostics.jsonl")); QVERIFY(log.open(QIODevice::ReadOnly));
         QMap<QString,qint64> stamps;
         while(!log.atEnd()) {

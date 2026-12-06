@@ -46,6 +46,8 @@ signals:
     void saveFailed(quint64 id,QString message,bool revoked);
     void sessionChanged();
 private:
+    friend class AppRuntime;
+    void finishBeforeDestruction();
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

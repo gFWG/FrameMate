@@ -124,5 +124,44 @@
       "separateCutAndSend": true,
       "separateReceiptAndGui": true
     }
+  },
+  "handleBinding": {
+    "initial": "QThread with a blocked CRT epilogue and denied duplicate, optionally denied startup OpenThread",
+    "events": [
+      "hold original native TLS while GUI receives finished",
+      "supply an unsignaled unrelated handle if an ID is reopened late",
+      "release TLS and verify native return"
+    ],
+    "expected": {
+      "opensDuringStartup": 1,
+      "opensAfterStartup": 0,
+      "nativeReturned": true
+    }
+  },
+  "earlyDestruction": {
+    "initial": "standalone composition or shared runtime, final cleanup already blocked",
+    "events": [
+      "scope ends before shutdown completes",
+      "GUI tick runs during destruction",
+      "independent thread opens cleanup latch; inspect QObject destruction ordering"
+    ],
+    "expected": {
+      "cleanupReturned": true,
+      "guiTick": true,
+      "destroyedDuringCleanup": false
+    }
+  },
+  "earlyActiveRuntime": {
+    "initial": "local recognition running, real lease held by stalled decoder, settings write just accepted",
+    "events": [
+      "destroy runtime without first sending Exit",
+      "independent thread allows decode; observe GUI and disk receipts"
+    ],
+    "expected": {
+      "guiTick": true,
+      "acceptedSaves": 1,
+      "captureReturned": true,
+      "borrowedInputs": 0
+    }
   }
 }
