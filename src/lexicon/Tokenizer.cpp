@@ -3,6 +3,7 @@
 #include "lexicon/VocabularyIndex.h"
 #include <QCoreApplication>
 #include <QDir>
+#include <QFile>
 #include <mecab.h>
 #include <windows.h>
 #include <algorithm>
@@ -25,6 +26,19 @@ HMODULE loadMeCab() {
             LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
     }();
     return module;
+}
+
+bool hasUniDicColumns(const QString& path) {
+    // The packaged dicrc declares the supported raw feature layout in its header.
+    constexpr qsizetype configLimit = 64 * 1024;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) return false;
+    const auto config = file.read(configLimit + 1);
+    if (file.error() != QFileDevice::NoError || config.size() > configLimit) return false;
+    auto columns = config.split('\n');
+    for (auto& line : columns) line = line.simplified();
+    return columns.contains("; f[0]: pos1") && columns.contains("; f[1]: pos2") &&
+           columns.contains("; f[7]: lemma") && columns.contains("; f[11]: pronBase");
 }
 
 bool splitPoint(char32_t point) {
@@ -186,7 +200,30 @@ struct Tokenizer::Impl {
             return;
         }
         lattice.reset(mecab_lattice_new());
-        if (!lattice) error = QStringLiteral("无法初始化 MeCab 分词器，请重启 MyASR");
+        if (!lattice) {
+            error = QStringLiteral("无法初始化 MeCab 分词器，请重启 MyASR");
+            return;
+        }
+        if (!hasUniDicColumns(dir.filePath("dicrc")) || !matchesUniDicFeatures()) {
+            lattice.reset();
+            tagger.reset();
+            error = QStringLiteral("UniDic-lite 1.0.8 的分词字段不匹配，请修复 MyASR 安装后重启");
+        }
+    }
+
+    bool matchesUniDicFeatures() {
+        // Matching charset and file format do not establish the binary node schema.
+        // The inflected form distinguishes base pronunciation from surface pronunciation.
+        constexpr std::string_view sample = "猫 食べました。";
+        const TextOffsets offsets(sample);
+        std::vector<Token> tokens;
+        if (!parse(sample, 0, offsets, tokens) || tokens.size() < 2) return false;
+        const auto& noun = tokens[0];
+        const auto& verb = tokens[1];
+        return noun.surface == "猫" && noun.pos == "名詞" && noun.subcategory == "普通名詞" &&
+               noun.lemma == "猫" && noun.reading == "ネコ" &&
+               verb.surface == "食べ" && verb.pos == "動詞" && verb.lemma == "食べる" &&
+               verb.reading == "タベル";
     }
 
     bool parse(std::string_view chunk, std::size_t begin, const TextOffsets& offsets,

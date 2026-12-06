@@ -154,7 +154,10 @@ Rectangle {
         id: wordTip
         objectName: "wordTip"
         readonly property var hit: overlayHost.wordTip
-        visible: hit.reading !== undefined
+        readonly property string wordKey: hit.reading === undefined ? "" :
+            [hit.historyId, hit.version, hit.begin16, hit.end16, hit.preview].join("/")
+        onWordKeyChanged: tipViewport.contentY = 0
+        visible: wordKey.length > 0
         z: 2
         x: Math.max(4, Math.min((hit.x || 0) + 12, root.width - width - 4))
         y: {
@@ -163,21 +166,33 @@ Rectangle {
             return below + height < root.height - 4 ? below : Math.max(4, mouseY - height - 8)
         }
         width: Math.min(root.width - 8, 460, tipText.implicitWidth + 20)
-        height: Math.min(root.height - 8, tipText.implicitHeight + 14)
-        clip: true
+        height: Math.min(root.height - 8, tipText.contentHeight + 14)
         color: "#161b22"
         border.color: "#767e8c"
         radius: 6
-        Text {
-            id: tipText
-            x: 10
-            y: 7
-            width: Math.max(0, parent.width - 20)
-            text: [wordTip.hit.reading, wordTip.hit.definition].filter(v => v).join("\n")
-            textFormat: Text.PlainText
-            wrapMode: Text.Wrap
-            color: "#f5f6f7"
-            font.pointSize: 11
+        Flickable {
+            id: tipViewport
+            objectName: "wordTipViewport"
+            anchors.fill: parent
+            anchors.margins: 7
+            anchors.leftMargin: 10
+            anchors.rightMargin: 10
+            contentWidth: width
+            contentHeight: tipText.contentHeight
+            interactive: false
+            clip: true
+            ScrollIndicator.vertical: ScrollIndicator {
+                active: tipViewport.contentHeight > tipViewport.height
+            }
+            Text {
+                id: tipText
+                width: tipViewport.width
+                text: [wordTip.hit.reading, wordTip.hit.definition].filter(v => v).join("\n")
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                color: "#f5f6f7"
+                font.pointSize: 11
+            }
         }
     }
     MouseArea {

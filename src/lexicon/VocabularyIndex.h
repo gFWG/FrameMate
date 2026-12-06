@@ -2,8 +2,9 @@
 
 #include <QHash>
 #include <QString>
-#include <vector>
 #include <memory>
+#include <utility>
+#include <vector>
 
 namespace myasr::lexicon {
 
@@ -25,7 +26,8 @@ public:
 private:
     std::vector<VocabularyEntry> rows_;
     QHash<quint64, qsizetype> byId_;
-    QHash<QString, std::vector<qsizetype>> byLemma_;
+    QHash<QString, qsizetype> byLemma_;
+    QHash<std::pair<QString, QString>, qsizetype> byReading_;
     qsizetype emptyDefinitions_{};
 };
 

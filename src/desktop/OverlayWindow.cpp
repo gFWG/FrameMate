@@ -3,6 +3,8 @@
 #include <QQuickItem>
 #include <QQuickTextDocument>
 #include <QMouseEvent>
+#include <QStyleHints>
+#include <QWheelEvent>
 #include <QScreen>
 #include <QGuiApplication>
 #include <QPlatformSurfaceEvent>
@@ -44,6 +46,7 @@ bool OverlayWindow::initialize() {
     captionTargets_[0].text = rootObject()->findChild<QQuickItem*>("mainText");
     captionTargets_[1].viewport = rootObject()->findChild<QQuickItem*>("previewPane");
     captionTargets_[1].text = rootObject()->findChild<QQuickItem*>("previewText");
+    wordTipViewport_ = rootObject()->findChild<QQuickItem*>("wordTipViewport");
     create();
     layout();
     return true;
@@ -86,6 +89,25 @@ void OverlayWindow::rehitWord() {
     }
     setWordTip(std::move(tip));
 }
+bool OverlayWindow::scrollWordTip(QWheelEvent& event) {
+    if (!wordTipViewport_) return false;
+    const auto lines = QGuiApplication::styleHints()->wheelScrollLines();
+    const auto step = lines > 0 ? 16. * lines : wordTipViewport_->height();
+    const auto pixels = event.pixelDelta().isNull()
+        ? event.angleDelta().y() * (step / 120.)
+        : event.pixelDelta().y();
+    if (!pixels) return false;
+    // Verify the hit at the wheel location before claiming the event from the caption.
+    pointerGlobal_ = mapToGlobal(event.position());
+    rehitWord();
+    if (wordTip_.isEmpty()) return false;
+    const auto last = wordTipViewport_->property("contentHeight").toReal() - wordTipViewport_->height();
+    if (last <= 0) return false;
+    const auto current = wordTipViewport_->property("contentY").toReal();
+    wordTipViewport_->setProperty("contentY", std::clamp(current - pixels, 0., last));
+    event.accept();
+    return true;
+}
 void OverlayWindow::layoutLater() {
     if (!inSizeMove_) layoutTimer_.start(0);
 }
@@ -123,6 +145,7 @@ bool OverlayWindow::event(QEvent* e) {
         if (isVisible()) model_.command(DesktopViewModel::ToggleVisible);
         return true;
     }
+    if (e->type() == QEvent::Wheel && scrollWordTip(*static_cast<QWheelEvent*>(e))) return true;
     const bool handled = QQuickView::event(e);
     switch (e->type()) {
     case QEvent::MouseMove:

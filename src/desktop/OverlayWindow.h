@@ -4,6 +4,9 @@
 #include <array>
 #include <QQuickView>
 #include <QTimer>
+
+class QWheelEvent;
+
 namespace myasr::desktop {
 class OverlayWindow : public QQuickView {
     Q_OBJECT
@@ -29,6 +32,7 @@ private:
     void layout();
     void followScreen(QScreen*);
     void rehitWord();
+    bool scrollWordTip(QWheelEvent&);
     void setWordTip(QVariantMap);
     struct CaptionHitTarget {
         QQuickItem* viewport{};
@@ -38,6 +42,7 @@ private:
     DesktopViewModel& model_;
     QTimer layoutTimer_, hoverTimer_;
     std::array<CaptionHitTarget, 2> captionTargets_;
+    QQuickItem* wordTipViewport_{};
     std::optional<QPointF> pointerGlobal_;
     QVariantMap wordTip_;
     bool inSizeMove_{};

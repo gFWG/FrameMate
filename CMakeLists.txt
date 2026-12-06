@@ -236,6 +236,8 @@ if(BUILD_TESTING)
     set_target_properties(annotation_replay PROPERTIES AUTOMOC ON)
     target_link_libraries(annotation_replay PRIVATE myasr_desktop Qt6::Test)
     target_compile_options(annotation_replay PRIVATE /utf-8)
+    target_compile_definitions(annotation_replay PRIVATE
+        MYASR_TEST_IPADIC_DIR="${MYASR_MECAB_ROOT}/dic/ipadic")
     add_dependencies(annotation_replay myasr_lexicon_resources)
     add_test(NAME lexicon.replay COMMAND annotation_replay -o -,txt)
     set_tests_properties(lexicon.replay PROPERTIES LABELS lexicon RUN_SERIAL TRUE)

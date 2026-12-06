@@ -183,8 +183,16 @@ std::shared_ptr<const VocabularyIndex> VocabularyIndex::load(const QString& path
         }
         row.level = level[1] - '0';
         const auto position = index->records();
+        // Updating only for a stronger level preserves the earlier file ordinal on ties.
+        const auto remember = [&](auto& winners, const auto& key) {
+            const auto current = winners.find(key);
+            if (current == winners.end()) winners.insert(key, position);
+            else if (row.level > index->rows_[*current].level) *current = position;
+        };
         index->byId_.insert(row.id, position);
-        index->byLemma_[row.lemma].push_back(position);
+        remember(index->byLemma_, row.lemma);
+        if (!row.reading.isEmpty())
+            remember(index->byReading_, std::pair{row.lemma, row.reading});
         if (row.definition.isEmpty()) ++index->emptyDefinitions_;
         index->rows_.push_back(std::move(row));
     }
@@ -202,15 +210,10 @@ const VocabularyEntry* VocabularyIndex::byId(quint64 id) const {
 }
 
 const VocabularyEntry* VocabularyIndex::find(const QString& lemma, const QString& reading) const {
-    const auto it = byLemma_.constFind(lemma);
-    if (it == byLemma_.cend()) return nullptr;
-    const VocabularyEntry* best = nullptr;
-    for (const auto position : *it) {
-        const auto& row = rows_[position];
-        const auto rank = [&reading](const VocabularyEntry& entry) {
-            return std::pair{!reading.isEmpty() && entry.reading == reading, entry.level};
-        };
-        if (!best || rank(row) > rank(*best)) best = &row;
+    if (!reading.isEmpty()) {
+        const auto exact = byReading_.constFind({lemma, reading});
+        if (exact != byReading_.cend()) return &rows_[*exact];
     }
-    return best;
+    const auto fallback = byLemma_.constFind(lemma);
+    return fallback == byLemma_.cend() ? nullptr : &rows_[*fallback];
 }
