@@ -155,16 +155,19 @@ void SessionController::finishDrain(RunKey run)
     reconcile();
 }
 
+void SessionController::reportInputLoss(RunKey run, const InputLoss& loss)
+{
+    if (run != run_) return;
+    if (loss.reason == GapReason::QueueDropped) ++droppedSegments_;
+    if (loss.observed.empty()) effects_.push_back(ReportGap{run, loss.reason});
+    for (const auto& span : loss.observed)
+        effects_.push_back(ReportGap{run, loss.reason, {}, span});
+}
+
 void SessionController::failed(Failed event)
 {
     if (event.run != run_) return;
-    if (event.inputLoss) {
-        const auto& loss = *event.inputLoss;
-        if (loss.reason == GapReason::QueueDropped) ++droppedSegments_;
-        if (loss.observed.empty()) effects_.push_back(ReportGap{event.run, loss.reason});
-        for (const auto& span : loss.observed)
-            effects_.push_back(ReportGap{event.run, loss.reason, {}, span});
-    }
+    if (event.inputLoss) reportInputLoss(event.run, *event.inputLoss);
     if (event.retryAfter && active_->route != Route::Local)
         cooldown_ = std::max(cooldown_.value_or(TimePoint::min()), *event.retryAfter);
     if (phase_ == Phase::Draining) {
@@ -306,7 +309,8 @@ void SessionController::handle(SessionInput input)
             reconcile();
         },
         [&](Started e){ if (phase_ == Phase::Starting && run_ == e.run) phase_ = Phase::Running; },
-        [&](Failed e){ failed(e); },
+        [&](Failed e){ failed(std::move(e)); },
+        [&](const UnassignedInput& e){ reportInputLoss(e.run, e.loss); },
         [&](RetryDue e){
             if (!retry_ || retry_->session != e.session || retry_->token != e.token ||
                 phase_ != Phase::Waiting || clock_() < retry_->due) return;

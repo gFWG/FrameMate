@@ -72,6 +72,7 @@ ResultInbox::RecoveryConditions ResultInbox::revoke(RunKey run)
     std::erase_if(queue_, [run](const Delivery& d){
         const auto* input = std::get_if<SessionInput>(&d);
         if (!input) return true;
+        if (const auto* lost = std::get_if<UnassignedInput>(input)) return lost->run == run;
         const auto* fault = std::get_if<Failed>(input);
         return fault && fault->run == run;
     });
@@ -345,6 +346,7 @@ void ResultInbox::post(SessionInput event)
         return;
     }
     space_.wait(lock, [&]{ return queue_.size() + reservedTerminals() < eventLimit; });
+    if (const auto* lost = std::get_if<UnassignedInput>(&event); lost && !allow(lost->run, lock)) return;
     enqueue(std::move(event), lock);
 }
 

@@ -283,9 +283,8 @@ struct RealtimeTranscriber::Impl {
         if (id)
             wire.cancel(id);
     }
-    std::optional<InputLoss> inputLoss(GapReason reason) {
-        if (reason != GapReason::QueueDropped && reason != GapReason::InputDiscontinuity)
-            return {};
+    // The mailbox lock keeps the unassigned block tail and producer FIFO in one snapshot.
+    std::optional<InputLoss> inputLoss(GapReason reason, bool reportEmpty = false) const {
         InputLoss loss{reason};
         // The consumed prefix has already been published or belongs to an opened turn's Gap.
         auto frontier = lastSource;
@@ -304,17 +303,13 @@ struct RealtimeTranscriber::Impl {
             if (s.beginFrame < s.endFrame)
                 loss.observed.push_back(s);
         };
-        {
-            std::lock_guard lock(mail->mutex);
-            mail->gateClosed = true;
-            if (block)
-                add(block->source);
-            for (const auto &entry : mail->fifo)
-                if (auto pcm = std::get_if<PcmBlock>(&entry))
-                    add(pcm->source);
-            if (mail->rejected)
-                add(*mail->rejected);
-        }
+        if (block)
+            add(block->source);
+        for (const auto &entry : mail->fifo)
+            if (auto pcm = std::get_if<PcmBlock>(&entry))
+                add(pcm->source);
+        if (mail->rejected)
+            add(*mail->rejected);
         std::ranges::sort(loss.observed, {}, [](const SourceSpan &s) {
             return std::tuple{s.epoch, s.sampleRate, s.beginFrame};
         });
@@ -329,12 +324,18 @@ struct RealtimeTranscriber::Impl {
             }
         }
         loss.observed = std::move(merged);
-        if (loss.observed.empty() && (current || pending))
+        if (loss.observed.empty() && !reportEmpty)
             return {};
         return loss;
     }
     void fail(WaitReason reason, GapReason gap = GapReason::ResultUnknown) {
-        auto lost = inputLoss(gap);
+        std::optional<InputLoss> lost;
+        {
+            std::lock_guard lock(mail->mutex);
+            mail->gateClosed = true;
+            const bool inputFault = gap == GapReason::QueueDropped || gap == GapReason::InputDiscontinuity;
+            lost = inputLoss(inputFault ? gap : GapReason::QueueDropped, inputFault && !current && !pending);
+        }
         turns->abandon(gap);
         if (current)
             inbox.publish(Gap{current->key, current->source, gap});
@@ -611,10 +612,12 @@ struct RealtimeTranscriber::Impl {
                 return true;
             }
             pending = std::exchange(current, {});
+            std::optional<InputLoss> unassigned;
             if (seq == RealtimeTurnMap::connectionTurnLimit) {
                 // This Cut reserves the final server identity. No subsequent turn enters this connection.
                 // A real EndOfInput remains observable at the shared intake even while finals settle.
                 mail->rotating = true;
+                unassigned = inputLoss(GapReason::QueueDropped);
                 mail->fifo.clear();
                 mail->records = 0;
                 mail->pcmBytes = 0;
@@ -622,6 +625,8 @@ struct RealtimeTranscriber::Impl {
             auto command = Json{{"type", "input_audio_buffer.commit"},
                                 {"event_id", "commit-" + std::to_string(pending->key.seq)}};
             lock.unlock();
+            if (unassigned)
+                inbox.post(UnassignedInput{config.run, std::move(*unassigned)});
             write(command, Mail::Write::Commit);
             lock.lock();
             return true;

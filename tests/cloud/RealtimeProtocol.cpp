@@ -1051,6 +1051,74 @@ void inputLoss() {
         check(begin == end, "unreported source loss");
     }
 }
+void writeFailureLoss() {
+    Fixture f;
+    f.ready();
+    f.feed(2401);
+    check(f.append(false).size() == 4800, "held 100 ms append");
+    // The one-sample tail is contiguous with the append. The queued successor
+    // starts after an idle interval, so that unobserved interval must stay empty.
+    f.cut();
+    f.worker->enqueue(audio::Audio24{f.run, {1, 48000, 5010, 5016}, 2401,
+                                    std::make_shared<const std::vector<std::byte>>(6),
+                                    {5010, 2401}});
+    f.wire.stage(net::Stage::Failed);
+    f.until([&] { return f.retry.has_value(); });
+    check(f.reports.size() == 3, "write failure omitted unassigned PCM");
+    auto span = [&](size_t i, GapReason reason, uint64_t begin, uint64_t end) {
+        const auto &g = f.reports.at(i);
+        return g.run == f.run && g.reason == reason && g.sourceSpan && g.sourceSpan->epoch == 1 &&
+               g.sourceSpan->sampleRate == 48000 && g.sourceSpan->beginFrame == begin &&
+               g.sourceSpan->endFrame == end;
+    };
+    check(span(0, GapReason::ResultUnknown, 100, 4900) && span(1, GapReason::QueueDropped, 4900, 4902) &&
+              span(2, GapReason::QueueDropped, 5010, 5016),
+          "write failure misattributed sent or unsent source");
+    f.releaseOthers();
+    check(f.wire.closes == 1, "failed transfer release");
+}
+
+void acceptedAtRotation(bool drain) {
+    Fixture f;
+    f.fast = true;
+    f.ready();
+    for (int i = 1; i <= 4095; ++i) {
+        const auto id = QString::number(i);
+        f.feed(1);
+        f.cut();
+        f.append();
+        f.write("input_audio_buffer.commit");
+        f.ack(id);
+        f.message(f.item(id, "completed", "ok"));
+    }
+    f.feed(2400);
+    check(f.append(false).size() == 4800, "last append before rotation");
+    f.cut();
+    f.feed(3);
+    f.cut();
+    if (drain) {
+        f.freeze();
+        f.end();
+    }
+    f.wire.written(f.nextWrite - 1);
+    f.write("input_audio_buffer.commit");
+    f.ack("last");
+    f.message(f.item("last", "completed", "last"));
+    f.until([&] { return f.app.snapshot().run != f.run; });
+    check(f.reports.size() == 1, "rotation discarded accepted successor silently");
+    const auto &g = f.reports.front();
+    check(g.run == f.run && g.reason == GapReason::QueueDropped && g.sourceSpan &&
+              g.sourceSpan->epoch == 1 && g.sourceSpan->sampleRate == 48000 &&
+              g.sourceSpan->beginFrame == 13090 && g.sourceSpan->endFrame == 13096,
+          "rotation lost successor coordinates");
+    check(f.wire.writes == 8193 && !f.wire.pendingWrite() && f.retry.has_value() == !drain &&
+              f.app.history().entries().back().origin.seq == 4096 &&
+              f.app.history().entries().back().originalUtf8 == "last",
+          "last committed result or controller handoff lost");
+    f.until([&] { return f.app.snapshot().outstandingOwners == 2; });
+    check(f.wire.closes == 1, "rotated transfer release");
+}
+
 void ingressOrder() {
     Fixture f;
     f.ready();
@@ -1220,6 +1288,10 @@ int main(int argc, char **argv) {
         std::string scenario = argc > 1 ? argv[1] : "handshake";
         if (scenario == "loss")
             inputLoss();
+        else if (scenario == "write_loss")
+            writeFailureLoss();
+        else if (scenario == "rotation_backlog" || scenario == "rotation_drain")
+            acceptedAtRotation(scenario == "rotation_drain");
         else if (scenario == "ingress_order")
             ingressOrder();
         else if (scenario == "late_fault")

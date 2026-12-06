@@ -80,8 +80,9 @@ struct RouteReady { RunKey run; };
 struct Started { RunKey run; };
 struct Released { RunKey run; Owner owner; };
 // A route can lose real input before a turn exists. Keep its observed, disjoint spans
-// with the reserved failure receipt so these gaps share its generation and ordering.
+// with the owning generation's receipt, including normal connection rotation.
 struct InputLoss { GapReason reason; std::vector<SourceSpan> observed; };
+struct UnassignedInput { RunKey run; InputLoss loss; };
 struct Failed { RunKey run; WaitReason reason; std::optional<TimePoint> retryAfter{}; std::optional<InputLoss> inputLoss{}; };
 struct RetryDue { std::uint64_t session, token; };
 struct ConditionChanged { WaitReason reason; std::string model{}; };
@@ -89,7 +90,7 @@ struct Navigate { HistoryDirection direction; };
 struct ReturnToLive {};
 using SessionInput = std::variant<SettingsLoaded,SettingsCommitted,SettingsFailed,ClearCredential,
     Visibility,DesktopAvailable,Sleep,Resume,Exit,EndpointReady,ProcessorReady,RouteReady,Started,
-    Released,Failed,RetryDue,ConditionChanged,Navigate,ReturnToLive,Annotated>;
+    Released,Failed,UnassignedInput,RetryDue,ConditionChanged,Navigate,ReturnToLive,Annotated>;
 
 struct PrepareEndpoint { RunKey run; };
 struct PrepareProcessor { RunKey run; EndpointFormat format; Segmentation segmentation; Route route; std::string language; };

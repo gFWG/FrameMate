@@ -51,6 +51,7 @@ private:
     void stop(bool settle);
     void pause();
     void failed(Failed);
+    void reportInputLoss(RunKey, const InputLoss&);
     void committed(SettingsCommitted);
     void clear(ClearCredential);
     void captions(CaptionResult);
