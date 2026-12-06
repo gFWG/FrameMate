@@ -281,9 +281,11 @@ CaptionResult CaptionReducer::handle(Gap event)
     }
     const auto reason = event.reason;
     const auto fileSize = event.fileSize;
+    const auto source = event.sourceSpan;
     row.state = std::move(event);
     auto result = release(reason);
     result.fileSize = fileSize;
+    result.sourceSpan = source;
     return result;
 }
 

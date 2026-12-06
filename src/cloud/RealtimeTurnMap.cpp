@@ -26,14 +26,23 @@ void RealtimeTurnMap::render(const RealtimeTurn &t, Text &text) {
         text.published = text.revision;
     }
 }
-bool RealtimeTurnMap::eligibleFailure(const Json &j) const {
+bool RealtimeTurnMap::eligibleFailure(const Json &j, TimePoint received) const {
     const auto *id = item(j);
     const auto *eventId = stringField(j, "event_id");
     if (!id || !indexZero(j) || (eventId && eventId->size() > 512))
         return false;
     std::lock_guard lock(eligibility_);
-    return !retired_.contains(*id) && !earlyTerminals_.contains(*id) &&
-           (liveIds_.contains(*id) || !unbound_.empty());
+    if (retired_.contains(*id))
+        return false;
+    // Expired orphan state makes this message unbindable even if the worker is asleep.
+    if (std::ranges::any_of(evidence_,
+                            [&](const auto &p) { return p.second.early && received >= p.second.expires; }))
+        return false;
+    const auto it = evidence_.find(*id);
+    if (it == evidence_.end())
+        return !unbound_.empty();
+    const auto &status = it->second;
+    return received < status.expires && !status.terminal && (!eventId || !status.seen.contains(*eventId));
 }
 std::set<uint64_t> RealtimeTurnMap::candidates() const {
     std::lock_guard lock(eligibility_);
@@ -45,8 +54,11 @@ void RealtimeTurnMap::markSent(uint64_t seq) {
 }
 void RealtimeTurnMap::audioProgress(const RealtimeTurn &turn, TimePoint now) {
     for (auto &[id, row] : early_) {
-        if (row.candidates.contains(turn.key.seq))
+        if (row.candidates.contains(turn.key.seq)) {
             row.expires = now + 40s;
+            std::lock_guard lock(eligibility_);
+            evidence_.at(id).expires = row.expires;
+        }
         if (row.preview == turn.key.seq)
             render(turn, row.text);
     }
@@ -63,7 +75,7 @@ void RealtimeTurnMap::retire(const std::string &id, std::optional<GapReason> gap
                              row.turn.nonzero ? std::move(*row.text.final) : std::string{}});
     {
         std::lock_guard lock(eligibility_);
-        liveIds_.erase(id);
+        evidence_.erase(id);
         retired_.insert(id);
     }
     bound_.erase(it);
@@ -87,19 +99,22 @@ bool RealtimeTurnMap::ack(const Json &j, const std::string &id, std::optional<Re
         if (row.preview == seq || row.candidates.empty())
             return false;
         row.expires = now + 40s;
+        std::lock_guard lock(eligibility_);
+        evidence_.at(other).expires = row.expires;
     }
     if (bound_.size() == 8) {
         auto oldest =
             std::ranges::min_element(bound_, {}, [](const auto &p) { return p.second.turn.key.seq; });
         retire(oldest->first, GapReason::CapacityExceeded);
-        if (retired_.size() == 4096)
-            return false;
     }
+    if (retired_.size() + bound_.size() >= connectionTurnLimit)
+        return false;
     auto it = bound_.emplace(id, Bound{*pending, now + 15s, {}}).first;
     {
         std::lock_guard lock(eligibility_);
-        liveIds_.insert(id);
-        earlyTerminals_.erase(id);
+        auto &status = evidence_[id];
+        status.expires = it->second.expires;
+        status.early = false;
         unbound_.erase(seq);
     }
     previous_ = id;
@@ -112,7 +127,7 @@ bool RealtimeTurnMap::ack(const Json &j, const std::string &id, std::optional<Re
         retire(id);
     else
         render(it->second.turn, it->second.text);
-    return retired_.size() < 4096;
+    return true;
 }
 bool RealtimeTurnMap::ignored() {
     if (ignored_ == 1024)
@@ -162,6 +177,8 @@ bool RealtimeTurnMap::message(const Json &j, const std::optional<RealtimeTurn> &
             if (early_.size() == 4)
                 return false;
             it = early_.emplace(*id, std::move(row)).first;
+            std::lock_guard lock(eligibility_);
+            evidence_.emplace(*id, ItemEvidence{it->second.expires, true});
         }
         auto &row = it->second;
         if (row.candidates.size() == 1 && !row.preview && delta) {
@@ -177,20 +194,28 @@ bool RealtimeTurnMap::message(const Json &j, const std::optional<RealtimeTurn> &
     }
     if (text->gap || text->final)
         return true;
-    if (eventId && text->seen.contains(*eventId))
-        return true;
-    if (delta) {
-        if (text->frozen)
+    {
+        std::lock_guard lock(eligibility_);
+        auto &status = evidence_.at(*id);
+        if (eventId && status.seen.contains(*eventId))
             return true;
-        if (value->size() > maxCaptionTextBytes - text->draft.size() ||
-            (eventId && text->seen.size() == 1024)) {
-            text->frozen = true;
-            std::string{}.swap(text->draft);
-            text->seen.clear();
-            return true;
+        if (delta) {
+            if (text->frozen)
+                return true;
+            if (value->size() > maxCaptionTextBytes - text->draft.size() ||
+                (eventId && status.seen.size() == 1024)) {
+                text->frozen = true;
+                std::string{}.swap(text->draft);
+                return true;
+            }
+            if (eventId)
+                status.seen.insert(*eventId);
+        } else {
+            status.terminal = true;
+            status.seen.clear();
         }
-        if (eventId)
-            text->seen.insert(*eventId);
+    }
+    if (delta) {
         text->draft += *value;
         ++text->revision;
         if (turn)
@@ -204,14 +229,9 @@ bool RealtimeTurnMap::message(const Json &j, const std::optional<RealtimeTurn> &
     else
         text->final = *value;
     std::string{}.swap(text->draft);
-    text->seen.clear();
     if (b != bound_.end())
         retire(*id);
-    else {
-        std::lock_guard lock(eligibility_);
-        earlyTerminals_.insert(*id);
-    }
-    return retired_.size() < 4096;
+    return true;
 }
 TimePoint RealtimeTurnMap::deadline() const {
     auto result = TimePoint::max();
@@ -226,12 +246,9 @@ bool RealtimeTurnMap::expire(TimePoint now) {
         auto &row = *it++;
         if (row.second.expires <= now) {
             retire(row.first, GapReason::Timeout);
-            if (retired_.size() == 4096)
-                return false;
         }
     }
-    return retired_.size() < 4096 &&
-           std::ranges::none_of(early_, [&](const auto &p) { return p.second.expires <= now; });
+    return std::ranges::none_of(early_, [&](const auto &p) { return p.second.expires <= now; });
 }
 void RealtimeTurnMap::abandon(GapReason reason) {
     for (auto &[id, row] : bound_)

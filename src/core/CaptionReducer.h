@@ -13,6 +13,7 @@ struct CaptionResult {
     std::optional<GapReason> gapReason{};
     std::vector<HistoryId> annotationCandidates{};
     std::optional<FileSizeIssue> fileSize{};
+    std::optional<SourceSpan> sourceSpan{};
 };
 
 struct CaptionLine {

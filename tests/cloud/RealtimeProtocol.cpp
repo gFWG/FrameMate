@@ -37,8 +37,10 @@ struct Wire : net::Transport {
         holdHeaders.wait(true);
     }
     void read(net::Transfer) override {
+        const bool pause = holdRead.load();
         ++reads;
-        holdRead.wait(true);
+        if (pause)
+            holdRead.wait(true);
     }
     void resume() {
         holdRead = false;
@@ -96,9 +98,23 @@ struct Wire : net::Transport {
         sink(1, std::move(e));
     }
 };
+thread_local bool holdSinkClock{};
 struct Fixture {
+    bool fast{};
+    std::atomic_bool sampled{}, releaseClock{}, advanced{};
     std::atomic_int millis{};
-    Clock clock = [this] { return TimePoint{} + std::chrono::milliseconds(millis.load()); };
+    Clock clock = [this] {
+        auto t = millis.load();
+        if (holdSinkClock) {
+            sampled = true;
+            sampled.notify_all();
+            releaseClock.wait(false);
+        } else if (t == 3000) {
+            advanced = true;
+            advanced.notify_all();
+        }
+        return TimePoint{} + std::chrono::milliseconds(t);
+    };
     SessionController app{clock, [] {}};
     SessionSettings settings;
     RunKey run;
@@ -108,6 +124,7 @@ struct Fixture {
     uint64_t samples{};
     std::optional<ScheduleRetry> retry;
     std::vector<GapReason> gaps;
+    std::vector<ReportGap> reports;
     Fixture(std::string model = "gpt-live-transcribe") {
         settings.route = Route::CloudRealtime;
         settings.realtimeModel = model;
@@ -130,8 +147,10 @@ struct Fixture {
                 worker->cutAndDrain(*c);
             if (auto r = std::get_if<ScheduleRetry>(&e))
                 retry = *r;
-            if (auto g = std::get_if<ReportGap>(&e))
+            if (auto g = std::get_if<ReportGap>(&e)) {
                 gaps.push_back(g->reason);
+                reports.push_back(*g);
+            }
         }
     }
     template <class F> void until(F predicate) {
@@ -141,7 +160,10 @@ struct Fixture {
                 wire.initiateWrite();
             apply(app.consumeBatch());
             check(std::chrono::steady_clock::now() < limit, "timed out waiting for protocol");
-            std::this_thread::sleep_for(1ms);
+            if (fast)
+                std::this_thread::yield();
+            else
+                std::this_thread::sleep_for(1ms);
         }
     }
     void advance(int ms) {
@@ -980,16 +1002,235 @@ void mapLimits() {
                                     {"content_index", 0},
                                     {"transcript", "ok"}},
                                    none, pending, {}, false, now);
-        check(ongoing == (seq < 4096), "retirement cap reconnects");
+        check(ongoing, "legal final at the retirement limit");
         f.apply(f.app.consumeBatch());
     }
     check(map.empty() && f.app.history().entries().back().origin.seq == 4096,
           "authoritative settlement at retirement bound");
 }
+void inputLoss() {
+    for (int variant : {0, 1, 2, 3}) {
+        Fixture f;
+        f.ready();
+        if (variant == 0)
+            f.feed(48001);
+        if (variant == 1) {
+            f.samples = 30;
+            f.feed(7);
+        }
+        if (variant == 2) {
+            f.feed(2401);
+            f.append(false);
+            f.feed(45599);
+            f.feed(1);
+        }
+        if (variant == 3) {
+            f.committed("kept");
+            f.message(f.item("kept", "completed", "kept"));
+            f.until([&] { return !f.app.history().entries().empty(); });
+            f.samples = 2399;
+            f.feed(4);
+        }
+        f.until([&] { return f.retry.has_value(); });
+        uint64_t begin = variant == 1   ? 160
+                         : variant == 3 ? 4900
+                                        : 100,
+                 end = variant == 1   ? 174
+                       : variant == 3 ? 4906
+                                      : 96102;
+        auto expected =
+            variant == 1 || variant == 3 ? GapReason::InputDiscontinuity : GapReason::QueueDropped;
+        for (auto &g : f.reports) {
+            if (g.reason != expected)
+                continue;
+            auto s = g.sourceSpan;
+            check(s && s->beginFrame == begin && s->sampleRate == 48000 && s->epoch == 1,
+                  "missing/overlapping source extent");
+            begin = s->endFrame;
+        }
+        check(begin == end, "unreported source loss");
+    }
+}
+void ingressOrder() {
+    Fixture f;
+    f.ready();
+    f.feed(2400);
+    f.cut();
+    f.append();
+    f.write("input_audio_buffer.commit");
+    f.until([&] { return f.wire.reads > f.consumedReads; });
+    ++f.consumedReads;
+    QByteArray ack = R"({"type":"input_audio_buffer.committed","item_id":"A"})";
+    ack = ack.leftJustified(16 * 1024, ' ');
+    for (int i = 0; i < 15; ++i) {
+        f.wire.data(i == 0 ? ack : QByteArray(16384, ' '), net::Frame::TextFragment);
+        f.until([&] { return f.wire.reads > f.consumedReads; });
+        ++f.consumedReads;
+    }
+    f.millis = 2999;
+    std::thread arriving([&] {
+        holdSinkClock = true;
+        f.wire.data(QByteArray(16384, ' '), net::Frame::Text);
+    });
+    f.sampled.wait(false);
+    f.millis = 3000;
+    f.worker->clockChanged();
+    f.advanced.wait(false);
+    f.worker->clockChanged();
+    f.releaseClock = true;
+    f.releaseClock.notify_all();
+    arriving.join();
+    f.message(f.item("A", "completed", "on time"));
+    f.until([&] { return !f.app.history().entries().empty(); });
+}
+Json auth(Fixture &f, QString id) {
+    auto e = f.item(id, "failed", {});
+    e["error"] = Json{{"code", "invalid_api_key"}};
+    return e;
+}
+void lateFault() {
+    for (bool awaitingAck : {true, false}) {
+        Fixture f;
+        f.ready();
+        f.feed(2400);
+        f.append();
+        f.message(f.item("A", "delta", "a"));
+        f.draft("a");
+        if (awaitingAck) {
+            f.cut();
+            f.write("input_audio_buffer.commit");
+        }
+        f.until([&] { return f.wire.reads > f.consumedReads; });
+        f.wire.holdRead = true;
+        f.message({{"type", "noop"}});
+        f.until([&] { return f.wire.reads > f.consumedReads; });
+        f.millis = awaitingAck ? 3001 : 40001;
+        f.message(auth(f, "A"));
+        f.wire.resume();
+        f.until([&] { return f.retry.has_value() || f.app.snapshot().wait == WaitReason::Credentials; });
+        check(f.retry && f.app.snapshot().wait == WaitReason::Network,
+              "expired early item overrode protocol timeout");
+    }
+    {
+        Fixture f;
+        f.ready();
+        f.feed(2400);
+        f.append();
+        f.message(f.item("A", "delta", "one", "same-event"));
+        f.draft("one");
+        auto replay = auth(f, "A");
+        replay["event_id"] = "same-event";
+        f.message(replay);
+        f.cut();
+        f.write("input_audio_buffer.commit");
+        f.ack("A");
+        f.message(replay);
+        f.message(f.item("A", "completed", "valid"));
+        f.until([&] { return !f.app.history().entries().empty(); });
+        f.message(replay);
+        f.until([&] { return f.wire.reads > f.consumedReads; });
+        check(f.app.snapshot().phase == Phase::Running, "duplicate item error blocked the route");
+    }
+    for (int ms : {15001, 14999}) {
+        Fixture f;
+        f.ready();
+        f.committed("A");
+        f.until([&] { return f.wire.reads > f.consumedReads; });
+        f.wire.holdRead = true;
+        f.message({{"type", "noop"}});
+        f.until([&] { return f.wire.reads > f.consumedReads; });
+        f.millis = ms;
+        f.message(auth(f, "A"));
+        f.wire.resume();
+        if (ms == 15001) {
+            f.until([&] { return !f.gaps.empty(); });
+            f.apply(f.app.consumeBatch());
+            f.committed("B");
+            f.message(f.item("B", "completed", "still running"));
+            f.until([&] { return !f.app.history().entries().empty(); });
+            check(f.gaps.front() == GapReason::Timeout && f.app.snapshot().phase == Phase::Running,
+                  "expired failure stopped route");
+        } else
+            f.until([&] { return f.app.snapshot().wait == WaitReason::Credentials; });
+    }
+}
+void stopNativeWrites() {
+    Fixture f;
+    f.ready();
+    f.committed("A");
+    f.wire.deferWrite = true;
+    f.feed(2400);
+    f.until([&] { return f.wire.pendingWrite(); });
+    f.wire.holdRead = true;
+    f.message({{"type", "noop"}});
+    f.message(auth(f, "A"));
+    auto before = f.wire.writes.load();
+    f.wire.initiateWrite();
+    check(before == f.wire.writes, "native audio started after definitive failure");
+    f.wire.resume();
+    f.until([&] { return f.app.snapshot().wait == WaitReason::Credentials; });
+}
+void ingressCertificate() {
+    for (auto id : {1u, 2u}) {
+        Fixture f;
+        f.wire.holdHeaders = true;
+        f.headers();
+        net::Event e{net::Stage::Failed};
+        e.error = 12175;
+        f.wire.sink(id, e);
+        f.locked();
+        f.releaseOthers();
+        f.apply(f.app.dispatch(DesktopAvailable{true}));
+        if (id == 1)
+            check(!f.app.snapshot().run && f.app.snapshot().wait == WaitReason::Certificate && !f.retry,
+                  "certificate lost across lock");
+        else
+            check(f.app.snapshot().run && f.app.snapshot().run != f.run,
+                  "foreign transfer poisoned recovery");
+    }
+}
+void rotation() {
+    Fixture f;
+    f.fast = true;
+    f.ready();
+    for (int i = 1; i <= 4096; ++i) {
+        QString id = QString::number(i);
+        f.feed(1);
+        f.cut();
+        f.append();
+        f.write("input_audio_buffer.commit");
+        f.ack(id);
+        if (i == 4096) {
+            f.feed(2400);
+            f.cut();
+            // Use an unrelated read to let the route process the queued new turn.
+            f.message({{"type", "noop"}});
+            f.until([&] { return f.wire.reads > f.consumedReads; });
+        }
+        f.message(f.item(id, "completed", "ok"));
+    }
+    f.until([&] { return f.retry.has_value(); });
+    check(f.wire.writes == 8193 && !f.wire.pendingWrite() &&
+              f.app.history().entries().back().origin.seq == 4096 &&
+              std::ranges::find(f.gaps, GapReason::ProtocolViolation) == f.gaps.end(),
+          "active audio crossed retirement boundary");
+}
 int main(int argc, char **argv) {
     try {
         std::string scenario = argc > 1 ? argv[1] : "handshake";
-        if (scenario == "handshake")
+        if (scenario == "loss")
+            inputLoss();
+        else if (scenario == "ingress_order")
+            ingressOrder();
+        else if (scenario == "late_fault")
+            lateFault();
+        else if (scenario == "stop_native")
+            stopNativeWrites();
+        else if (scenario == "certificate")
+            ingressCertificate();
+        else if (scenario == "rotation")
+            rotation();
+        else if (scenario == "handshake")
             handshake();
         else if (scenario == "send")
             sending();

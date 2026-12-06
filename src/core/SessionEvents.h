@@ -79,7 +79,10 @@ struct ProcessorReady { RunKey run; };
 struct RouteReady { RunKey run; };
 struct Started { RunKey run; };
 struct Released { RunKey run; Owner owner; };
-struct Failed { RunKey run; WaitReason reason; std::optional<TimePoint> retryAfter{}; };
+// A route can lose real input before a turn exists. Keep its observed, disjoint spans
+// with the reserved failure receipt so these gaps share its generation and ordering.
+struct InputLoss { GapReason reason; std::vector<SourceSpan> observed; };
+struct Failed { RunKey run; WaitReason reason; std::optional<TimePoint> retryAfter{}; std::optional<InputLoss> inputLoss{}; };
 struct RetryDue { std::uint64_t session, token; };
 struct ConditionChanged { WaitReason reason; std::string model{}; };
 struct Navigate { HistoryDirection direction; };
@@ -101,7 +104,7 @@ struct CheckDesktop {};
 struct AnnotateEntries { std::vector<HistoryId> ids; };
 struct SaveSettled { std::uint64_t id, revision; };
 struct SaveError { std::uint64_t id; std::string fieldOrError; bool clearMayRemainOnDisk; };
-struct ReportGap { RunKey run; GapReason reason; std::optional<FileSizeIssue> fileSize{}; };
+struct ReportGap { RunKey run; GapReason reason; std::optional<FileSizeIssue> fileSize{}; std::optional<SourceSpan> sourceSpan{}; };
 using Effect = std::variant<PrepareEndpoint,PrepareProcessor,PrepareRoute,StartCapture,CutAndDrain,
     CancelRun,InferenceStarted,ScheduleRetry,CancelRetry,CheckDesktop,AnnotateEntries,SaveSettled,SaveError,ReportGap>;
 using Effects = std::vector<Effect>;

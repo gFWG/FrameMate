@@ -117,7 +117,7 @@ void SessionController::captions(CaptionResult result)
     if (result.gapReason == GapReason::QueueDropped) ++droppedSegments_;
     if (result.gapReason) {
         fileSizeIssue_ = result.fileSize;
-        effects_.push_back(ReportGap{*run_, *result.gapReason, result.fileSize});
+        effects_.push_back(ReportGap{*run_, *result.gapReason, result.fileSize, result.sourceSpan});
     }
     if (result.status == CaptionStatus::Overflow || result.status == CaptionStatus::ProtocolError ||
         result.status == CaptionStatus::StreamInterrupted) failed({*run_,WaitReason::Stream});
@@ -158,6 +158,13 @@ void SessionController::finishDrain(RunKey run)
 void SessionController::failed(Failed event)
 {
     if (event.run != run_) return;
+    if (event.inputLoss) {
+        const auto& loss = *event.inputLoss;
+        if (loss.reason == GapReason::QueueDropped) ++droppedSegments_;
+        if (loss.observed.empty()) effects_.push_back(ReportGap{event.run, loss.reason});
+        for (const auto& span : loss.observed)
+            effects_.push_back(ReportGap{event.run, loss.reason, {}, span});
+    }
     if (event.retryAfter && active_->route != Route::Local)
         cooldown_ = std::max(cooldown_.value_or(TimePoint::min()), *event.retryAfter);
     if (phase_ == Phase::Draining) {

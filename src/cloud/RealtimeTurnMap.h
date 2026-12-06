@@ -12,6 +12,7 @@ struct RealtimeTurn {
 // conclusive item errors before recording a repair condition in the generation's inbox.
 class RealtimeTurnMap {
   public:
+    static constexpr uint64_t connectionTurnLimit = 4096;
     explicit RealtimeTurnMap(core::ResultInbox &inbox) : inbox_(inbox) {}
     bool message(const nlohmann::json &, const std::optional<RealtimeTurn> &current,
                  std::optional<RealtimeTurn> &pending, const std::set<uint64_t> &candidates,
@@ -19,7 +20,7 @@ class RealtimeTurnMap {
     std::set<uint64_t> candidates() const;
     void markSent(uint64_t seq);
     void audioProgress(const RealtimeTurn &, core::TimePoint);
-    bool eligibleFailure(const nlohmann::json &) const;
+    bool eligibleFailure(const nlohmann::json &, core::TimePoint) const;
     bool expire(core::TimePoint);
     core::TimePoint deadline() const;
     bool empty() const { return bound_.empty() && early_.empty(); }
@@ -27,7 +28,6 @@ class RealtimeTurnMap {
 
   private:
     struct Text {
-        std::set<std::string> seen;
         std::string draft;
         uint64_t revision{}, published{};
         bool frozen{};
@@ -52,7 +52,13 @@ class RealtimeTurnMap {
     unsigned ignored_{};
     bool ignored();
     mutable std::mutex eligibility_;
-    std::set<std::string> retired_, liveIds_, earlyTerminals_;
+    struct ItemEvidence {
+        core::TimePoint expires;
+        bool early{}, terminal{};
+        std::set<std::string> seen;
+    };
+    std::set<std::string> retired_;
+    std::map<std::string, ItemEvidence> evidence_;
     std::set<uint64_t> unbound_;
     void render(const RealtimeTurn &, Text &);
     bool ack(const nlohmann::json &, const std::string &, std::optional<RealtimeTurn> &, core::TimePoint);
