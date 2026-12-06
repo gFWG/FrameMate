@@ -119,6 +119,10 @@ struct Segmenter::Impl {
         cuts.push_back({cfg.run, end, reason});
         planned = end;
     }
+    void planRealtimeLimits(u64 end) {
+        while (end >= planned && end - planned >= max24)
+            plan(planned + max24, CutReason::Limit);
+    }
     void probability(u64 begin, u64 end, float p, bool finalPartial) {
         const bool high = p >= startProbability, low = p < endProbability;
         if (!start) {
@@ -141,8 +145,7 @@ struct Segmenter::Impl {
         auto natural = start && silence && low && end - *silence >= u64(cfg.segmentation.intervalMs) * 16;
         if (realtime) {
             const auto point = finalPartial ? end24 : origin24 + scale(end - origin16, 3, 2);
-            while (point >= planned + max24)
-                plan(planned + max24, CutReason::Limit);
+            planRealtimeLimits(point);
             if (natural)
                 plan(point, CutReason::Silence);
             else if (low && point - planned >= max24 - 12000 && start)
@@ -153,7 +156,7 @@ struct Segmenter::Impl {
             evidence.clear();
         } else if (start) {
             const auto limit = *start + max16;
-            if (low && end <= limit)
+            if (low && !finalPartial && end <= limit)
                 lastLow = end;
             if (end >= limit) {
                 auto cut = lastLow && *lastLow >= limit - 8000 ? *lastLow : limit;
@@ -272,6 +275,8 @@ struct Segmenter::Impl {
             pending.clear();
         }
         if (realtime) {
+            // The real PCM tail may extend past the last full detection window.
+            planRealtimeLimits(end24);
             watermark = end24;
             pump();
             if (sent > lastCut) {

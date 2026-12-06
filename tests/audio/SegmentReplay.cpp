@@ -208,6 +208,36 @@ void nearLimitAndEvidence() {
     }
     check(rejected && corrupt.opens.empty(), "invalid batch rejected before first turn");
 }
+void localPartialWindowAtLimit() {
+    Replay r(Route::Local, true, 300);
+    r.fixture->prob = [](size_t i) { return i == 930 || i == 937 ? .2f : .8f; };
+    r.mono(480000);
+    r.seal();
+    check(r.segments.size() == 2 && r.segments[0].end16 == 476672 &&
+              r.segments[1].begin16 == 476672 && r.segments[1].end16 == 480000 &&
+              r.segments[1].samples->size() == 3328 && r.segments[1].evidence &&
+              r.segments[1].evidence->end16 == 937 * 512,
+          "partial low window displaced full low window at local limit");
+}
+void realtimeUnpairedTailAtLimit() {
+    for (size_t tail : {384, 385}) {
+        Replay r(Route::CloudRealtime, true, 300);
+        r.fixture->prob = [](size_t) { return .2f; };
+        for (size_t i = 0; i < 937; ++i) {
+            r.pcm(768);
+            r.mono(512);
+        }
+        r.pcm(tail);
+        r.seal();
+        r.seal();
+        check(r.received == r.expected && r.cuts.size() == (tail == 384 ? 1 : 2) &&
+                  r.cuts[0].end24 == 720000 && r.cuts[0].reason == CutReason::Limit,
+              "unpaired PCM tail crossed realtime limit or created an empty cut");
+        if (tail == 385)
+            check(r.cuts[1].end24 == 720001 && r.cuts[1].reason == CutReason::Idle,
+                  "missing one-sample realtime idle tail");
+    }
+}
 void skewBudget() {
     Replay detectorAhead(Route::CloudRealtime, true, 300);
     bool failed = false;
@@ -274,6 +304,8 @@ void lockDuringDelivery() {
 }
 int main(int argc, char **argv) {
     try {
+        localPartialWindowAtLimit();
+        realtimeUnpairedTailAtLimit();
         skewBudget();
         engineError();
         nearLimitAndEvidence();
