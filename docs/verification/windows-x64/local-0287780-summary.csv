@@ -1,5 +1,0 @@
-"mode","turns","gaps","expected_characters","recognized_characters","substitutions","deletions","insertions","cer_percent","recognized_short_reply_count","decode_p50_ms","decode_p95_ms"
-"vad","12","0","96","96","5","0","0","5.21","3","574.8","603.9"
-"2000-ms","14","0","96","101","9","3","8","20.83","2","577.1","604.7"
-"4000-ms","7","0","96","97","5","2","3","10.42","2","602.4","629.8"
-"6000-ms","5","0","96","97","6","0","1","7.29","3","634.9","668.7"

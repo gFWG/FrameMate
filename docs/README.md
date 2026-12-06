@@ -1,21 +1,51 @@
-# Windows 11 日语实时字幕 · 开发文档
+# 运行时架构与关键契约
 
-MyASR 是个人使用的 Windows 11 原生桌面应用。它转录默认播放设备上的对白，浮窗显示原文并支持回看。默认识别日语，可手选其他受支持的语言。日语定稿支持悬浮查看读音与释义。首次启动默认本地，以后沿用已保存的本地或云端模式。设置界面以“保存”提交，成功后自动应用；识别配置变化时按需重建识别会话，不重启软件。本人已解锁的桌面处于活动状态、浮窗设为显示且音频与路线就绪时自动转录。隐藏浮窗、锁屏或切换用户即暂停。回到本人已解锁的桌面后，按原先的浮窗显隐状态决定是否恢复。定稿历史跨识别会话保留，按条数滚动，退出软件时清空。
+一段声音的路径是 WASAPI 回环采集 → 下混和重采样 → 所选识别路线 → 字幕归并 → Qt Quick 浮窗。日语查词在定稿进入历史后异步执行。安装与操作见[使用指南](../README.md)。
 
-[系统架构概要设计](../HLD.md) 定义首版范围、模块边界和关键取舍。以下专题保留实现细节与旧版经验，供开发时查阅。
+## 入口与模块
 
-[详细设计与开发验收](../LLD.md) 给出目标工程布局、模块接口、异常时序、实现依赖和整机验收，可从该入口查阅各模块的详细设计。
+- `src/desktop/main.cpp` 创建应用、用户数据目录和 WinHTTP 传输，`AppRuntime` 组合设置、模型、诊断、界面和识别路线。`AppComposition` 在 GUI 线程执行控制器产生的效果，协调后台工作者与界面。生产运行和离线集成回放共享组合层。[入口](../src/desktop/main.cpp) · [运行时组合](../src/desktop/AppRuntime.cpp) · [效果分发](../src/desktop/AppComposition.cpp)
+- `src/audio/` 管理 WASAPI 回环采集、格式转换、分段和源时间线。`src/local/` 负责 Whisper CPU 推理，`src/cloud/` 负责文件与实时协议，`src/net/` 提供 WinHTTP 异步 HTTP、WebSocket 和下载传输。
+- `src/core/` 管理识别会话、跨线程结果准入、字幕归并和历史。`src/desktop/qml/` 呈现浮窗及设置，`src/lexicon/` 为日语定稿异步提供查词标注，`src/resources/` 管理设置、模型文件及诊断。
 
-| 主题 | 内容 |
+## 会话和并发
+
+`SessionController` 由 GUI 线程单写。它同时请求准备端点和识别路线，在端点给出源音频格式后才准备音频处理器。三者均就绪才启动采集。工作线程经 `ResultInbox` 发布结果及释放回执。旧资源全部报告 `Released` 后才准备下一代，避免设备和模型租约重叠。[会话控制器](../src/core/SessionController.cpp) · [事件与效果](../src/core/SessionEvents.h)
+
+`RunKey` 包含配置会话号和运行代号，`TurnKey` 在代内增加顺序号。后台结果携带这些标识，撤销或重建后旧代结果不能进入当前字幕。采集、音频发送、推理开始和结果发布通过收件口准入，回调在准入锁内只执行短暂、非阻塞的入队或异步启动。传输及收件口须活到生产者完成，退出也要继续处理释放回执。[标识与事件](../src/core/Events.h) · [传输契约](../src/net/WinHttpTransport.h)
+
+保存成功后，若切换路线或改变当前路线使用的语言、模型、断句参数或密钥，正在启动或运行的会话会冻结旧输入。采集端发出 `CaptureEnd`，处理器消费到最后一个包并发出 `EndOfInput`，识别路线处理完后报告 `Drained`。旧结果的接纳期限为 2 秒，工作线程和原生调用按实际返回时刻释放。隐藏浮窗、桌面不可用或休眠则立即撤销旧代。暂停时保存只更新恢复目标，显示配置和未使用路线的变更可以保留当前采集。[收件口](../src/core/ResultInbox.cpp) · [音频结束标记](../src/audio/AudioTypes.h) · [桌面可用性](../src/desktop/DesktopAvailability.cpp)
+
+端点、流和网络故障可自动重试。云网络失败使用退避并遵守 `Retry-After`。鉴权、额度、证书和代理认证错误会保留到显式重试，解锁桌面仍受该等待条件约束。[故障与恢复回放](../tests/core/SessionReplay.cpp) · [云分段协议回放](../tests/cloud/FileProtocol.cpp)
+
+## 音频与识别
+
+WASAPI 以共享模式采集默认 `eRender/eMultimedia` 端点。每段音频保留端点代号、源采样率、半开帧区间和可用的源时间，便于定位缺口、测量源段尾到显示的延迟。处理器下混为单声道，需要转换采样率时使用 Media Foundation。设备报告静音时保留真实帧数。有过输入后若连续约 1 秒没有新包，处理器结算剩余的真实样本。断流或队列溢出会报告缺口，防止把两侧的声音拼成一句。[回环采集](../src/audio/WasapiCapture.cpp) · [源时间线](../src/audio/AudioTypes.h) · [格式转换](../src/audio/AudioProcessor.cpp)
+
+本地与云端分段共用 16 kHz 浮点音频。分段器跨采集包累积 512 样本的 Silero 检测窗，保留起音前的短暂音频，并将长语音切为最长 30 秒的段。关闭 VAD 后按固定时窗切分，跳过全零段。有效段先登记 `Open`，再交给所选路线。[分段实现](../src/audio/Segmenter.cpp) · [跨包与尾音回放](../tests/audio/SegmentReplay.cpp)
+
+| 路线 | 对接约定 |
 | --- | --- |
-| [Windows x64 交付验证](verification/windows-x64/README.md) | 目录包构建、随包资源、Windows 实测范围、日语识别品质及显示时延 |
-| [产品规格与交互](01-产品规格与交互.md) | 浮窗、托盘、回看、悬浮查词、设置、自动转录与退出 |
-| [旧版音频与识别](02-旧版音频与识别.md) | 原项目采集、断句、并发与历史故障的事实依据 |
-| [架构与会话契约](03a-架构与会话契约.md) | 音频和字幕的归属、独立字幕历史、浮窗显隐与识别会话切换 |
-| [whisper.cpp 本地后端](03b-whisper.cpp本地后端.md) | 本地 CPU 转录、随包 VAD、应用内下载、选择和删除 Whisper 识别模型 |
-| [云端识别协议](04-云端识别协议.md) | 分段上传、连续发送、提交边界和结果归并 |
-| [Windows 平台与分发选型](05-Windows平台与分发选型.md) | WASAPI、Qt Quick、WinHTTP、本地配置和随包资源 |
+| 本地 | CPU 串行运行 Whisper，每段独立解码。等待队列超限或驻留过久时淘汰最老的未开始段，为其报告缺口。[推理工作者](../src/local/WhisperWorker.cpp) · [解码参数](../src/local/WhisperOptions.h) |
+| 云端分段 | 将一段编码为内存中的 PCM16 WAV，以 multipart 向 `/v1/audio/transcriptions` 提交，语言字段为 `languages[]`。每段最多发起一次请求，正文发出后遇到断线也跳过该段，避免重复提交。[文件协议](../src/cloud/FileTranscriber.cpp) |
+| 云端实时 | 通过 `/v1/realtime?intent=transcription` 建立 WebSocket，核对模型、语言、24 kHz 单声道 PCM 和客户端断句配置后才就绪。连续发送实际 PCM16，在切点处发完尾包再 commit。每次只等一个 commit 确认，按服务端条目关联草稿和定稿，确认或发送失步时重建运行代。[实时协议](../src/cloud/RealtimeTranscriber.cpp) · [条目关联](../src/cloud/RealtimeTurnMap.cpp) |
 
-软件自带 VAD 及其权重、日语分词组件和默认查词词库。只有 Whisper 识别权重需要另行下载。用户从设置中的模型清单选择下载或使用哪个模型，文件统一由应用管理。替代词库由用户在本机选择与原词表同格式的 CSV，释义沿用词表原有内容。云端使用用户自己的 API 密钥，与其他设置一起保存在本地 JSON 文件中。
+设置页与云协议共用模型能力表，其中还规定实时模型使用 `languages` 数组还是 `language` 字符串。带密钥的请求固定发往 OpenAI，模型下载使用独立的无认证 HTTPS 请求。[能力表](../src/cloud/CloudModelSpec.cpp) · [传输目标](../src/net/WinHttpTransport.cpp)
 
-云端实时可选本机 VAD：开启时按语音停顿决定提交时机，关闭时按固定时窗提交。两种方式都连续发送实际采集到的默认播放设备混音，包括停顿与静音帧；VAD 不筛选上传音频，也不保证减少费用。[云端实时与上传范围](04-云端识别协议.md)
+## 字幕和词库
+
+`CaptionReducer` 根据 `TurnKey` 接收 `Open`、完整草稿修订、`Final` 和 `Gap`。定稿按源顺序释放，后继可先到达但须等待前驱终结，旧结果不能覆盖较新的实时字幕。空白定稿不会进入历史，相同文本的独立话轮仍各自保留。文本、未完成话轮和收件队列都有上限，协议错误或流中断由控制器处理。[归并器](../src/core/CaptionReducer.cpp) · [收件口](../src/core/ResultInbox.cpp)
+
+`HistoryStore` 跨识别会话保留每条定稿的原文、语言和源区间，按历史 ID 记录回看位置。只为已入史的日语句子分词。MeCab 的 UTF-8 字节位置映射为原文的 UTF-16 区间，悬浮命中使用 Qt 实际排版的位置。同一基本形优先选读音匹配的词条，其次按 N5 至 N1、再按文件顺序选取。异步结果携带历史 ID 和词库版本，过期结果会被丢弃。[历史](../src/core/HistoryStore.cpp) · [分词定位](../src/lexicon/Tokenizer.cpp) · [词条选择](../src/lexicon/VocabularyIndex.cpp) · [排版命中](../src/desktop/WordHitTest.cpp)
+
+## 设置与模型文件
+
+设置由一个后台写入者合并字段变更，用 `QSaveFile` 原子提交。词表须解析且保存成功后才发布新版本。提交清除密钥时立即撤销本次运行的发送许可，即便写盘失败也保持撤销，界面提示旧值可能仍在磁盘上。[设置事务](../src/resources/SettingsStore.cpp) · [回归用例](../tests/resources/SettingsTransaction.cpp)
+
+模型清单固定下载修订、文件长度和 SHA-256。下载到独立安装目录并通过校验后，原子替换 `models/installed.json` 才发布。加载时从同一个只读句柄重新校验并交给推理工作者，避免校验后文件被替换。当前本地路线选定的模型在暂停或等待期间也受到删除保护。[模型清单](../src/resources/ModelCatalog.cpp) · [安装与租约](../src/resources/ModelStore.cpp)
+
+## 排障与验证
+
+字幕延迟或跳段时，查看用户数据目录的 `logs/diagnostics.jsonl`。每 5 秒的汇总包含输入帧数、各队列峰值和缺口原因。用 `session`、`generation`、`seq` 关联同一轮的识别与显示事件。日志按 1 MiB 轮换，上一份为 `diagnostics.1.jsonl`。[诊断字段](../src/resources/Diagnostics.cpp)
+
+`tests/core/` 覆盖会话与字幕回放，各模块测试位于 `tests/` 的同名子目录。跨模块问题可用 `tests/integration/` 的组合层夹具注入设备、解码器和传输替身。实机与真实云账户的验收范围、性能数据和待测事项见 [Windows 构建与验证](verification/windows-x64/README.md)。

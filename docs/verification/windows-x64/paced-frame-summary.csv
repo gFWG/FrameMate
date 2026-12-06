@@ -1,5 +1,0 @@
-"window_ms","final_frames","gap_events","source_tail_to_first_frame_p50_ms","source_tail_to_first_frame_p95_ms","maximum_local_queue_residence_ms","peak_local_items","peak_local_queue_bytes","process_cpu_ms","sampled_max_working_set_bytes"
-"0","12","0","577.089","619.339","0","1","199424","27359.4","364535808"
-"2000","14","0","573.634","589.467","0","1","128000","31437.5","338440192"
-"4000","7","0","596.49","625.224","0","1","256000","16171.9","337448960"
-"6000","5","0","615.836","662.985","0","1","384000","12140.6","336834560"

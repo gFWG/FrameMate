@@ -1,4 +1,4 @@
-# Approved native dependencies and SHA-256 are recorded in resources/unidic/README.md.
+# Native dependency versions, sources and SHA-256 are recorded in resources/THIRD_PARTY.md.
 find_path(MYASR_MECAB_ROOT NAMES mecab.h
     PATH_SUFFIXES mecab-0.996.15-msvc-x64
     DOC "Unpacked MeCab v0.996.15 Windows MSVC x64 release root")
