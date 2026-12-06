@@ -1,5 +1,6 @@
 #include "cloud/FileTranscriber.h"
 #include "core/SessionController.h"
+#include "desktop/DesktopViewModel.h"
 #include "resources/SettingsCodec.h"
 #include <QByteArray>
 #include <QtEndian>
@@ -126,7 +127,9 @@ struct Fixture {
     }
     void response(QByteArray body, unsigned status = 200, std::string retryAfter = {}) {
         wire.event(net::Stage::Headers, {}, status, retryAfter);
-        until([&] { return wire.reads > 0; });
+        until([&] { return wire.reads > 0 || wire.closes; });
+        if (wire.closes)
+            return;
         for (qsizetype i = 0; i < body.size(); i += 16384) {
             auto before = wire.reads.load();
             wire.event(net::Stage::Data, body.mid(i, 16384));
@@ -234,6 +237,9 @@ void invalid() {
     f.feed(480001);
     f.until([&] { return f.gaps.size() == 2; });
     check(f.wire.starts == 0, "invalid segment sent");
+    auto message = desktop::sessionStatus(f.app.snapshot());
+    check(message.contains("960046") && message.contains(QStringLiteral("缩短")),
+          "missing actual WAV size/shorten guidance");
 }
 void limits() {
     Fixture f;
@@ -290,6 +296,132 @@ void backoff() {
         check(app.snapshot().run && app.snapshot().run != run, "probe generation");
     }
 }
+void repairAcrossWake() {
+    enum class Delivery { Settled, Pending, EndpointFailed };
+    for (auto delivery : {Delivery::Settled, Delivery::Pending, Delivery::EndpointFailed}) {
+        Fixture f;
+        f.feed(1);
+        f.upload();
+        f.wire.event(net::Stage::Headers, {}, 403);
+        // Wait for definitive cancellation without consuming the GUI inbox.
+        const auto timeout = std::chrono::steady_clock::now() + 3s;
+        while (!f.wire.closes && std::chrono::steady_clock::now() < timeout)
+            std::this_thread::sleep_for(1ms);
+        check(f.wire.closes, "403 did not settle at headers");
+        if (delivery == Delivery::Settled)
+            f.until([&] { return f.app.snapshot().phase == Phase::Waiting; });
+        else if (delivery == Delivery::EndpointFailed) {
+            f.apply(f.app.dispatch(Failed{f.run, WaitReason::Endpoint}));
+            check(f.app.snapshot().wait == WaitReason::Credentials && !f.retry,
+                  "endpoint failure replaced observed repair");
+        }
+        f.apply(f.app.dispatch(Sleep{}));
+        f.apply(f.app.dispatch(Resume{}));
+        f.wire.event(net::Stage::Released);
+        for (auto owner : {Owner::Endpoint, Owner::Processor})
+            f.app.dispatch(Released{f.run, owner});
+        f.until([&] { return f.app.snapshot().outstandingOwners == 0; });
+        f.apply(f.app.dispatch(SettingsCommitted{1, 1, f.settings, KeyEdit::Keep, false}));
+        f.apply(f.app.dispatch(DesktopAvailable{true}));
+        f.apply(f.app.dispatch(Visibility{true})); // duplicate intent
+        check(!f.app.snapshot().run && f.app.snapshot().wait == WaitReason::Credentials && !f.retry,
+              "automatic wake cleared manual repair");
+        if (delivery == Delivery::Pending) {
+            f.apply(f.app.dispatch(Visibility{false}));
+            f.apply(f.app.dispatch(Visibility{true}));
+        } else
+            f.apply(f.app.dispatch(SettingsCommitted{2, 2, f.settings, KeyEdit::Keep, true}));
+        check(f.app.snapshot().run && f.app.snapshot().run != f.run && f.wire.starts == 1,
+              "explicit repair did not prepare once");
+    }
+}
+void interruptedRepair() {
+    for (unsigned status : {401u, 403u, 407u}) {
+        for (auto stop : {net::Stage::Failed, net::Stage::Released, net::Stage::Data}) {
+            Fixture f;
+            f.feed(1);
+            f.upload();
+            f.feed(2);
+            f.wire.event(net::Stage::Headers, {}, status);
+            f.until([&] { return f.wire.reads || f.wire.closes; });
+            if (stop == net::Stage::Data) {
+                f.ticks = 30000;
+                f.worker->clockChanged();
+            } else
+                f.wire.event(stop);
+            f.until([&] { return f.app.snapshot().phase == Phase::Waiting; });
+            check(f.app.snapshot().wait == (status == 407 ? WaitReason::Proxy : WaitReason::Credentials) &&
+                      !f.retry && f.wire.starts == 1,
+                  "interrupted definitive HTTP status started network recovery");
+            f.apply(f.app.dispatch(ConditionChanged{WaitReason::Network}));
+            check(!f.app.snapshot().run && !f.retry, "network recovery bypassed account/proxy repair");
+        }
+    }
+}
+void cooldownDuringSave() {
+    Fixture f;
+    f.feed(1);
+    f.upload();
+    f.settings.language = "en";
+    auto effects = f.app.dispatch(SettingsCommitted{1, 1, f.settings});
+    for (auto &effect : effects)
+        if (auto cut = std::get_if<CutAndDrain>(&effect))
+            f.worker->cutAndDrain(*cut);
+    check(f.app.snapshot().phase == Phase::Draining, "save must freeze the old generation");
+    f.wire.event(net::Stage::Headers, {}, 502, "240");
+    f.until([&] { return f.wire.reads > 0; });
+    f.wire.event(net::Stage::Failed);
+    f.until([&] { return !f.app.snapshot().run; });
+    f.wire.event(net::Stage::Released);
+    for (auto owner : {Owner::Endpoint, Owner::Processor})
+        f.app.dispatch(Released{f.run, owner});
+    f.until([&] { return f.retry.has_value(); });
+    check(f.retry->due == TimePoint{} + 240s && f.app.snapshot().language == "en",
+          "new saved target ignored old server limit");
+    f.ticks = 240000;
+    f.apply(f.app.dispatch(RetryDue{f.retry->session, f.retry->token}));
+    auto next = f.app.snapshot().run;
+    check(next && *next != f.run, "new target did not start at cooldown");
+    f.app.inbox().observeCloudRepair(f.run, WaitReason::Proxy);
+    f.app.inbox().observeRetryAfter(f.run, TimePoint{} + 1h);
+    f.apply(f.app.dispatch(DesktopAvailable{false}));
+    for (auto owner : {Owner::Endpoint, Owner::Route})
+        f.app.dispatch(Released{*next, owner});
+    f.apply(f.app.dispatch(DesktopAvailable{true}));
+    check(f.app.snapshot().run && f.app.snapshot().run != next && f.wire.starts == 1,
+          "stale response changed later recovery");
+}
+void interruptedCooldown() {
+    cooldownDuringSave();
+    for (unsigned status : {408u, 429u, 500u, 502u, 503u, 599u}) {
+        Fixture f;
+        f.feed(1);
+        f.upload();
+        f.feed(2);
+        f.wire.event(net::Stage::Headers, {}, status, "180");
+        f.until([&] { return f.wire.reads || f.wire.closes; });
+        if (status == 502)
+            f.app.inbox().observeRetryAfter(f.run, TimePoint{} + 30s);
+        f.wire.event(net::Stage::Failed);
+        f.until([&] { return f.retry.has_value(); });
+        check(f.retry->due == TimePoint{} + 180s, "lost Retry-After after interrupted transient response");
+        f.apply(f.app.dispatch(Sleep{}));
+        f.apply(f.app.dispatch(Resume{}));
+        f.wire.event(net::Stage::Released);
+        for (auto owner : {Owner::Endpoint, Owner::Processor})
+            f.app.dispatch(Released{f.run, owner});
+        f.until([&] { return f.app.snapshot().outstandingOwners == 0; });
+        f.ticks = 179999;
+        f.apply(f.app.dispatch(DesktopAvailable{true}));
+        f.apply(f.app.dispatch(ConditionChanged{WaitReason::Network}));
+        check(!f.app.snapshot().run && f.retry->due == TimePoint{} + 180s && f.wire.starts == 1,
+              "early resume");
+        f.ticks = 180000;
+        f.apply(f.app.dispatch(RetryDue{f.retry->session, f.retry->token}));
+        check(f.app.snapshot().run && f.app.snapshot().run != f.run && f.wire.starts == 1,
+              "cooldown expires once");
+    }
+}
 void failures() {
     for (const auto &[status, body, reason] :
          {std::tuple{401, "{}", WaitReason::Credentials},
@@ -340,6 +472,8 @@ void consecutive() {
     f.response("{}", 413);
     f.until([&] { return f.wire.closes && f.gaps.size() == 1; });
     check(f.wire.starts == 1 && f.app.snapshot().phase == Phase::Running, "413 settles one segment");
+    check(desktop::sessionStatus(f.app.snapshot()).contains(QStringLiteral("缩短")),
+          "first 413 lacks shortening guidance");
     f.wire.event(net::Stage::Released);
     f.until([&] { return f.wire.starts == 2; });
     old(1, net::Event{net::Stage::Failed});
@@ -349,6 +483,8 @@ void consecutive() {
     f.response("{}", 413);
     f.until([&] { return f.app.snapshot().wait == WaitReason::Configuration; });
     check(f.wire.starts == 2 && f.gaps.size() == 2 && !f.retry, "repeated encoding rejection");
+    check(desktop::sessionStatus(f.app.snapshot()).contains(QStringLiteral("缩短")),
+          "repeated 413 lacks repair guidance");
 }
 void observedCooldown() {
     Fixture f;
@@ -426,6 +562,12 @@ int main(int argc, char **argv) {
             invalid();
         else if (test == "limits")
             limits();
+        else if (test == "repair_wake")
+            repairAcrossWake();
+        else if (test == "interrupted_repair")
+            interruptedRepair();
+        else if (test == "interrupted_cooldown")
+            interruptedCooldown();
         else if (test == "backoff")
             backoff();
         else if (test == "failures")

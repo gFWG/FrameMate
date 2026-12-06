@@ -12,6 +12,7 @@ struct CaptionResult {
     CaptionStatus status = CaptionStatus::Ignored;
     std::optional<GapReason> gapReason{};
     std::vector<HistoryId> annotationCandidates{};
+    std::optional<FileSizeIssue> fileSize{};
 };
 
 struct CaptionLine {

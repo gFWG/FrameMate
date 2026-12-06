@@ -271,7 +271,7 @@ CaptionResult CaptionReducer::handle(Gap event)
     }
 
     if (const auto* previous = std::get_if<Gap>(&row.state)) {
-        if (previous->sourceSpan != event.sourceSpan || previous->reason != event.reason) {
+        if (previous->sourceSpan != event.sourceSpan || previous->reason != event.reason || previous->fileSize != event.fileSize) {
             return failRun(CaptionStatus::ProtocolError, GapReason::ProtocolViolation);
         }
         return {};
@@ -280,8 +280,11 @@ CaptionResult CaptionReducer::handle(Gap event)
         return {};
     }
     const auto reason = event.reason;
+    const auto fileSize = event.fileSize;
     row.state = std::move(event);
-    return release(reason);
+    auto result = release(reason);
+    result.fileSize = fileSize;
+    return result;
 }
 
 CaptionResult CaptionReducer::handle(StreamGap event)

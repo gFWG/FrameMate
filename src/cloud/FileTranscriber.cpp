@@ -17,6 +17,7 @@ namespace {
 constexpr size_t maxSamples = 30 * 16000, maxWaitingBytes = 2 * 1024 * 1024, maxWaitingCount = 32;
 constexpr size_t maxResponseBytes = 256 * 1024;
 constexpr auto residence = 5s, requestLimit = 30s;
+constexpr uint64_t wavLength(size_t samples) { return 44 + 2ULL * samples; }
 struct Encoded {
     std::string boundary;
     std::deque<net::Buffer> parts;
@@ -30,9 +31,10 @@ void le(net::Bytes &out, uint32_t value, unsigned count) {
 Encoded encode(const audio::Segment &segment, const CloudModelSpec &spec, const std::string &language) {
     auto wave = std::make_shared<net::Bytes>();
     const uint64_t dataSize = 2ULL * segment.samples->size();
-    if (dataSize + 44 > 25000000)
+    const auto length = wavLength(segment.samples->size());
+    if (length > 25000000)
         throw std::length_error("wave size");
-    wave->reserve(44 + dataSize);
+    wave->reserve(length);
     append(*wave, "RIFF");
     le(*wave, static_cast<uint32_t>(36 + dataSize), 4);
     append(*wave, "WAVEfmt ");
@@ -84,14 +86,24 @@ bool quota(const Json &body) {
 }
 } // namespace
 
-WaitReason classifyHttpFailure(unsigned status, std::string_view body) {
+bool transientHttpStatus(unsigned status) {
+    return status == 408 || status == 429 || (status >= 500 && status <= 599);
+}
+
+std::optional<WaitReason> httpAccessFailure(unsigned status) {
     if (status == 401 || status == 403)
         return WaitReason::Credentials;
     if (status == 407)
         return WaitReason::Proxy;
+    return {};
+}
+
+WaitReason classifyHttpFailure(unsigned status, std::string_view body) {
+    if (auto reason = httpAccessFailure(status))
+        return *reason;
     if (status == 429 && body.size() <= maxResponseBytes && quota(parse(body)))
         return WaitReason::AccountQuota;
-    if (status == 429 || status == 408 || status >= 500)
+    if (transientHttpStatus(status))
         return WaitReason::Network;
     return WaitReason::Configuration;
 }
@@ -160,6 +172,7 @@ struct FileTranscriber::Impl {
     TimePoint expires{};
     std::deque<net::Buffer> parts;
     size_t pendingBytes{};
+    uint64_t wavBytes{};
     bool attemptedWrite{}, drained{}, retiring{}, rejectedSize{};
     unsigned status{};
     std::string response;
@@ -177,8 +190,10 @@ struct FileTranscriber::Impl {
         if (id)
             wire.cancel(id);
     }
-    void fault(WaitReason why, GapReason gap) {
-        inbox.publish(Gap{turn, source, gap});
+    void fault(WaitReason why, GapReason gap, std::optional<FileSizeIssue> size = {}) {
+        if (requiresCloudRepair(why))
+            inbox.observeCloudRepair(config.run, why);
+        inbox.publish(Gap{turn, source, gap, size});
         inbox.post(Failed{config.run, why, retry});
         retiring = true;
         close();
@@ -186,6 +201,7 @@ struct FileTranscriber::Impl {
     void start(audio::Segment segment) {
         turn = segment.turn;
         source = segment.source;
+        wavBytes = wavLength(segment.samples->size());
         auto payload = encode(segment, *spec, config.language);
         segment.samples.reset();
         parts = std::move(payload.parts);
@@ -241,12 +257,6 @@ struct FileTranscriber::Impl {
             close();
             return;
         }
-        if (status == 413 && !rejectedSize) {
-            rejectedSize = true;
-            inbox.publish(Gap{turn, source, GapReason::RecognitionFailed});
-            close();
-            return;
-        }
         const auto why =
             classifyHttpFailure(status, oversized ? std::string_view{} : std::string_view(response));
         fault(why, status >= 500 && attemptedWrite ? GapReason::ResultUnknown : GapReason::RecognitionFailed);
@@ -272,7 +282,22 @@ struct FileTranscriber::Impl {
             writeNext();
         else if (phase == Phase::Headers && e.stage == net::Stage::Headers) {
             status = e.status;
-            if (status == 429 || status == 503) {
+            if (auto reason = httpAccessFailure(status)) {
+                fault(*reason, GapReason::RecognitionFailed);
+                return;
+            }
+            if (status == 413) {
+                const FileSizeIssue size{wavBytes, true};
+                if (rejectedSize) {
+                    fault(WaitReason::Configuration, GapReason::FileSize, size);
+                } else {
+                    rejectedSize = true;
+                    inbox.publish(Gap{turn, source, GapReason::FileSize, size});
+                    close();
+                }
+                return;
+            }
+            if (transientHttpStatus(status)) {
                 retry = retryAfter(e.retryAfter, clock(), wall());
                 if (retry)
                     inbox.observeRetryAfter(config.run, *retry);
@@ -389,7 +414,10 @@ void FileTranscriber::enqueue(audio::Segment s) {
         return;
     m.lastSeq = s.turn.seq;
     auto n = s.samples ? s.samples->size() : 0;
-    if (!n || n > maxSamples || s.end16 < s.begin16 || s.end16 - s.begin16 != n)
+    if (n > maxSamples)
+        m.discarded.emplace_back(
+            Gap{s.turn, s.source, GapReason::FileSize, FileSizeIssue{wavLength(n), false}});
+    else if (!n || s.end16 < s.begin16 || s.end16 - s.begin16 != n)
         m.discarded.emplace_back(Gap{s.turn, s.source, GapReason::RecognitionFailed});
     else {
         auto now = d->clock();

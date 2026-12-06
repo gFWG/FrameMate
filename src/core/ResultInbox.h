@@ -39,6 +39,7 @@ public:
     void checkDeadline(RunKey);
     // Remember a server cooldown as soon as its response headers have arrived.
     void observeRetryAfter(RunKey, TimePoint);
+    void observeCloudRepair(RunKey, WaitReason);
     // Reliable worker notifications, including file receipts. Worker threads only:
     // ordinary receipts wait for capacity. Active failures close admission in a reserved
     // FIFO slot. Keep pumping until owners exit and all releases have been delivered.
@@ -49,7 +50,11 @@ private:
     void prepare(RunKey);
     void start(RunKey);
     TimePoint freeze(RunKey);
-    std::optional<TimePoint> revoke(RunKey);
+    struct RecoveryConditions {
+        std::optional<TimePoint> retryAfter;
+        WaitReason repair = WaitReason::None;
+    };
+    RecoveryConditions revoke(RunKey);
     std::vector<Delivery> takeBatch();
     void enqueue(Delivery, std::unique_lock<std::mutex>&);
     bool allow(RunKey, std::unique_lock<std::mutex>&, std::optional<TimePoint> retryAfter = {});
@@ -72,7 +77,7 @@ private:
     std::optional<TimePoint> deadline_;
     std::optional<SourcePosition> cutoff_;
     // Metadata stays with the generation even if the UI already took its expiry marker.
-    std::optional<TimePoint> observedRetryAfter_;
+    RecoveryConditions recovery_;
     enum class Tail { Preparing, Capturing, Frozen, CaptureEnded, InputEnded, Expired, Closed };
     Tail tail_ = Tail::Closed;
     struct TurnAdmission { bool terminal{}, draftsFrozen{}; std::optional<std::uint64_t> revision; };

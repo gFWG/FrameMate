@@ -69,6 +69,7 @@ enum class GapReason {
     QueueDropped,
     RecognitionFailed,
     ResultUnknown,
+    FileSize,
     InputDiscontinuity,
     TextLimit,
     InvalidText,
@@ -96,10 +97,17 @@ struct Final {
     bool operator==(const Final&) const = default;
 };
 
+struct FileSizeIssue {
+    std::uint64_t wavBytes;
+    bool serverRejected;
+    bool operator==(const FileSizeIssue&) const = default;
+};
+
 struct Gap {
     TurnKey turn;
     std::optional<SourceSpan> sourceSpan;
     GapReason reason;
+    std::optional<FileSizeIssue> fileSize{};
 };
 
 struct StreamGap {

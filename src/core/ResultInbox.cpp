@@ -59,7 +59,7 @@ TimePoint ResultInbox::freeze(RunKey run)
     return deadline_.value_or(clock_());
 }
 
-std::optional<TimePoint> ResultInbox::revoke(RunKey run)
+ResultInbox::RecoveryConditions ResultInbox::revoke(RunKey run)
 {
     std::lock_guard lock(mutex_);
     if (run_ != run) return {};
@@ -76,20 +76,26 @@ std::optional<TimePoint> ResultInbox::revoke(RunKey run)
         return fault && fault->run == run;
     });
     space_.notify_all();
-    return std::exchange(observedRetryAfter_, {});
+    return std::exchange(recovery_, {});
 }
 
 void ResultInbox::observeRetryAfter(RunKey run, TimePoint due)
 {
     std::lock_guard lock(mutex_);
-    if (run_ == run) observedRetryAfter_ = std::max(observedRetryAfter_.value_or(TimePoint::min()), due);
+    if (run_ == run) recovery_.retryAfter = std::max(recovery_.retryAfter.value_or(TimePoint::min()), due);
+}
+
+void ResultInbox::observeCloudRepair(RunKey run, WaitReason reason)
+{
+    std::lock_guard lock(mutex_);
+    if (run_ == run && requiresCloudRepair(reason)) recovery_.repair = reason;
 }
 
 bool ResultInbox::allow(RunKey run, std::unique_lock<std::mutex>& lock, std::optional<TimePoint> retryAfter)
 {
     if (run_ != run || tail_ == Tail::Preparing || tail_ == Tail::Closed) return false;
     if (tail_ == Tail::Expired || (deadline_ && clock_() >= *deadline_)) {
-        if (retryAfter) observedRetryAfter_ = std::max(observedRetryAfter_.value_or(TimePoint::min()), *retryAfter);
+        if (retryAfter) recovery_.retryAfter = std::max(recovery_.retryAfter.value_or(TimePoint::min()), *retryAfter);
         if (tail_ != Tail::Expired) {
             tail_ = Tail::Expired;
             enqueue(DrainExpired{run}, lock);
@@ -330,6 +336,7 @@ void ResultInbox::post(SessionInput event)
     std::unique_lock lock(mutex_);
     if (const auto* fault = std::get_if<Failed>(&event)) {
         if (run_ != fault->run || tail_ == Tail::Closed) return;
+        if (requiresCloudRepair(fault->reason)) recovery_.repair = fault->reason;
         // A fault has its own FIFO slot, even when ordinary notifications are blocked.
         // A drain deadline reached first settles through the earlier absolute cutoff.
         if (tail_ != Tail::Preparing && !allow(fault->run, lock, fault->retryAfter)) return;

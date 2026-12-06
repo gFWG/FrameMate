@@ -5,6 +5,13 @@ using namespace myasr::desktop;
 using namespace myasr::core;
 
 QString myasr::desktop::sessionStatus(const SessionSnapshot& s) {
+    if (s.fileSizeIssue && (s.phase == Phase::Running ||
+            (s.phase == Phase::Waiting && s.wait == WaitReason::Configuration))) {
+        const auto& size = *s.fileSizeIssue;
+        return (size.serverRejected ? QStringLiteral("云端拒绝上传（HTTP 413），WAV 文件为 %1 字节。请缩短分段并检查上传编码")
+                                    : QStringLiteral("语段过长，WAV 文件为 %1 字节。请缩短分段"))
+            .arg(size.wavBytes);
+    }
     switch (s.phase) {
     case Phase::Paused: return QStringLiteral("已暂停");
     case Phase::Preparing: return QStringLiteral("正在准备");

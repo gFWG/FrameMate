@@ -101,6 +101,7 @@ void SessionController::reconcile()
     realtimeReadyAt_.reset();
     phase_ = Phase::Preparing;
     droppedSegments_ = 0;
+    fileSizeIssue_.reset();
     inbox_.prepare(*run_);
     owners_.insert({*run_,Owner::Endpoint});
     owners_.insert({*run_,Owner::Route});
@@ -114,7 +115,10 @@ void SessionController::captions(CaptionResult result)
         effects_.push_back(AnnotateEntries{std::move(result.annotationCandidates)});
     if (!run_) return;
     if (result.gapReason == GapReason::QueueDropped) ++droppedSegments_;
-    if (result.gapReason) effects_.push_back(ReportGap{*run_, *result.gapReason});
+    if (result.gapReason) {
+        fileSizeIssue_ = result.fileSize;
+        effects_.push_back(ReportGap{*run_, *result.gapReason, result.fileSize});
+    }
     if (result.status == CaptionStatus::Overflow || result.status == CaptionStatus::ProtocolError ||
         result.status == CaptionStatus::StreamInterrupted) failed({*run_,WaitReason::Stream});
 }
@@ -123,9 +127,11 @@ void SessionController::stop(bool settle)
 {
     if (!run_) return;
     const auto run = *run_;
-    const auto retryAfter = inbox_.revoke(run);
-    if (retryAfter && active_->route != Route::Local)
-        cooldown_ = std::max(cooldown_.value_or(TimePoint::min()), *retryAfter);
+    const auto conditions = inbox_.revoke(run);
+    if (active_->route != Route::Local) {
+        if (conditions.retryAfter) cooldown_ = std::max(cooldown_.value_or(TimePoint::min()), *conditions.retryAfter);
+        if (conditions.repair != WaitReason::None) wait_ = conditions.repair;
+    }
     if (settle) captions(reducer_.settleRun(run));
     reducer_.retireRun(run);
     effects_.push_back(CancelRun{run});
@@ -137,7 +143,7 @@ void SessionController::pause()
     cancelRetry();
     stop(false);
     promotePending();
-    wait_ = WaitReason::None;
+    if (!active_ || active_->route == Route::Local || !requiresCloudRepair(wait_)) wait_ = WaitReason::None;
     phase_ = Phase::Paused;
 }
 
@@ -158,9 +164,10 @@ void SessionController::failed(Failed event)
         finishDrain(event.run);
         return;
     }
+    // A definitive cloud response can already be observed while a different owner's fault is delivered.
+    wait_ = event.reason;
     stop(true);
     phase_ = Phase::Waiting;
-    wait_ = event.reason;
     if (automaticRetry(wait_)) {
         auto delay = std::chrono::milliseconds(1000);
         if (active_->route != Route::Local && wait_ == WaitReason::Network) {
@@ -207,9 +214,8 @@ void SessionController::committed(SettingsCommitted event)
         }
         stop(false);
         promote(std::move(target));
-    } else if (event.explicitSave && phase_ == Phase::Waiting &&
-               (wait_ == WaitReason::Credentials || wait_ == WaitReason::Configuration ||
-                wait_ == WaitReason::AccountQuota || wait_ == WaitReason::Proxy || wait_ == WaitReason::Certificate) &&
+    } else if (event.explicitSave && (phase_ == Phase::Waiting || phase_ == Phase::Paused) &&
+               requiresCloudRepair(wait_) &&
                active_->route != Route::Local && !active_->key.empty()) {
         wait_ = WaitReason::None;
     }
@@ -262,6 +268,8 @@ void SessionController::handle(SessionInput input)
         [&](SettingsCommitted e){ committed(std::move(e)); },
         [&](ClearCredential e){ clear(e); },
         [&](Visibility e){
+            if (!visible_ && e.visible && active_ && active_->route != Route::Local && requiresCloudRepair(wait_))
+                wait_ = WaitReason::None;
             visible_ = e.visible;
             if (!visible_) pause(); else reconcile();
         },
@@ -329,7 +337,10 @@ Effects SessionController::consumeBatch()
                 const auto* final = std::get_if<Final>(&e);
                 const bool fileFinal = active_->route == Route::CloudFile && final && final->turn.run == *run_;
                 auto result = reducer_.accept(std::move(e));
-                if (fileFinal && result.status == CaptionStatus::Accepted && !result.gapReason) cloudFailures_ = 0;
+                if (fileFinal && result.status == CaptionStatus::Accepted && !result.gapReason) {
+                    cloudFailures_ = 0;
+                    fileSizeIssue_.reset();
+                }
                 captions(std::move(result));
             },
             [&](InferenceStarted start){ if (run_==start.turn.run) effects_.push_back(start); },
@@ -362,6 +373,7 @@ SessionSnapshot SessionController::snapshot() const
         view.model = active_->model;
     }
     view.outstandingOwners = owners_.size();
+    view.fileSizeIssue = fileSizeIssue_;
     view.droppedSegments = run_ ? droppedSegments_ : 0;
     view.captions = reducer_.snapshot();
     if (saved_) view.display = saved_->display;
