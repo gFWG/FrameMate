@@ -56,6 +56,8 @@ if(BUILD_TESTING)
 endif()
 find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2)
 add_library(myasr_desktop STATIC
+    src/resources/SettingsCodec.cpp
+    src/resources/SettingsStore.cpp
     src/desktop/AppComposition.cpp
     src/desktop/DesktopViewModel.cpp
     src/desktop/OverlayWindow.cpp
@@ -65,7 +67,7 @@ add_library(myasr_desktop STATIC
 qt_add_resources(myasr_desktop desktop_qml
     PREFIX "/desktop"
     BASE src/desktop/qml
-    FILES src/desktop/qml/Overlay.qml src/desktop/qml/SettingsEntry.qml
+    FILES src/desktop/qml/Overlay.qml src/desktop/qml/SettingsEntry.qml src/desktop/qml/Settings.qml
 )
 qt_add_executable(MyASR WIN32 src/desktop/main.cpp)
 target_link_libraries(MyASR PRIVATE myasr_desktop)
@@ -85,4 +87,13 @@ if(BUILD_TESTING)
         add_test(NAME desktop.${replay_case} COMMAND desktop_replay ${replay_case} -o -,txt)
         set_tests_properties(desktop.${replay_case} PROPERTIES LABELS desktop RUN_SERIAL TRUE)
     endforeach()
+endif()
+
+if(BUILD_TESTING)
+    add_executable(settings_transaction tests/resources/SettingsTransaction.cpp)
+    set_target_properties(settings_transaction PROPERTIES AUTOMOC ON)
+    target_link_libraries(settings_transaction PRIVATE myasr_desktop Qt6::Test)
+    target_compile_options(settings_transaction PRIVATE /utf-8)
+    add_test(NAME settings.transaction COMMAND settings_transaction -o -,txt)
+    set_tests_properties(settings.transaction PROPERTIES LABELS settings)
 endif()

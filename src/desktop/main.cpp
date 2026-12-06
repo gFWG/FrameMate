@@ -1,4 +1,5 @@
 #include "desktop/AppComposition.h"
+#include "resources/SettingsStore.h"
 #include <QDir>
 #include <QGuiApplication>
 #include <QStandardPaths>
@@ -27,6 +28,8 @@ int main(int argc,char** argv) {
         MessageBoxW(nullptr,message.c_str(),L"MyASR",MB_OK|MB_ICONWARNING);
     }
     myasr::desktop::AppComposition app;
-    if (!app.start(error == ERROR_SUCCESS)) return 1;
+    myasr::resources::SettingsStore settings(app,data.filePath("settings.json"),error == ERROR_SUCCESS);
+    if (!app.start(false) || !settings.installForm()) return 1;
+    settings.load();
     return gui.exec();
 }

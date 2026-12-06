@@ -4,8 +4,7 @@
 using namespace myasr::desktop;
 using namespace myasr::core;
 
-namespace {
-QString status(const SessionSnapshot& s) {
+QString myasr::desktop::sessionStatus(const SessionSnapshot& s) {
     switch (s.phase) {
     case Phase::Paused: return QStringLiteral("已暂停");
     case Phase::Preparing: return QStringLiteral("正在准备");
@@ -28,6 +27,7 @@ QString status(const SessionSnapshot& s) {
     }
     return {};
 }
+namespace {
 QString route(Route value) {
     switch (value) {
     case Route::Local: return QStringLiteral("本地");
@@ -50,7 +50,7 @@ void DesktopViewModel::refresh(const SessionSnapshot& s) {
         {"main", c.main ? QString::fromStdString(c.main->text) : QStringLiteral("等待声音")},
         {"preview", c.preview ? QString::fromStdString(c.preview->text) : QString()},
         {"previous", c.canPrevious}, {"next", c.canNext}, {"live", c.canReturnToLive},
-        {"visible", s.visible}, {"status", status(s)}, {"route", route(s.route)},
+        {"visible", s.visible}, {"status", sessionStatus(s)}, {"route", route(s.route)},
         {"model", QString::fromStdString(s.model)}, {"fontSize", s.display.fontSizePt},
         {"foreground", QString::fromStdString(s.display.foreground)}, {"background", background},
         {"font", font}, {"target", s.pendingTarget ?

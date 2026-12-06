@@ -29,6 +29,9 @@ public:
 signals:
     void geometryEdited();
     void exiting();
+    void saveSucceeded(quint64 id);
+    void saveFailed(quint64 id,QString message,bool revoked);
+    void sessionChanged();
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

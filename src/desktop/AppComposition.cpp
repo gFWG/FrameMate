@@ -74,6 +74,11 @@ struct AppComposition::Impl {
     }
     void apply(Effects effects) {
         for (auto& effect : effects) {
+            if (auto p = std::get_if<SaveSettled>(&effect)) {
+                emit app.saveSucceeded(p->id);
+            } else if (auto p = std::get_if<SaveError>(&effect)) {
+                emit app.saveFailed(p->id,QString::fromStdString(p->fieldOrError),p->clearMayRemainOnDisk);
+            }
             if (auto p = std::get_if<ScheduleRetry>(&effect)) {
                 scheduled = *p;
                 retry.start(delay(p->due));
@@ -109,6 +114,7 @@ struct AppComposition::Impl {
             placementRestored = true;
             if (state.display.geometry) overlay.restoreGeometry(*state.display.geometry);
         }
+        emit app.sessionChanged();
         model.refresh(state);
         if (initialized) overlay.setVisible(state.visible);
         tray.refresh();

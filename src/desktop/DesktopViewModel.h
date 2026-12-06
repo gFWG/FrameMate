@@ -4,6 +4,7 @@
 #include <QVariantMap>
 
 namespace myasr::desktop {
+QString sessionStatus(const core::SessionSnapshot&);
 class DesktopViewModel : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantMap view READ view NOTIFY changed)

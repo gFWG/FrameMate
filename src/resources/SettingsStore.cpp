@@ -1,0 +1,285 @@
+#include "resources/SettingsStore.h"
+#include "resources/SettingsCodec.h"
+#include "desktop/DesktopViewModel.h"
+
+#include <QDir>
+#include <QFile>
+#include <windows.h>
+#include <QJsonDocument>
+#include <QQmlContext>
+#include <QSaveFile>
+#include <QThread>
+#include <atomic>
+#include <mutex>
+
+using namespace myasr::resources;
+using namespace myasr::desktop;
+
+namespace {
+struct SettingsEdit {
+    quint64 id;
+    QVariantMap changes;
+    KeyEdit intent;
+    QString key;
+    bool explicitSave;
+};
+// Normalize only owned fields, keeping extensions in recognized v1 objects.
+QString readSettings(const QString& path,QJsonObject& disk) {
+    QFile file(path);
+    const auto nativePath=QDir::toNativeSeparators(path).toStdWString();
+    if(GetFileAttributesW(nativePath.c_str())==INVALID_FILE_ATTRIBUTES && GetLastError()==ERROR_FILE_NOT_FOUND)
+        return {};
+    if(!file.open(QIODevice::ReadOnly)) return QStringLiteral("读取设置失败：")+file.errorString();
+    const auto bytes=file.readAll();
+    if(file.error()!=QFileDevice::NoError) return QStringLiteral("读取设置失败：")+file.errorString();
+    QJsonParseError error;
+    const auto doc=QJsonDocument::fromJson(bytes,&error);
+    if(error.error!=QJsonParseError::NoError || !doc.isObject()) return QStringLiteral("设置文件损坏，根节点须为 JSON 对象");
+    auto root=doc.object();
+    if(root.contains("schemaVersion") && root["schemaVersion"]!=QJsonValue(1))
+        return QStringLiteral("设置文件版本不受支持");
+    const auto defaults=codec::defaults();
+    QString issue;
+    for(auto group=defaults.begin();group!=defaults.end();++group) {
+        if(!group.value().isObject()) continue;
+        auto fields=group.value().toObject();
+        if(root.contains(group.key()) && !root[group.key()].isObject() && group.key()!="display")
+            issue=QStringLiteral("无效设置组：")+group.key();
+        for(auto it=fields.begin();it!=fields.end();++it) {
+            const auto name=group.key()+"."+it.key();
+            const auto value=codec::field(root,name);
+            if(!codec::valid(name,value)) {
+                if(!value.isUndefined() && group.key()!="display") issue=QStringLiteral("无效字段：")+name;
+                codec::assign(root,name,it.value());
+            }
+        }
+    }
+    root["schemaVersion"]=1;
+    disk=root;
+    return issue;
+}
+QString writeSettings(const QString& path,const QJsonObject& image) {
+    QSaveFile file(path);
+    file.setDirectWriteFallback(false);
+    if(!file.open(QIODevice::WriteOnly)) return file.errorString();
+    const auto data=QJsonDocument(image).toJson();
+    if(file.write(data)!=data.size() || !file.commit()) return file.errorString();
+    return {};
+}
+}
+
+struct SettingsStore::Impl {
+    SettingsStore& store;
+    AppComposition& app;
+    const QString path;
+    const bool lockHeld;
+    const ValidateDictionary validate;
+    QThread thread;
+    QObject* worker=new QObject;
+    // Accessed only by the worker, including failed-Clear masking.
+    QJsonObject disk=codec::defaults();
+    quint64 revision{},setId{};
+    bool publishInitial{};
+    // Published on acceptance, before the controller cancels any cloud run.
+    std::atomic<quint64> clearId{};
+    // GUI-thread state.
+    quint64 nextId{},formId{};
+    QSet<quint64> accepted;
+    std::mutex candidatesMutex;
+    QHash<quint64,DictionaryCandidate> candidates;
+    bool formInstalled{};
+    bool started{},reading{},ready{},repair{},closing{},didSave{};
+    QString problem;
+    QVariantMap repairValues;
+    Impl(SettingsStore& s,AppComposition& a,QString p,bool locked,ValidateDictionary v)
+        :store(s),app(a),path(std::move(p)),lockHeld(locked),validate(std::move(v)) {
+        worker->moveToThread(&thread);
+        QObject::connect(&thread,&QThread::finished,worker,&QObject::deleteLater);
+        thread.start();
+    }
+    void accept(QVariantMap changes, KeyEdit intent,QString key,bool explicitSave) {
+        const auto id=++nextId;
+        accepted.insert(id);
+        if(explicitSave) {
+            formId=id;
+            problem.clear();
+        }
+        if(intent==KeyEdit::Clear) {
+            clearId.store(id);
+            app.dispatch(ClearCredential{id});
+        }
+        QMetaObject::invokeMethod(worker,[this,edit=SettingsEdit{id,std::move(changes),intent,
+                                                               std::move(key),explicitSave}]{
+            write(edit);
+        });
+        emit store.changed();
+    }
+    void write(const SettingsEdit& edit) {
+        const auto fail=[&](QString msg){ app.inbox().post(SettingsFailed{edit.id,msg.toStdString()}); };
+        auto next=disk;
+        for(auto it=edit.changes.begin();it!=edit.changes.end();++it) {
+            const auto value=QJsonValue::fromVariant(it.value());
+            if(it.key()=="cloud.apiKey" || !codec::valid(it.key(),value)) {
+                fail(QStringLiteral("请检查字段：")+it.key());
+                return;
+            }
+            codec::assign(next,it.key(),value);
+        }
+        if(edit.intent==KeyEdit::Set && (edit.key.isEmpty() || !codec::valid("cloud.apiKey",edit.key))) {
+            fail(QStringLiteral("密钥为空或含有控制字符"));
+            return;
+        }
+        std::optional<DictionaryCandidate> candidate;
+        if(edit.changes.contains("dictionary.csvPath")) {
+            QString error;
+            if(validate) candidate=validate(edit.id,codec::field(next,"dictionary.csvPath").toString(),error);
+            if(!candidate) {
+                fail(error.isEmpty()?QStringLiteral("词表校验器未就绪"):error);
+                return;
+            }
+        }
+        const auto revoked=clearId.load();
+        const bool newKey=edit.intent==KeyEdit::Set && edit.id>revoked;
+        if(newKey) codec::assign(next,"cloud.apiKey",edit.key);
+        else if(revoked && setId<=revoked) codec::assign(next,"cloud.apiKey","");
+        const auto error=writeSettings(path,next);
+        if(!error.isEmpty()) { fail(QStringLiteral("保存失败：")+error); return; }
+        disk=next;
+        if(newKey) setId=edit.id;
+        const auto version=candidate?std::optional(candidate->version):std::nullopt;
+        if(candidate) {
+            std::lock_guard lock(candidatesMutex);
+            candidates.insert(edit.id,std::move(*candidate));
+        }
+        auto saved=codec::decode(next);
+        if(publishInitial) {
+            app.inbox().post(SettingsLoaded{saved});
+            publishInitial=false;
+        }
+        app.inbox().post(SettingsCommitted{edit.id,++revision,std::move(saved),edit.intent,edit.explicitSave,version});
+    }
+};
+
+SettingsStore::SettingsStore(AppComposition& app,QString path,bool lockHeld,ValidateDictionary validate)
+    :d(std::make_unique<Impl>(*this,app,std::move(path),lockHeld,std::move(validate))) {
+    app.setCanFinish([this]{return pending()==0;});
+    connect(&app,&AppComposition::geometryEdited,this,[this]{saveGeometry(d->app.geometry());});
+    connect(&app,&AppComposition::exiting,this,[this]{d->closing=true; emit changed();});
+    connect(&app,&AppComposition::sessionChanged,this,&SettingsStore::changed);
+    connect(&app,&AppComposition::saveSucceeded,this,[this](quint64 id){
+        if(!d->accepted.remove(id)) return;
+        DictionaryCandidate candidate;
+        {
+            std::lock_guard lock(d->candidatesMutex);
+            candidate=d->candidates.take(id);
+        }
+        if(candidate.publish && !d->closing) candidate.publish();
+        if(id==d->formId) {
+            d->formId=0;
+            d->didSave=true;
+            d->repair=false;
+            d->problem.clear();
+            emit saved();
+        }
+        emit changed();
+    });
+    connect(&app,&AppComposition::saveFailed,this,[this](quint64 id,QString message,bool revoked){
+        if(!d->accepted.remove(id)) return;
+        if(id==d->formId) d->formId=0;
+        d->problem=std::move(message);
+        if(revoked) d->problem+=QStringLiteral("。本次运行已撤销密钥，磁盘可能仍有旧值，请重试清除。");
+        emit changed();
+    });
+}
+SettingsStore::~SettingsStore() {
+    if(d->formInstalled) d->app.setSettingsWindow({});
+    d->app.setCanFinish([]{return true;});
+    d->thread.quit();
+    d->thread.wait();
+}
+void SettingsStore::load() {
+    if(d->started) return;
+    d->started=true;
+    if(!d->lockHeld) {
+        d->problem=QStringLiteral("无法取得用户目录独占锁，请检查权限并重新打开应用");
+        emit changed();
+        return;
+    }
+    d->reading=true;
+    QMetaObject::invokeMethod(d->worker,[this]{
+        auto error=readSettings(d->path,d->disk);
+        if(!error.isEmpty()) codec::assign(d->disk,"cloud.apiKey","");
+        auto saved=codec::decode(d->disk);
+        auto values=codec::fields(saved);
+        if(error.isEmpty()) d->app.inbox().post(SettingsLoaded{std::move(saved)});
+        else d->publishInitial=true;
+        QMetaObject::invokeMethod(this,[this,error,values]{
+            d->reading=false;
+            d->ready=true;
+            d->repair=!error.isEmpty();
+            d->repairValues=values;
+            d->problem=error;
+            emit changed();
+            d->app.checkFinished();
+        });
+    });
+}
+bool SettingsStore::installForm() {
+    auto window=std::make_unique<QQuickView>();
+    window->setTitle(QStringLiteral("MyASR 设置"));
+    window->setResizeMode(QQuickView::SizeRootObjectToView);
+    window->rootContext()->setContextProperty("settingsStore",this);
+    window->setSource(QUrl("qrc:/desktop/Settings.qml"));
+    if(window->status()!=QQuickView::Ready) return false;
+    d->formInstalled=true;
+    window->resize(590,710);
+    window->setMinimumSize({420,360});
+    d->app.setSettingsWindow(std::move(window));
+    return true;
+}
+bool SettingsStore::ready() const {return d->ready && !d->closing;}
+bool SettingsStore::needsRepair() const {return d->repair;}
+bool SettingsStore::saving() const {return d->formId!=0;}
+bool SettingsStore::hasKey() const {return d->app.snapshot().hasCredential;}
+int SettingsStore::pending() const {return int(d->accepted.size())+d->reading;}
+QString SettingsStore::message() const {
+    if(saving()) return QStringLiteral("正在保存");
+    if(!d->problem.isEmpty()) return d->problem;
+    const auto state=d->app.snapshot();
+    if(!d->didSave) {
+        if(!state.loaded) return QStringLiteral("正在读取设置");
+        return desktop::sessionStatus(state)+" · "+QString::fromStdString(state.model);
+    }
+    if(state.phase==Phase::Waiting) return QStringLiteral("已保存，等待就绪。")+
+        desktop::sessionStatus(state);
+    if(state.phase==Phase::Preparing || state.phase==Phase::Starting || state.phase==Phase::Draining)
+        return QStringLiteral("正在应用");
+    if(state.phase==Phase::Paused) return QStringLiteral("已保存，恢复显示并解锁后应用");
+    return QStringLiteral("已保存");
+}
+QVariantMap SettingsStore::values() const {
+    const auto saved=d->app.snapshot().saved;
+    if(saved) return codec::fields(*saved);
+    return d->repairValues.isEmpty()?codec::fields({}):d->repairValues;
+}
+QVariantMap SettingsStore::options() const {return codec::options();}
+void SettingsStore::saveGeometry(const Geometry& g) {
+    if(!ready() || d->repair || !d->app.snapshot().loaded) return;
+    d->accept({{"display.geometry",QVariantMap{{"screenName",QString::fromStdString(g.screenName)},
+        {"leftDip",g.leftDip},{"bottomGapDip",g.bottomGapDip},{"widthDip",g.widthDip}}}},KeyEdit::Keep,{},false);
+}
+void SettingsStore::submit(QVariantMap changes,KeyEdit intent,QString key,bool repair) {
+    if(!ready() || (d->repair && (!repair || saving()))) return;
+    d->accept(std::move(changes),intent,std::move(key),true);
+}
+void SettingsStore::save(QVariantMap changes,QString intent,QString key,bool repair) {
+    if(saving()) return;
+    submit(std::move(changes),intent=="set"?KeyEdit::Set:intent=="clear"?KeyEdit::Clear:KeyEdit::Keep,
+           std::move(key),repair);
+}
+QFont SettingsStore::previewFont(QStringList families,double points) const {
+    QFont font(families);
+    font.setPointSizeF(points);
+    return font;
+}
+QString SettingsStore::localPath(QUrl url) const {return QDir::cleanPath(url.toLocalFile());}
