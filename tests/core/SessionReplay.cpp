@@ -329,6 +329,49 @@ void captureStartRace()
           "revoke winning before start prevents actual driver entry");
 }
 
+void drainCooldown()
+{
+    for (bool timerFirst : {false,true}) {
+        for (Route target : {Route::CloudRealtime,Route::Local}) {
+            Fixture f;
+            f.settings.route = Route::CloudFile;
+            f.settings.cloudKey = "fixture";
+            auto old = f.start();
+            auto& b = f.app.inbox();
+            f.settings.route = target;
+            f.send(SettingsCommitted{1,1,f.settings});
+            f.now += 1900ms;
+            b.publish(Open{{old,1},{1,48000,0},"ja"});
+            b.publish(Final{{old,1},{1,48000,0,5},"before cutoff"});
+            f.now += 200ms;
+            if (timerFirst) b.checkDeadline(old);
+            const auto permitted = f.now + 60s;
+            b.post(Failed{old,WaitReason::Network,permitted});
+            check(!b.initiateAudio(old,[]{}) && !b.publish(Open{{old,2},{1,48000,5},"ja"}),
+                  "failure metadata never reopens expired audio or result admission");
+            f.pump();
+            check(f.app.history().entries().size() == 1 &&
+                  f.app.history().entries().back().originalUtf8 == "before cutoff", "early final survives expiry");
+            b.post(Failed{old,WaitReason::Network,permitted+60s});
+            f.release(old);
+            check(f.app.snapshot().route == target && f.app.snapshot().session != old.session,
+                  "expired cloud generation promotes selected target");
+            if (target == Route::CloudRealtime) {
+                check(f.count<PrepareRoute>() == 1 && f.app.snapshot().wait == WaitReason::Network,
+                      "expired cloud fault delays cloud target until Retry-After");
+                auto timer = std::get<ScheduleRetry>(f.effects.back());
+                check(timer.due == permitted, "stale old failure cannot extend Retry-After");
+                f.send(RetryDue{timer.session,timer.token});
+                check(f.count<PrepareRoute>() == 1, "early timer cannot prepare cloud target");
+                f.now = permitted;
+                f.send(RetryDue{timer.session,timer.token});
+            }
+            check(f.count<PrepareRoute>() == 2 && f.app.snapshot().phase == Phase::Preparing,
+                  "local target starts immediately and cloud starts at cooldown");
+        }
+    }
+}
+
 void workerFault()
 {
     Fixture f;
@@ -436,6 +479,7 @@ int main(int argc,char** argv)
         else if (name == "partial_prepare") partialPrepare();
         else if (name == "capture_start_race") captureStartRace();
         else if (name == "worker_fault") workerFault();
+        else if (name == "drain_cooldown") drainCooldown();
         else if (name == "ordered_drafts") orderedDrafts();
         else throw std::runtime_error("unknown replay");
     } catch (const std::exception& error) {

@@ -49,7 +49,7 @@ if(BUILD_TESTING)
     target_compile_options(session_replay PRIVATE /W4 /permissive- /utf-8)
     foreach(replay_case IN ITEMS readiness deadline pause_drain settings_recovery capacity
             event_limit tail_history wake_exit concurrent_stop partial_prepare ordered_drafts
-            capture_start_race worker_fault)
+            capture_start_race worker_fault drain_cooldown)
         add_test(NAME core.session.${replay_case} COMMAND session_replay ${replay_case})
         set_tests_properties(core.session.${replay_case} PROPERTIES LABELS session)
     endforeach()

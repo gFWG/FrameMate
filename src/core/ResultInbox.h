@@ -40,10 +40,10 @@ private:
     void prepare(RunKey);
     void start(RunKey);
     TimePoint freeze(RunKey);
-    void revoke(RunKey);
+    std::optional<TimePoint> revoke(RunKey);
     std::vector<Delivery> takeBatch();
     void enqueue(Delivery, std::unique_lock<std::mutex>&);
-    bool allow(RunKey, std::unique_lock<std::mutex>&);
+    bool allow(RunKey, std::unique_lock<std::mutex>&, std::optional<TimePoint> retryAfter = {});
     void interrupt(RunKey, GapReason, std::unique_lock<std::mutex>&);
     Clock clock_;
     std::function<void()> wake_;
@@ -56,7 +56,9 @@ private:
     std::optional<RunKey> run_;
     std::optional<TimePoint> deadline_;
     std::optional<SourcePosition> cutoff_;
-    enum class Tail { Preparing, Capturing, Frozen, CaptureEnded, InputEnded, Closed };
+    // Metadata stays with the generation even if the UI already took its expiry marker.
+    std::optional<TimePoint> expiredRetryAfter_;
+    enum class Tail { Preparing, Capturing, Frozen, CaptureEnded, InputEnded, Expired, Closed };
     Tail tail_ = Tail::Closed;
     struct TurnAdmission { bool terminal{}, draftsFrozen{}; std::optional<std::uint64_t> revision; };
     std::map<std::uint64_t, TurnAdmission> turns_;

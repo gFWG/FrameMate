@@ -54,10 +54,10 @@ TimePoint ResultInbox::freeze(RunKey run)
     return deadline_.value_or(clock_());
 }
 
-void ResultInbox::revoke(RunKey run)
+std::optional<TimePoint> ResultInbox::revoke(RunKey run)
 {
     std::lock_guard lock(mutex_);
-    if (run_ != run) return;
+    if (run_ != run) return {};
     tail_ = Tail::Closed;
     run_.reset();
     deadline_.reset();
@@ -70,14 +70,18 @@ void ResultInbox::revoke(RunKey run)
         return fault && fault->run == run;
     });
     space_.notify_all();
+    return std::exchange(expiredRetryAfter_, {});
 }
 
-bool ResultInbox::allow(RunKey run, std::unique_lock<std::mutex>& lock)
+bool ResultInbox::allow(RunKey run, std::unique_lock<std::mutex>& lock, std::optional<TimePoint> retryAfter)
 {
     if (run_ != run || tail_ == Tail::Preparing || tail_ == Tail::Closed) return false;
-    if (deadline_ && clock_() >= *deadline_) {
-        tail_ = Tail::Closed;
-        enqueue(DrainExpired{run}, lock);
+    if (tail_ == Tail::Expired || (deadline_ && clock_() >= *deadline_)) {
+        if (!expiredRetryAfter_) expiredRetryAfter_ = retryAfter;
+        if (tail_ != Tail::Expired) {
+            tail_ = Tail::Expired;
+            enqueue(DrainExpired{run}, lock);
+        }
         return false;
     }
     return true;
@@ -146,7 +150,7 @@ bool ResultInbox::initiateCaptureStart(RunKey run, const std::function<void()>& 
 
 std::size_t ResultInbox::reservedTerminals() const
 {
-    if (tail_ == Tail::Closed) return 0;
+    if (tail_ == Tail::Expired || tail_ == Tail::Closed) return 0;
     return static_cast<std::size_t>(std::count_if(turns_.begin(), turns_.end(), [](const auto& entry){
         return !entry.second.terminal;
     }));
@@ -239,7 +243,7 @@ void ResultInbox::post(SessionInput event)
         if (run_ != fault->run || tail_ == Tail::Closed) return;
         // A fault has its own FIFO slot, even when ordinary notifications are blocked.
         // A drain deadline reached first settles through the earlier absolute cutoff.
-        if (tail_ != Tail::Preparing && !allow(fault->run, lock)) return;
+        if (tail_ != Tail::Preparing && !allow(fault->run, lock, fault->retryAfter)) return;
         tail_ = Tail::Closed;
         enqueue(std::move(event), lock);
         return;

@@ -109,7 +109,9 @@ void SessionController::stop(bool settle)
 {
     if (!run_) return;
     const auto run = *run_;
-    inbox_.revoke(run);
+    const auto retryAfter = inbox_.revoke(run);
+    if (retryAfter && active_->route != Route::Local)
+        cooldown_ = std::max(cooldown_.value_or(TimePoint::min()), *retryAfter);
     if (settle) captions(reducer_.settleRun(run));
     reducer_.retireRun(run);
     effects_.push_back(CancelRun{run});
