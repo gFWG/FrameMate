@@ -45,28 +45,84 @@
     }
   },
   "blocked": {
-    "initial": "two complete results, hold parser on third result",
+    "initial": "two complete results, hold third annotation and an accepted CSV candidate on the settings file worker",
     "events": [
       "hold decoder, HTTP response or commit ACK",
-      "feed marker until FIFO limit, navigate, enqueue settings save, Exit",
-      "return worker and transfer releases, settle lease and GUI receipts"
+      "feed marker until FIFO limit, navigate and Exit with the CSV candidate pending",
+      "return transfers and audio owners, release the CSV parser, verify single durable path and zero live source buffers"
     ],
     "expected": {
       "owners": 0,
       "children": 0,
       "pendingSaves": 0,
-      "pendingModels": 0
+      "pendingModels": 0,
+      "savedCandidates": 1,
+      "borrowedInputs": 0
     }
   },
   "exitPhases": {
     "initial": "realtime, pending driver release",
     "events": [
-      "Exit during handshake or CutAndDrain",
+      "Exit during handshake, Running or CutAndDrain",
       "keep event loop alive, allow physical release"
     ],
     "expected": {
       "owners": 0,
       "children": 0
+    }
+  },
+  "nativeEpilogue": {
+    "initial": "active decoder, HTTP, WebSocket, capture joiner, final service joiner, settings worker, model worker or lexicon worker",
+    "events": [
+      "arm native thread-local destructor, request Exit",
+      "GUI timer opens the latch only while shutdown is pending",
+      "observe native epilogue return, then shutdown"
+    ],
+    "expected": {
+      "timerOpenedLatch": true,
+      "workerReturned": true,
+      "watchdogNeeded": false
+    }
+  },
+  "networkRestoration": {
+    "initial": "realtime; production Qt reachability signal, injected in process",
+    "events": [
+      "six fast retry tokens expire; seventh failure waits for slow probe",
+      "duplicate online, offline/online, duplicate online",
+      "next failure has Retry-After, repeat transition; repeat during pause and after Exit"
+    ],
+    "expected": {
+      "sockets": 9,
+      "pausedOrExitingRequests": 0
+    }
+  },
+  "revealedFrame": {
+    "initial": "running realtime; no history",
+    "events": [
+      "display Draft(2), receive Final(1) in background",
+      "Gap(2) reveals Final(1), repaint the same frame"
+    ],
+    "expected": {
+      "turns": [
+        2,
+        1
+      ],
+      "finals": [
+        false,
+        true
+      ]
+    }
+  },
+  "realtimeMilestones": {
+    "initial": "actual realtime relay; delay first ACK by at least 120 ms",
+    "events": [
+      "cut turns 1 and 2, release first ACK, send second commit",
+      "receive completed(2), hold its binding ACK and GUI 120 ms before accepting the result",
+      "synchronize QML revision and observe frameSwapped"
+    ],
+    "expected": {
+      "separateCutAndSend": true,
+      "separateReceiptAndGui": true
     }
   }
 }

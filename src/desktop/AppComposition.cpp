@@ -5,7 +5,7 @@
 #include "cloud/FileTranscriber.h"
 #include "cloud/RealtimeTranscriber.h"
 #include <atomic>
-#include <thread>
+#include "resources/ThreadReturn.h"
 #include "audio/Segmenter.h"
 #include <QDir>
 #include <QPointer>
@@ -37,7 +37,7 @@ struct AppComposition::Impl {
     local::EngineFactory engine;
     std::atomic<std::shared_ptr<Binding>> binding;
     CaptureDispatch capture;
-    std::jthread captureJoin,serviceJoin;
+    std::shared_ptr<Binding> retiring;
     std::function<void()> finalCleanup;
     bool servicesReturning{};
     bool returningCapture{},captureReturned{},shutdownComplete{};
@@ -60,7 +60,11 @@ struct AppComposition::Impl {
          lexicon::LexiconAnalyze analyze)
         : app(host), workers(std::move(work)), clock(std::move(time)),
           controller(clock,[this]{
-              QMetaObject::invokeMethod(&app,[this]{ apply(controller.consumeBatch()); },Qt::QueuedConnection);
+              QMetaObject::invokeMethod(&app,[this]{
+                  auto batch=wire ? controller.consumeBatch([this](RunKey run){retireRoute(run);})
+                                  : controller.consumeBatch();
+                  apply(std::move(batch));
+              },Qt::QueuedConnection);
           }), tray(model,[this](SessionInput input){ app.dispatch(std::move(input)); },std::move(query)),
           analyzeWords(std::move(analyze)) {
         inferenceTimer.setSingleShot(true);
@@ -181,7 +185,6 @@ struct AppComposition::Impl {
             }
         }
         auto state = controller.snapshot();
-        if (!state.run && !state.outstandingOwners) binding.store({});
         if (state.phase == Phase::Exiting) {
             if (!closing) {
                 closing = true;
@@ -203,10 +206,40 @@ struct AppComposition::Impl {
         model.refresh(state,settingsRepairRequired);
         if (initialized) {
             overlay.setVisible(state.visible);
-            overlay.trackCaption(state.captions);
+            overlay.trackCaption(state.captions,controller.history(),state.run);
         }
         tray.refresh();
         pumpLexicon();
+    }
+    // Completion runs on the GUI only after the native handle is signalled,
+    // including all thread-local destructors on the worker and joiner.
+    void joinAway(std::function<void()> work,std::function<void()> complete) {
+        auto* thread=QThread::create(std::move(work));
+        thread->setParent(&app);
+        auto nativeReturn=std::make_shared<resources::ThreadReturn>(*thread);
+        QObject::connect(thread,&QThread::finished,&app,[this,thread,nativeReturn,done=std::move(complete)]() mutable {
+            nativeReturn->after(&app,[thread,done=std::move(done)]{
+                thread->deleteLater();
+                done();
+            });
+        },Qt::QueuedConnection);
+        thread->start();
+    }
+    void joinRetiredRoute() {
+        // A capture callback or a queued model acquisition may still pin this binding.
+        // After the exchange below no new capture callback can acquire it.
+        if(retiring.use_count()!=1) {
+            QTimer::singleShot(1,&app,[this]{joinRetiredRoute();});
+            return;
+        }
+        const auto run=retiring->run;
+        joinAway([owner=std::move(retiring)]() mutable {owner.reset();},
+                 [this,run]{app.dispatch(Released{run,Owner::Route});});
+    }
+    void retireRoute(RunKey run) {
+        if(auto owner=binding.load(); !owner || owner->run!=run) return;
+        retiring=binding.exchange({});
+        joinRetiredRoute();
     }
     void returnUnused(RunKey run, Owner owner) {
         QMetaObject::invokeMethod(&app,[this,run,owner]{ app.dispatch(Released{run,owner}); },
@@ -229,7 +262,7 @@ struct AppComposition::Impl {
                             owner->local->prepare(std::move(result.lease),lang);
                         } else {
                             if (result.status != AcquireStatus::Stale) app.dispatch(Failed{run,WaitReason::Model});
-                            app.dispatch(Released{run,Owner::Route});
+                            retireRoute(run);
                         }
                     });
             } else if (p->route == Route::CloudFile && wire) {
@@ -375,20 +408,17 @@ void AppComposition::checkFinished() {
     const bool wordsDone=!state.wordWorker || state.wordWorker->finishShutdown([this]{checkFinished();});
     if (!state.returningCapture && state.capture) {
         state.returningCapture=true;
-        state.captureJoin=std::jthread([this,owner=std::move(state.capture)]() mutable {
-            owner={}; // Stop/join WASAPI and processor threads off the GUI thread.
-            QMetaObject::invokeMethod(this,[this]{impl_->captureReturned=true;checkFinished();},Qt::QueuedConnection);
-        });
+        state.joinAway([owner=std::move(state.capture)]() mutable {owner={};},
+                       [this]{impl_->captureReturned=true;checkFinished();});
     }
     if(!settingsDone || !modelsDone || !wordsDone || (state.returningCapture && !state.captureReturned) ||
        state.servicesReturning) return;
     if(state.finalCleanup || state.defaultWire) {
         state.servicesReturning=true;
-        state.serviceJoin=std::jthread([this,cleanup=std::move(state.finalCleanup)]{
+        state.joinAway([this,cleanup=std::move(state.finalCleanup)]{
             if(cleanup) cleanup();
             if(impl_->defaultWire) impl_->defaultWire->shutdown();
-            QMetaObject::invokeMethod(this,[this]{impl_->shutdownComplete=true;QCoreApplication::quit();},Qt::QueuedConnection);
-        });
+        },[this]{impl_->shutdownComplete=true;QCoreApplication::quit();});
     } else {
         state.shutdownComplete=true;
         QCoreApplication::quit();

@@ -115,6 +115,7 @@ struct ModelStore::Impl {
     net::Transport& net;
     WriteChunk write;
     QThread thread;
+    myasr::resources::ThreadReturn nativeReturn{thread};
     bool threadStopping{}, threadReturned{};
     QObject* worker=new QObject;
     std::shared_ptr<Gate> work=std::make_shared<Gate>(), gui=std::make_shared<Gate>();
@@ -374,7 +375,7 @@ struct ModelStore::Impl {
 ModelStore::ModelStore(QString user,net::Transport& transport,QList<ModelSpec> catalog,WriteChunk write)
     :d(std::make_unique<Impl>(*this,std::move(user),transport,catalog,std::move(write))) {
     connect(&d->thread,&QThread::finished,this,[this]{
-        afterThreadReturn(d->thread,this,[this]{d->threadReturned=true;emit changed();});
+        d->nativeReturn.after(this,[this]{d->threadReturned=true;emit changed();});
     },Qt::QueuedConnection);
     d->work->post([this]{d->load();});
 }

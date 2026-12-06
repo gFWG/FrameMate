@@ -123,6 +123,11 @@ std::shared_ptr<const VocabularyIndex> VocabularyIndex::load(const QString& path
         error = QStringLiteral("无法打开词表：") + file.errorString();
         return {};
     }
+    return read(file,error);
+}
+
+std::shared_ptr<const VocabularyIndex> VocabularyIndex::read(QFile& file, QString& error) {
+    error.clear();
     if (file.size() > maxFileBytes) {
         error = QStringLiteral("词表超过 16 MiB");
         return {};

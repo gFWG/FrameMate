@@ -6,6 +6,8 @@
 #include <utility>
 #include <vector>
 
+class QFile;
+
 namespace myasr::lexicon {
 
 struct VocabularyEntry {
@@ -17,6 +19,7 @@ struct VocabularyEntry {
 class VocabularyIndex {
 public:
     static std::shared_ptr<const VocabularyIndex> load(const QString& path, QString& error);
+    static std::shared_ptr<const VocabularyIndex> read(QFile& openFile, QString& error);
     const VocabularyEntry* byId(quint64 id) const;
     const VocabularyEntry* find(const QString& lemma, const QString& reading) const;
     qsizetype records() const { return qsizetype(rows_.size()); }

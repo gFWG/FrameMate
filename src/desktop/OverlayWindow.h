@@ -14,7 +14,7 @@ class OverlayWindow : public QQuickView {
 public:
     explicit OverlayWindow(DesktopViewModel&);
     bool initialize();
-    void trackCaption(const core::CaptionSnapshot&);
+    void trackCaption(const core::CaptionSnapshot&,const core::HistoryStore&,std::optional<core::RunKey>);
     void observeFrames(core::Metrics&);
     void restoreGeometry(const core::Geometry&);
     Q_INVOKABLE void layoutLater();

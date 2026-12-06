@@ -66,6 +66,11 @@ void RealtimeTurnMap::audioProgress(const RealtimeTurn &turn, TimePoint now) {
 void RealtimeTurnMap::retire(const std::string &id, std::optional<GapReason> gap) {
     auto it = bound_.find(id);
     auto &row = it->second;
+    if (row.text.received) {
+        Measurement response{Milestone::Response,row.turn.key,row.turn.source};
+        response.observed=*row.text.received;
+        inbox_.metrics().record(response);
+    }
     if (!gap)
         gap = row.text.gap;
     if (gap)
@@ -222,6 +227,7 @@ bool RealtimeTurnMap::message(const Json &j, const std::optional<RealtimeTurn> &
             render(*turn, *text);
         return true;
     }
+    text->received=now;
     if (!final)
         text->gap = GapReason::RecognitionFailed;
     else if (value->size() > maxCaptionTextBytes)

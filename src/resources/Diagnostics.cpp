@@ -83,6 +83,7 @@ struct Diagnostics::Impl {
             if(e.reason>=0) row["reason"]=e.reason;
             if(e.elapsedUs>=0) row["elapsedUs"]=e.elapsedUs;
             if(e.kind==Milestone::Frame) { row["revision"]=qint64(e.revision); row["presented100ns"]=e.presented100ns; }
+            if(e.finalFrame) row["final"]=*e.finalFrame;
             if(e.span) {
                 const auto& s=*e.span;
                 row["epoch"]=qint64(s.epoch); row["rate"]=int(s.sampleRate);
@@ -149,7 +150,7 @@ void Diagnostics::dropped(GapReason reason,const std::optional<SourceSpan>& span
         d->batch.lostUs[i]+=(span->endFrame-span->beginFrame)*1000000/span->sampleRate;
 }
 void Diagnostics::record(const Measurement& event) {
-    auto stamp=duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
+    auto stamp=duration_cast<microseconds>(event.observed.value_or(steady_clock::now()).time_since_epoch()).count();
     std::lock_guard lock(d->mutex);
     if (d->batch.count<d->batch.events.size()) d->batch.events[d->batch.count++]={event,stamp};
     else ++d->batch.omitted;

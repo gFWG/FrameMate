@@ -10,6 +10,7 @@ public:
         inbox=&in;
         sink=std::move(callbacks);
         auto owner=std::shared_ptr<void>(nullptr,[this](void*){
+            if(onReturn) onReturn();
             retiring=true;
             holdReturn.wait(true);
             returned=true;
@@ -55,11 +56,16 @@ public:
         for(size_t i=0;i<pcm->size();i+=2) {
             (*pcm)[i]=std::byte(sample&255); (*pcm)[i+1]=std::byte((uint16_t(sample)>>8)&255);
         }
+        if(!realtime || vad) loans.push_back(floats);
+        if(realtime) loans.push_back(pcm);
         if(!realtime || vad) sink.output(audio::Block16{run,span,base,floats,{}});
         if(realtime) sink.output(audio::Audio24{run,span,base*3/2,pcm,{}});
         base=end;
         return true;
     }
+    std::function<void()> onReturn;
+    std::vector<std::weak_ptr<const void>> loans;
+    int borrowed() const { return int(std::ranges::count_if(loans,[](const auto& p){return !p.expired();})); }
     void idle() { sink.seal(run,audio::CutReason::Idle); }
     void drain() {
         if (!inbox->captureEnd(run,[](auto){})) return;

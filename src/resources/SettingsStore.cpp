@@ -92,6 +92,7 @@ struct SettingsStore::Impl {
     const bool lockHeld;
     const ValidateDictionary validate;
     QThread thread;
+    myasr::resources::ThreadReturn nativeReturn{thread};
     bool threadStopping{}, threadReturned{};
     QObject* worker=new QObject;
     // Accessed only by the worker, including failed-Clear masking.
@@ -210,7 +211,7 @@ struct SettingsStore::Impl {
 SettingsStore::SettingsStore(AppComposition& app,QString path,bool lockHeld,ValidateDictionary validate)
     :d(std::make_unique<Impl>(*this,app,std::move(path),lockHeld,std::move(validate))) {
     connect(&d->thread,&QThread::finished,this,[this]{
-        afterThreadReturn(d->thread,this,[this]{d->threadReturned=true;d->app.checkFinished();});
+        d->nativeReturn.after(this,[this]{d->threadReturned=true;d->app.checkFinished();});
     },Qt::QueuedConnection);
     app.setCanFinish([this]{
         if (pending() || d->readingDictionary || !d->closing) return false;

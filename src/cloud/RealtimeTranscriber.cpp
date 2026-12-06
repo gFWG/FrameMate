@@ -145,7 +145,15 @@ struct Mail {
     std::optional<SourceSpan> rejected;
     enum class Write { None, Update, Append, Commit } write = Write::None;
     std::optional<TimePoint> deadline, writeDeadline, ackDeadline;
-    uint64_t appendSeq{};
+    uint64_t appendSeq{},cutSeq{};
+    std::optional<SourceSpan> cutSource;
+    std::optional<Turn> commitTurn;
+    void recordCut(RunKey run, Metrics& metrics,TimePoint at) {
+        if(!cutSource) return;
+        Measurement event{Milestone::Cut,{run,++cutSeq},std::exchange(cutSource,{})};
+        event.observed=at;
+        metrics.record(event);
+    }
     bool updateStarted{};
 };
 // The transport serializes callbacks. Tickets are armed for exactly one native response/read.
@@ -381,7 +389,7 @@ struct RealtimeTranscriber::Impl {
     }
     net::Admit admission() {
         return [gate = net::admission(inbox, config.run), m = mail, t = turns,
-                now = clock](net::Lane lane, const auto &initiate) {
+                now = clock, metrics=&inbox.metrics()](net::Lane lane, const auto &initiate) {
             bool started = false;
             gate(lane, [&] {
                 std::lock_guard lock(m->mutex);
@@ -389,8 +397,12 @@ struct RealtimeTranscriber::Impl {
                     return;
                 if (m->write != Mail::Write::None) {
                     m->writeDeadline = now() + 3s;
-                    if (m->write == Mail::Write::Commit)
+                    if (m->write == Mail::Write::Commit) {
                         m->ackDeadline = m->writeDeadline;
+                        Measurement event{Milestone::Request,m->commitTurn->key,m->commitTurn->source};
+                        event.observed=now();
+                        metrics->record(event);
+                    }
                     if (m->write == Mail::Write::Update)
                         m->updateStarted = true;
                     if (m->write == Mail::Write::Append)
@@ -432,6 +444,7 @@ struct RealtimeTranscriber::Impl {
         {
             std::lock_guard lock(mail->mutex);
             mail->write = kind;
+            if (kind == Mail::Write::Commit) mail->commitTurn=pending;
             mail->expectedWriteSize = writeSize;
             if (kind == Mail::Write::Append)
                 mail->appendSeq = current->key.seq;
@@ -659,8 +672,6 @@ struct RealtimeTranscriber::Impl {
                 mail->fifo.clear();
                 mail->clearMetrics(inbox.metrics());
             }
-            inbox.metrics().record({Milestone::Cut,pending->key,pending->source});
-            inbox.metrics().record({Milestone::Request,pending->key,pending->source});
             auto command = Json{{"type", "input_audio_buffer.commit"},
                                 {"event_id", "commit-" + std::to_string(pending->key.seq)}};
             lock.unlock();
@@ -808,6 +819,9 @@ void RealtimeTranscriber::enqueue(audio::Audio24 audio) {
         m.rejected = audio.source;
         m.overflow = true;
     } else {
+        if(!m.cutSource) m.cutSource=audio.source;
+        m.cutSource->endFrame=audio.source.endFrame;
+        m.cutSource->endTime=audio.source.endTime;
         m.pcmBytes += size;
         ++m.records;
         m.fifo.emplace_back(std::in_place_type<PcmBlock>, std::move(audio), m.packetFill);
@@ -825,6 +839,7 @@ void RealtimeTranscriber::enqueue(audio::Cut cut) {
     else {
         ++m.records;
         m.packetFill = 0;
+        m.recordCut(cut.run,d->inbox.metrics(),d->clock());
         m.fifo.push_back(cut);
         m.accepted(d->inbox.metrics());
     }
@@ -840,6 +855,7 @@ void RealtimeTranscriber::end(audio::EndOfInput end) {
         m.overflow = true;
     else {
         ++m.records;
+        m.recordCut(end.run,d->inbox.metrics(),d->clock());
         m.fifo.push_back(std::move(end));
         m.accepted(d->inbox.metrics());
     }

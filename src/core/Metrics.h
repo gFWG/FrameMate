@@ -14,6 +14,8 @@ struct Measurement {
     uint64_t revision{};
     int phase{-1}, reason{-1};
     int64_t presented100ns{};
+    std::optional<TimePoint> observed{};
+    std::optional<bool> finalFrame{};
 };
 class Metrics {
 public:

@@ -32,7 +32,10 @@ class ReplayTransport final : public QObject, public net::Transport {
     }
 public:
     std::atomic_bool returned{};
-    void shutdown() override { returned=true; }
+    std::mutex buffersMutex;
+    std::vector<std::weak_ptr<const net::Bytes>> buffers;
+    std::function<void()> onRoute,onDownload,onShutdown;
+    void shutdown() override { if(onShutdown) onShutdown(); returned=true; }
     int files{},sockets{},downloads{},audioWrites{},commits{};
     bool holdHttp{},holdAck{},holdRelease{},holdHandshake{},badResponse{};
     QByteArray relay,model="abc",lastFile;
@@ -46,11 +49,23 @@ public:
             it->second.sink(it->first,{net::Stage::Released}); it=children.erase(it);
         }
     }
+    bool canDeliver() const { return children.at(socket).reading; }
+    void acknowledge(QString item) {
+        children.at(socket).incoming.push_back({{"type","input_audio_buffer.committed"},{"item_id",item}});
+        deliver(socket);
+    }
+    void complete(QString item) {
+        children.at(socket).incoming.push_back({{"type","conversation.item.input_audio_transcription.completed"},
+            {"item_id",item},{"content_index",0},{"transcript","字幕MARKER_T13"}});
+        deliver(socket);
+    }
     void disconnectSocket() {
         net::Event e{net::Stage::Failed}; e.error=12030;
         children.at(socket).sink(socket,std::move(e));
     }
     net::Transfer start(net::Request req,net::Sink sink) override {
+        if(std::holds_alternative<net::Download>(req)) {if(onDownload) onDownload();}
+        else if(onRoute) onRoute();
         auto id=++serial;
         post([this,id,req=std::move(req),sink=std::move(sink)]() mutable {
             auto& c=children.emplace(id,Child{std::move(req),std::move(sink)}).first->second;
@@ -89,6 +104,7 @@ public:
         });
     }
     void write(net::Transfer id,net::Buffer buffer,net::Lane lane) override {
+        { std::lock_guard lock(buffersMutex); buffers.push_back(buffer); }
         post([this,id,buffer=std::move(buffer),lane] {
             if(!children.contains(id)) return;
             auto& c=children.at(id);

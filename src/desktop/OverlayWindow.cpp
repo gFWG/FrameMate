@@ -11,6 +11,8 @@
 #include <QCloseEvent>
 #include <windows.h>
 #include <algorithm>
+#include <map>
+#include <set>
 using namespace myasr::desktop;
 
 struct OverlayWindow::RenderState {
@@ -22,7 +24,11 @@ struct OverlayWindow::RenderState {
         auto key() const { return std::tuple{turn,final,revision}; }
     };
     // GUI writes pending. beforeSynchronizing runs with the GUI thread blocked.
-    std::optional<Frame> pending, synchronized, presented;
+    std::array<std::optional<Frame>,2> pending, synchronized;
+    std::set<core::TurnKey> history;
+    std::optional<core::RunKey> active;
+    struct Seen { std::optional<uint64_t> draft; bool final{}; };
+    std::map<core::TurnKey,Seen> presented;
     core::Metrics* metrics{};
 };
 static int64_t qpc100ns() {
@@ -33,32 +39,60 @@ static int64_t qpc100ns() {
            ticks.QuadPart%frequency.QuadPart*10000000/frequency.QuadPart;
 }
 void OverlayWindow::observeFrames(core::Metrics& metrics) { render_->metrics=&metrics; }
-void OverlayWindow::trackCaption(const core::CaptionSnapshot& view) {
-    const auto& line=view.selected ? view.preview : view.main;
-    auto* text=captionTargets_[view.selected ? 1 : 0].text;
-    if (!line || !text || !text->isVisible() || text->property("text").toString()!=QString::fromStdString(line->text)) {
-        render_->pending.reset();
-        return;
-    }
-    RenderState::Frame frame{line->turn,!line->draft,line->revision,line->source};
-    if (!render_->pending || render_->pending->key()!=frame.key()) {
-        render_->pending=std::move(frame);
-        update(); // Consecutive turns can have identical visible text.
+void OverlayWindow::trackCaption(const core::CaptionSnapshot& view,const core::HistoryStore& history,
+                                 std::optional<core::RunKey> active) {
+    render_->history.clear();
+    for(const auto& entry:history.entries()) render_->history.insert(entry.origin);
+    render_->active=active;
+    for(size_t i=0;i<captionTargets_.size();++i) {
+        const auto& line=i ? view.preview : view.main;
+        auto* text=captionTargets_[i].text;
+        auto& pending=render_->pending[i];
+        if(!line || !text || !text->isVisible() || text->property("text").toString()!=QString::fromStdString(line->text)) {
+            pending.reset();
+            continue;
+        }
+        RenderState::Frame frame{line->turn,!line->draft,line->revision,line->source};
+        if(!pending || pending->key()!=frame.key()) {
+            pending=std::move(frame);
+            update(); // Consecutive turns can have identical visible text.
+        }
     }
 }
 OverlayWindow::OverlayWindow(DesktopViewModel& model)
     : render_(std::make_shared<RenderState>()), model_(model) {
     connect(this,&QQuickWindow::beforeSynchronizing,this,[s=render_] {
         s->synchronized=s->pending;
+        std::erase_if(s->presented,[&](const auto& entry){
+            return entry.first.run!=s->active && !s->history.contains(entry.first);
+        });
+        // Retain all reviewable history plus the newest unresolved caption rows.
+        auto transient=std::ranges::count_if(s->presented,[&](const auto& entry){
+            return !s->history.contains(entry.first);
+        });
+        for(auto it=s->presented.begin();transient>core::maxPendingCaptionTurns;) {
+            if(s->history.contains(it->first)) { ++it; continue; }
+            it=s->presented.erase(it); --transient;
+        }
     },Qt::DirectConnection);
     connect(this,&QQuickWindow::frameSwapped,this,[s=render_] {
-        if (!s->metrics || !s->synchronized) return;
-        const auto& frame=*s->synchronized;
-        if (s->presented && frame.key()<=s->presented->key()) return;
-        s->presented=frame;
-        auto stamp=qpc100ns();
-        auto us=frame.source && frame.source->endTime ? (stamp-frame.source->endTime->qpc100ns)/10 : -1;
-        s->metrics->record({core::Milestone::Frame,frame.turn,frame.source,us,frame.revision,-1,-1,stamp});
+        if(!s->metrics) return;
+        const auto stamp=qpc100ns();
+        for(const auto& frame:s->synchronized) {
+            if(!frame) continue;
+            auto& seen=s->presented[frame->turn];
+            if(frame->final) {
+                if(seen.final) continue;
+                seen.final=true;
+            } else {
+                if(seen.draft && *seen.draft>=frame->revision) continue;
+                seen.draft=frame->revision;
+            }
+            auto us=frame->source && frame->source->endTime ? (stamp-frame->source->endTime->qpc100ns)/10 : -1;
+            core::Measurement event{core::Milestone::Frame,frame->turn,frame->source,us,frame->revision,-1,-1,stamp};
+            event.finalFrame=frame->final;
+            s->metrics->record(event);
+        }
     },Qt::DirectConnection);
     setFlags(Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::WindowDoesNotAcceptFocus);
     setTitle("MyASR");

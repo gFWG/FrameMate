@@ -31,6 +31,7 @@ class RealtimeTurnMap {
         std::string draft;
         uint64_t revision{}, published{};
         bool frozen{};
+        std::optional<core::TimePoint> received;
         std::optional<std::string> final;
         std::optional<core::GapReason> gap;
     };

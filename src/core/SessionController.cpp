@@ -356,11 +356,15 @@ Effects SessionController::dispatch(SessionInput input)
     return std::exchange(effects_, {});
 }
 
-Effects SessionController::consumeBatch()
+Effects SessionController::consumeBatch(const std::function<void(RunKey)>& retireRoute)
 {
     for (auto& delivery : inbox_.takeBatch()) {
         std::visit(Overload{
-            [&](SessionInput e){ handle(std::move(e)); },
+            [&](SessionInput e){
+                const auto* stopped=std::get_if<Released>(&e);
+                if (stopped && stopped->owner==Owner::Route && retireRoute) retireRoute(stopped->run);
+                else handle(std::move(e));
+            },
             [&](CaptionEvent e){
                 if (!run_) return;
                 const auto* final = std::get_if<Final>(&e);

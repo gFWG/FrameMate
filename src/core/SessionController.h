@@ -31,7 +31,9 @@ public:
     SessionController(const SessionController&) = delete;
     SessionController& operator=(const SessionController&) = delete;
     Effects dispatch(SessionInput);
-    Effects consumeBatch();
+    // Native adapters stop posting work before their threads finish. Their owner
+    // asynchronously joins them before dispatching the actual Released receipt.
+    Effects consumeBatch(const std::function<void(RunKey)>& retireRoute = {});
     SessionSnapshot snapshot() const;
     const HistoryStore& history() const { return history_; }
     ResultInbox& inbox() { return inbox_; }

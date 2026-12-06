@@ -20,6 +20,7 @@ struct LexiconWorker::Impl {
     };
 
     QThread thread;
+    myasr::resources::ThreadReturn nativeReturn{thread};
     bool stopping{},returned{};
     Engine* engine = new Engine;
     Completed completed;
@@ -46,7 +47,7 @@ bool LexiconWorker::finishShutdown(std::function<void()> returned) {
     if (!d->stopping) {
         d->stopping=true;
         connect(&d->thread,&QThread::finished,this,[this,done=std::move(returned)]{
-            myasr::resources::afterThreadReturn(d->thread,this,[this,done]{d->returned=true;done();});
+            d->nativeReturn.after(this,[this,done]{d->returned=true;done();});
         },Qt::QueuedConnection);
         d->thread.quit();
     }

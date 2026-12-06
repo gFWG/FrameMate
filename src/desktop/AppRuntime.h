@@ -14,6 +14,7 @@ struct RuntimeOptions {
     lexicon::LexiconAnalyze analyze;
     QList<resources::ModelSpec> catalog = resources::modelCatalog();
     Clock clock = std::chrono::steady_clock::now;
+    resources::ValidateDictionary validateDictionary;
 };
 class AppRuntime {
 public:

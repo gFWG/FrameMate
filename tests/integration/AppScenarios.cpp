@@ -3,7 +3,12 @@
 #include "resources/SettingsCodec.h"
 #include <QCryptographicHash>
 #include <QDirIterator>
+#include <QJsonArray>
 #include <QQuickItem>
+#include <QSignalSpy>
+#include <QNetworkInformation>
+#include <QTimer>
+#include "lexicon/VocabularyIndex.h"
 #include <QTemporaryDir>
 #include <QTest>
 #include <QScopeGuard>
@@ -30,15 +35,34 @@ template<class F> void until(F f,const char* message,int timeout=5000) {
     while(!f() && timer.elapsed()<timeout) QTest::qWait(2);
     require(f(),message);
 }
+// Stall a real QFile refill after the CSV reader has consumed the header and
+// the first part of a long field. The parser and its partial index stay on the file worker.
+class GatedCsv final : public QFile {
+public:
+    GatedCsv(QString path,std::atomic_bool& reading,std::atomic_bool& allow)
+        : QFile(std::move(path)),reading_(reading),allow_(allow) {}
+private:
+    qint64 readData(char* data,qint64 bytes) override {
+        if(started_) {reading_=true;allow_.wait(false);}
+        started_=true;
+        return QFile::readData(data,std::min(bytes,qint64(8192)));
+    }
+    std::atomic_bool& reading_;
+    std::atomic_bool& allow_;
+    bool started_{};
+};
 struct Fixture {
     QTemporaryDir user;
     QString directory;
     test::ReplayDevice device;
     test::ReplayTransport* wire{};
     std::atomic_int decodes{},analyses{};
+    std::mutex decodeLoansMutex;
+    std::vector<std::weak_ptr<const void>> decodeLoans;
     std::atomic_bool holdDecode{},holdWords{},wordBlocked{};
     std::unique_ptr<desktop::AppRuntime> runtime;
-    explicit Fixture(QString existing={}) : directory(existing.isEmpty()?user.path():existing) {
+    using Configure = std::function<void(desktop::RuntimeOptions&)>;
+    explicit Fixture(QString existing={}, Configure configure={}) : directory(existing.isEmpty()?user.path():existing) {
         auto transport=std::make_unique<test::ReplayTransport>(); wire=transport.get();
         desktop::RuntimeOptions options;
         options.desktop=[] {return std::optional(true);};
@@ -48,7 +72,8 @@ struct Fixture {
         spec.sha256=QCryptographicHash::hash(wire->model,QCryptographicHash::Sha256).toHex();
         options.catalog={spec};
         options.decoder=[this](auto&,const auto&){
-            return [this](const auto&,const auto&)->local::Decoded {
+            return [this](const auto& segment,const auto&)->local::Decoded {
+                { std::lock_guard lock(decodeLoansMutex); decodeLoans.push_back(segment.samples); }
                 ++decodes; holdDecode.wait(true); return caption.toStdString();
             };
         };
@@ -57,6 +82,7 @@ struct Fixture {
             if(holdWords) {wordBlocked=true;holdWords.wait(true);wordBlocked=false;}
             return lexicon::Analysis{};
         };
+        if(configure) configure(options);
         runtime=std::make_unique<desktop::AppRuntime>(directory,true,std::move(transport),std::move(options));
         if(existing.isEmpty()) app().dispatch(Visibility{false});
         require(runtime->start(),"runtime.start");
@@ -124,12 +150,13 @@ struct Fixture {
         until([&]{return app().finished() && wire->returned && !wire->active();},"physical owners and file receipts settled");
     }
 };
-void outcome(const char* scenario,QJsonObject actual) {
+void outcome(const char* scenario,QJsonObject actual,QJsonObject measurements={}) {
     QFile source(QFINDTESTDATA("scenarios.json"));
     require(source.open(QIODevice::ReadOnly),"scenario manifest");
     auto replay=QJsonDocument::fromJson(source.readAll()).object()[scenario].toObject();
     auto expected=replay["expected"].toObject();
     replay["actual"]=actual;
+    if(!measurements.isEmpty()) replay["measurements"]=measurements;
     replay["scenario"]=scenario;
     replay["row"]=QString::fromUtf8(QTest::currentDataTag()?QTest::currentDataTag():"");
     auto path=qEnvironmentVariable("MYASR_REPLAY_EVIDENCE");
@@ -314,10 +341,36 @@ private slots:
         for(int i=0;i<3;++i) QTest::newRow(qPrintable(name(Route(i))))<<i;
     }
     void blocked() {
-        QFETCH(int,route);Fixture f;f.run(Route(route));
+        QFETCH(int,route);
+        std::atomic_bool parsing{},allowParse{};
+        std::atomic_int candidates{};
+        Fixture f({},[&](auto& options){
+            options.validateDictionary=[&](quint64 id,QString source,QString& error)
+                    -> std::optional<resources::DictionaryCandidate> {
+                if(source.isEmpty()) source=QDir(QCoreApplication::applicationDirPath()).filePath("resources/vocabulary.csv");
+                std::shared_ptr<const lexicon::VocabularyIndex> index;
+                if(id) {
+                    GatedCsv file(source,parsing,allowParse);
+                    if(!file.open(QIODevice::ReadOnly|QIODevice::Unbuffered)) {error=file.errorString();return {};}
+                    index=lexicon::VocabularyIndex::read(file,error);
+                } else index=lexicon::VocabularyIndex::load(source,error);
+                if(!index) return {};
+                if(id && index->records()==1 && index->byId(123)) ++candidates;
+                return resources::DictionaryCandidate{{},{},std::move(index)};
+            };
+        });
+        auto unblockParser=qScopeGuard([&]{allowParse=true;allowParse.notify_all();});
+        f.run(Route(route));
         f.utterance();f.final(1,0,1600);f.utterance();f.final(2,1600,3200);
         // The annotation worker, decoder and transport can independently lag the GUI.
         f.holdWords=true;f.utterance();f.final(3,3200,4800);QTRY_VERIFY(f.wordBlocked.load());
+        auto csv=QDir(f.directory).filePath("candidate.csv");
+        QFile candidate(csv); QVERIFY(candidate.open(QIODevice::WriteOnly));
+        const auto bytes=QByteArray("id,pronBase,lemma,definition,level\n123,ネコ,猫,")+QByteArray(20000,'x')+",N1\n";
+        QCOMPARE(candidate.write(bytes),bytes.size()); candidate.close();
+        QSignalSpy saved(&f.runtime->settings(),&resources::SettingsStore::saved);
+        f.runtime->settings().submit({{"dictionary.csvPath",csv}},KeyEdit::Keep,{});
+        QTRY_VERIFY(parsing.load()); QVERIFY(f.runtime->settings().saving());
         if(route==0) f.holdDecode=true;
         f.wire->holdHttp=f.wire->holdAck=f.wire->holdRelease=true;
         f.utterance();
@@ -332,13 +385,29 @@ private slots:
         else QTRY_COMPARE(f.app().snapshot().droppedSegments,size_t(route==0?24:8));
         f.app().dispatch(Navigate{HistoryDirection::Previous});
         QVERIFY(f.app().snapshot().captions.selected.has_value());
-        f.runtime->settings().submit({{"display.fontSizePt",19}},KeyEdit::Keep,{});
+        QCOMPARE(saved.size(),0);
         f.app().dispatch(Exit{});
         QVERIFY(!f.app().finished());
         f.wire->releaseAll();f.unblock();
-        f.finish();QCOMPARE(f.app().snapshot().outstandingOwners,size_t(0));
+        QTRY_VERIFY(f.device.returned.load()); QVERIFY(!f.app().finished());
+        QCOMPARE(f.runtime->settings().pending(),1); QCOMPARE(saved.size(),0);
+        f.runtime->settings().submit({{"dictionary.csvPath","late"}},KeyEdit::Keep,{});
+        allowParse=true;allowParse.notify_all();
+        f.finish();
+        QCOMPARE(candidates.load(),1); QCOMPARE(saved.size(),1); QCOMPARE(f.device.borrowed(),0);
+        QVERIFY(!f.device.loans.empty());
+        { std::lock_guard lock(f.decodeLoansMutex);
+          QCOMPARE(f.decodeLoans.empty(),route!=0);
+          QVERIFY(std::ranges::all_of(f.decodeLoans,[](const auto& p){return p.expired();})); }
+        { std::lock_guard lock(f.wire->buffersMutex);
+          QCOMPARE(f.wire->buffers.empty(),route==0);
+          QVERIFY(std::ranges::all_of(f.wire->buffers,[](const auto& p){return p.expired();})); }
+        QFile disk(QDir(f.directory).filePath("settings.json")); QVERIFY(disk.open(QIODevice::ReadOnly));
+        QCOMPARE(QJsonDocument::fromJson(disk.readAll()).object()["dictionary"].toObject()["csvPath"].toString(),csv);
+        QCOMPARE(f.app().snapshot().outstandingOwners,size_t(0));
         outcome("blocked",{{"owners",int(f.app().snapshot().outstandingOwners)},{"children",int(f.wire->active())},
-                          {"pendingSaves",f.runtime->settings().pending()},{"pendingModels",int(f.runtime->models()->pending())}});
+                          {"pendingSaves",f.runtime->settings().pending()},{"pendingModels",int(f.runtime->models()->pending())},
+                          {"savedCandidates",int(saved.size())},{"borrowedInputs",f.device.borrowed()}});
         QCOMPARE(f.runtime->settings().pending(),0);QVERIFY(!f.runtime->models()->pending());
         f.runtime.reset(); // Flush the final metadata batch before inspecting it.
         if(route!=2) {
@@ -426,6 +495,161 @@ private slots:
         }
         audit("after shutdown");
     }
+    void networkRestoration() {
+        std::atomic_int offsetSeconds{};
+        auto now=[&]{return std::chrono::steady_clock::now()+std::chrono::seconds(offsetSeconds.load());};
+        Fixture f({},[&](auto& options){options.clock=now;});
+        auto* network=QNetworkInformation::instance(); QVERIFY(network);
+        qInfo()<<"reachability signal source"<<network->backendName();
+        // Emit only the in-process Qt notification. The Windows network state stays untouched.
+        auto notify=[network](bool online){
+            using State=QNetworkInformation::Reachability;
+            emit network->reachabilityChanged(online?State::Online:State::Disconnected);
+        };
+        notify(true); f.run(Route::CloudRealtime);
+        for(int i=1;i<=6;++i) {
+            f.wire->disconnectSocket();
+            QTRY_COMPARE(f.app().snapshot().wait,WaitReason::Network);
+            QTRY_COMPARE(f.app().snapshot().outstandingOwners,size_t(0));
+            notify(true); QTest::qWait(20); QCOMPARE(f.wire->sockets,i);
+            QCOMPARE(f.app().snapshot().wait,WaitReason::Network);
+            offsetSeconds+=31;
+            f.app().dispatch(RetryDue{f.app().snapshot().session,uint64_t(i)}); f.running();
+            QCOMPARE(f.wire->sockets,i+1);
+        }
+        f.wire->disconnectSocket(); QTRY_COMPARE(f.app().snapshot().wait,WaitReason::Network);
+        notify(true); QTest::qWait(40); QCOMPARE(f.wire->sockets,7);
+        notify(false); notify(true); notify(true); f.running(); QCOMPARE(f.wire->sockets,8);
+        auto cooldown=now()+450ms;
+        f.app().inbox().observeRetryAfter(f.device.run,cooldown); f.wire->disconnectSocket();
+        QTRY_COMPARE(f.app().snapshot().wait,WaitReason::Network);
+        notify(false); notify(true); notify(true);
+        QTest::qWait(50); QCOMPARE(f.wire->sockets,8);
+        f.running(); QVERIFY(now()>=cooldown); QCOMPARE(f.wire->sockets,9);
+        f.app().dispatch(Visibility{false});
+        notify(false);notify(true);QTest::qWait(30);QCOMPARE(f.wire->sockets,9);
+        f.finish();notify(false);notify(true);QCOMPARE(f.wire->sockets,9);
+        outcome("networkRestoration",{{"sockets",f.wire->sockets},{"pausedOrExitingRequests",f.wire->sockets-9}});
+    }
+    void nativeEpilogue_data() {
+        QTest::addColumn<QString>("owner");
+        for(auto name:{"decoder","http","websocket","captureJoin","serviceJoin","settings","lexicon","model"})
+            QTest::newRow(name)<<QString(name);
+    }
+    void nativeEpilogue() {
+        QFETCH(QString,owner);
+        struct State { std::atomic_bool entered{},allow{},returned{},fallback{}; };
+        struct Guard {
+            std::shared_ptr<State> state;
+            ~Guard() {
+                state->entered=true;
+                auto limit=std::chrono::steady_clock::now()+1s;
+                while(!state->allow && std::chrono::steady_clock::now()<limit) std::this_thread::sleep_for(2ms);
+                state->fallback=!state->allow; state->returned=true;
+            }
+        };
+        auto state=std::make_shared<State>();
+        std::atomic_bool installed{};
+        auto install=[state,&installed]{thread_local Guard guard{state};installed=true;};
+        Fixture f({},[&](auto& options){
+            if(owner=="settings") options.validateDictionary=[install](quint64,QString source,QString& error)
+                    -> std::optional<resources::DictionaryCandidate> {
+                install();
+                if(source.isEmpty()) source=QDir(QCoreApplication::applicationDirPath()).filePath("resources/vocabulary.csv");
+                auto index=lexicon::VocabularyIndex::load(source,error);
+                if(!index) return {};
+                return resources::DictionaryCandidate{{},{},std::move(index)};
+            };
+            if(owner=="lexicon") options.analyze=[install](auto,const auto&){
+                install(); return lexicon::Analysis{};
+            };
+            if(owner=="decoder") options.decoder=[install](auto&,const auto&){
+                install();
+                return [](const auto&,const auto&)->local::Decoded {return caption.toStdString();};
+            };
+        });
+        if(owner=="http" || owner=="websocket") f.wire->onRoute=install;
+        if(owner=="model") f.wire->onDownload=install;
+        if(owner=="captureJoin") f.device.onReturn=install;
+        if(owner=="serviceJoin") f.wire->onShutdown=install;
+        f.run((owner=="decoder" || owner=="model")?Route::Local:owner=="websocket"?Route::CloudRealtime:Route::CloudFile); f.utterance(); f.final(1,0,1600);
+        if(owner=="settings" || owner=="lexicon" || owner=="model") QTRY_VERIFY(installed.load());
+        QTimer release;
+        connect(&release,&QTimer::timeout,&release,[&]{
+            if(!state->entered) return;
+            QVERIFY(!f.app().finished());
+            if(owner=="decoder" || owner=="http" || owner=="websocket") QVERIFY(f.app().snapshot().outstandingOwners>0);
+            state->allow=true; release.stop();
+        });
+        release.start(5);
+        f.finish();
+        QVERIFY(state->returned); QVERIFY(!state->fallback); QVERIFY(state->allow);
+        outcome("nativeEpilogue",{{"timerOpenedLatch",state->allow.load()},{"workerReturned",state->returned.load()},
+                                  {"watchdogNeeded",state->fallback.load()}});
+    }
+    void revealedFrame() {
+        Fixture f; f.run(Route::CloudRealtime);
+        QTRY_VERIFY(f.app().overlay().isExposed());
+        auto run=f.device.run;
+        auto &in=f.app().inbox();
+        QSignalSpy frames(&f.app().overlay(),&QQuickWindow::frameSwapped);
+        QVERIFY(in.publishCapture(run,{1,16000,3200},[]{}));
+        QVERIFY(in.publish(Open{{run,1},{1,16000,0},"ja"}));
+        QVERIFY(in.publish(Open{{run,2},{1,16000,1600},"ja"}));
+        QVERIFY(in.publish(Draft{{run,2},1,"draft two"}));
+        QTRY_VERIFY(f.app().snapshot().captions.main && f.app().snapshot().captions.main->draft);
+        QVERIFY(frames.wait());
+        QVERIFY(in.publish(Final{{run,1},{1,16000,0,1600},"earlier"}));
+        f.app().overlay().update(); QVERIFY(frames.wait());
+        QCOMPARE(f.app().snapshot().captions.main->text,std::string("draft two"));
+        QVERIFY(in.publish(Gap{{run,2},{SourceSpan{1,16000,1600,3200}},GapReason::Timeout}));
+        QTRY_COMPARE(f.last(),1u);
+        QVERIFY(frames.wait());
+        f.app().overlay().update(); QVERIFY(frames.wait());
+        f.finish();
+        QFile log(QDir(f.directory).filePath("logs/diagnostics.jsonl")); QVERIFY(log.open(QIODevice::ReadOnly));
+        QList<int> turns; QList<bool> finals;
+        while(!log.atEnd()) {
+            auto row=QJsonDocument::fromJson(log.readLine()).object();
+            if(row["kind"]=="frame") {
+                turns.push_back(row["seq"].toInt()); finals.push_back(row["final"].toBool());
+            }
+        }
+        QCOMPARE(turns,(QList<int>{2,1})); QCOMPARE(finals,(QList<bool>{false,true}));
+        outcome("revealedFrame",{{"turns",QJsonArray{turns[0],turns[1]}},{"finals",QJsonArray{finals[0],finals[1]}}});
+    }
+    void realtimeMilestones() {
+        Fixture f; f.run(Route::CloudRealtime); f.wire->holdAck=true;
+        f.utterance(); QTRY_COMPARE(f.wire->commits,1);
+        f.utterance(); QTest::qWait(120); QCOMPARE(f.wire->commits,1);
+        f.wire->acknowledge("1");
+        QTRY_COMPARE(f.wire->commits,2);
+        QTRY_VERIFY(f.wire->canDeliver());
+        f.wire->complete("2");
+        // The wire final predates both its binding ACK and GUI acceptance.
+        std::this_thread::sleep_for(120ms);
+        f.wire->acknowledge("2");
+        f.wire->complete("1");
+        f.final(2,1600,3200);
+        QSignalSpy frames(&f.app().overlay(),&QQuickWindow::frameSwapped);
+        f.app().overlay().update(); QVERIFY(frames.wait()); f.finish();
+        QFile log(QDir(f.directory).filePath("logs/diagnostics.jsonl")); QVERIFY(log.open(QIODevice::ReadOnly));
+        QMap<QString,qint64> stamps;
+        while(!log.atEnd()) {
+            auto row=QJsonDocument::fromJson(log.readLine()).object();
+            if(row["seq"].toInt()==2) stamps.insert(row["kind"].toString(),row["monoUs"].toInteger());
+        }
+        for(auto name:{"cut","request","response","final","frame"}) QVERIFY2(stamps.contains(name),name);
+        QVERIFY(stamps["request"]-stamps["cut"]>=100000);
+        QVERIFY(stamps["response"]>=stamps["request"]);
+        QVERIFY(stamps["final"]-stamps["response"]>=100000);
+        QVERIFY(stamps["frame"]>=stamps["final"]);
+        QJsonObject times;
+        for(auto it=stamps.begin();it!=stamps.end();++it) times[it.key()]=it.value();
+        outcome("realtimeMilestones",{{"separateCutAndSend",stamps["request"]-stamps["cut"]>=100000},
+            {"separateReceiptAndGui",stamps["final"]-stamps["response"]>=100000}},times);
+        qInfo()<<"turn 2 native-boundary monotonic us"<<stamps;
+    }
     void diagnosticsBudget() {
         QTemporaryDir root;const auto path=root.filePath("diagnostics.jsonl");
         QFile seed(path);QVERIFY(seed.open(QIODevice::WriteOnly));QVERIFY(seed.resize(1024*1024-8));seed.close();
@@ -446,24 +670,31 @@ private slots:
         QVERIFY(log.size()<=1024*1024);
         { resources::Diagnostics unwritable(path);unwritable.input(20); }
     }
+    void exitPhases_data() {
+        QTest::addColumn<QString>("phase");
+        for(auto p:{"prepare","run","drain"}) QTest::newRow(p)<<QString(p);
+    }
     void exitPhases() {
-        for(bool prepare:{false,true}) {
-            Fixture f;f.wire->holdHandshake=prepare;f.select(Route::CloudRealtime);
-            f.app().dispatch(Visibility{true});
-            QTRY_COMPARE(f.wire->sockets,1);
-            if(prepare) QCOMPARE(f.app().snapshot().phase,Phase::Preparing);
-            else {
-                f.running();f.device.holdDrain=true;
-                f.save({{"recognition.language","en"}});QCOMPARE(f.app().snapshot().phase,Phase::Draining);
+        QFETCH(QString,phase);
+        const bool prepare=phase=="prepare";
+        Fixture f;f.wire->holdHandshake=prepare;f.select(Route::CloudRealtime);
+        f.app().dispatch(Visibility{true});
+        QTRY_COMPARE(f.wire->sockets,1);
+        if(prepare) QCOMPARE(f.app().snapshot().phase,Phase::Preparing);
+        else {
+            f.running();
+            if(phase=="drain") {
+                f.device.holdDrain=true; f.save({{"recognition.language","en"}});
+                QCOMPARE(f.app().snapshot().phase,Phase::Draining);
             }
-            f.device.holdReturn=f.wire->holdRelease=true;f.app().dispatch(Exit{});
-            QTest::qWait(20);QVERIFY(!f.app().finished());QVERIFY(f.wire->active());
-            f.wire->releaseAll();
-            QTRY_VERIFY(f.device.retiring.load());QVERIFY(!f.app().finished());
-            f.device.holdReturn=false;f.device.holdReturn.notify_all();f.finish();
-            QVERIFY(f.device.returned);
-            outcome("exitPhases",{{"owners",int(f.app().snapshot().outstandingOwners)},{"children",int(f.wire->active())}});
         }
+        f.device.holdReturn=f.wire->holdRelease=true;f.app().dispatch(Exit{});
+        QTest::qWait(20);QVERIFY(!f.app().finished());QVERIFY(f.wire->active());
+        f.wire->releaseAll();
+        QTRY_VERIFY(f.device.retiring.load());QVERIFY(!f.app().finished());
+        f.device.holdReturn=false;f.device.holdReturn.notify_all();f.finish();
+        QVERIFY(f.device.returned);
+        outcome("exitPhases",{{"owners",int(f.app().snapshot().outstandingOwners)},{"children",int(f.wire->active())}});
     }
 };
 }
