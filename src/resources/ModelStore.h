@@ -44,6 +44,7 @@ public:
     void acquire(core::RunKey,QString id,std::function<bool()> currentRun,
                  std::function<void(AcquireResult)> completion);
     void shutdown();
+    bool finishShutdown();
 signals:
     void changed();
     void published(QString id);

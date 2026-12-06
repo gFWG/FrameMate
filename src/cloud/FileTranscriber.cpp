@@ -155,7 +155,7 @@ struct Receipt {
 };
 struct Pending {
     audio::Segment segment;
-    TimePoint expires;
+    TimePoint expires, enqueued;
 };
 struct Mail {
     std::mutex mutex;
@@ -220,6 +220,7 @@ struct FileTranscriber::Impl {
     }
     void start(audio::Segment segment) {
         turn = segment.turn;
+        inbox.metrics().record({Milestone::Request,turn,segment.source});
         source = segment.source;
         wavBytes = wavLength(segment.samples->size());
         auto payload = encode(segment, *spec, config.language);
@@ -275,6 +276,8 @@ struct FileTranscriber::Impl {
         wire.write(id, std::move(part));
     }
     void complete(bool oversized = false) {
+        inbox.metrics().record({Milestone::Response,turn,source,
+            std::chrono::duration_cast<std::chrono::microseconds>(clock()-(expires-requestLimit)).count()});
         if (status >= 200 && status < 300) {
             const auto json = oversized ? Json{} : parse(response);
             if (json.is_object() && json.contains("text") && json["text"].is_string()) {
@@ -344,6 +347,11 @@ struct FileTranscriber::Impl {
             }
         }
     }
+    void measureQueue() {
+        auto& m=*mail;
+        inbox.metrics().queue(QueueKind::File,m.waiting.size(),m.samples*sizeof(float),
+            m.waiting.empty() ? std::nullopt : std::optional(m.waiting.front().enqueued));
+    }
     void loop() {
         if (!spec || spec->field != LanguageField::MultipartLanguages || !spec->supports(config.language)) {
             inbox.post(Failed{config.run, WaitReason::Configuration});
@@ -368,6 +376,7 @@ struct FileTranscriber::Impl {
             if (retiring) {
                 m.waiting.clear();
                 m.samples = 0;
+                measureQueue();
                 m.discarded.clear();
                 if (!id)
                     break;
@@ -379,6 +388,7 @@ struct FileTranscriber::Impl {
             }
             while (!m.waiting.empty() && m.waiting.front().expires <= now)
                 m.drop();
+            measureQueue();
             if (!m.discarded.empty()) {
                 auto gap = std::move(m.discarded.front());
                 m.discarded.pop_front();
@@ -399,6 +409,7 @@ struct FileTranscriber::Impl {
                 auto s = std::move(m.waiting.front().segment);
                 m.samples -= s.samples->size();
                 m.waiting.pop_front();
+                measureQueue();
                 lock.unlock();
                 start(std::move(s));
                 lock.lock();
@@ -455,8 +466,9 @@ void FileTranscriber::enqueue(audio::Segment s) {
                 m.samples + n > maxSamples || (m.samples + n) * sizeof(float) > maxWaitingBytes))
             m.drop();
         m.samples += n;
-        m.waiting.push_back({std::move(s), now + residence});
+        m.waiting.push_back({std::move(s), now + residence,std::chrono::steady_clock::now()});
     }
+    d->measureQueue();
     m.changed.notify_one();
 }
 void FileTranscriber::end(audio::EndOfInput e) {

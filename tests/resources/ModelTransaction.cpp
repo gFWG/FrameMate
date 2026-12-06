@@ -434,7 +434,21 @@ private slots:
         Stream stream;
         stream.sourcePath=qEnvironmentVariable("MYASR_BASE_MODEL");
         ModelStore models(user.path(),stream);
+        struct FrameProbe final : core::Metrics {
+            std::mutex mutex;
+            std::optional<core::Measurement> latest;
+            void record(const core::Measurement& value) override {
+                if(value.kind!=core::Milestone::Frame || !value.span || !value.span->endTime) return;
+                std::lock_guard lock(mutex);
+                latest=value;
+            }
+            std::optional<core::Measurement> get() {
+                std::lock_guard lock(mutex);
+                return latest;
+            }
+        } probe;
         desktop::AppComposition app;
+        app.inbox().setMetrics(probe);
         SettingsStore settings(app,user.filePath("settings.json"));
         app.setModelStore(&models);
         app.dispatch(core::Visibility{false});
@@ -462,24 +476,26 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(app.snapshot().phase==core::Phase::Running,10000);
         QVERIFY(!models.canRemove("base-q5_1"));
         std::atomic_bool played{};
-        QElapsedTimer timer;
-        timer.start();
-        std::atomic<qint64> playEnd{-1};
         std::jthread player([&]{
             played=PlaySoundW(reinterpret_cast<LPCWSTR>(bytes.constData()),nullptr,SND_MEMORY|SND_SYNC|SND_NODEFAULT);
-            playEnd=timer.elapsed();
         });
-        qint64 frame=-1;
-        QObject frameObserver;
-        QObject::connect(&app.overlay(),&QQuickWindow::frameSwapped,&frameObserver,[&]{
+        auto displayed=[&]{
+            auto frame=probe.get();
             auto line=app.snapshot().captions.main;
-            if(frame<0 && line && line->historyId && line->text.find("これで終わり")!=std::string::npos)
-                frame=timer.elapsed();
-        },Qt::QueuedConnection);
-        QTRY_VERIFY_WITH_TIMEOUT(frame>=0,10000);
+            return frame && line && line->turn==frame->turn && line->historyId &&
+                   line->text.find("これで終わり")!=std::string::npos;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(displayed(),10000);
         player.join();
         QVERIFY(played);
-        qInfo()<<"synthetic playback completion to first observed caption frame (ms)"<<frame-playEnd;
+        const auto sample=*probe.get();
+        QVERIFY(sample.elapsedUs>=0);
+        QCOMPARE(sample.elapsedUs,(sample.presented100ns-sample.span->endTime->qpc100ns)/10);
+        qInfo()<<"WASAPI source tail to synchronized QML frame (us)"<<sample.elapsedUs
+               <<"epoch"<<sample.span->epoch<<"rate"<<sample.span->sampleRate
+               <<"begin"<<sample.span->beginFrame<<"end"<<sample.span->endFrame
+               <<"tail100ns"<<sample.span->endTime->qpc100ns<<"frame100ns"<<sample.presented100ns
+               <<"estimated"<<sample.span->endTime->estimated;
         app.dispatch(core::Visibility{false});
         QTRY_VERIFY(!app.snapshot().outstandingOwners && models.canRemove("base-q5_1"));
     }

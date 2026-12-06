@@ -2,7 +2,10 @@
 #include "desktop/OverlayWindow.h"
 #include "desktop/TrayIcon.h"
 #include "resources/ModelStore.h"
-#include "local/WhisperWorker.h"
+#include "cloud/FileTranscriber.h"
+#include "cloud/RealtimeTranscriber.h"
+#include <atomic>
+#include <thread>
 #include "audio/Segmenter.h"
 #include <QDir>
 #include <QPointer>
@@ -21,8 +24,23 @@ struct AppComposition::Impl {
     Clock clock;
     QPointer<myasr::resources::ModelStore> models;
     SessionController controller;
-    std::unique_ptr<myasr::local::WhisperWorker> local;
-    std::unique_ptr<myasr::audio::WasapiCapture> capture;
+    // Only prepare the next owner after the controller consumes all real Released receipts.
+    // Processor callbacks pin the immutable route binding while enqueueing under admission.
+    struct Binding {
+        RunKey run;
+        std::unique_ptr<myasr::local::WhisperWorker> local;
+        std::unique_ptr<myasr::cloud::FileTranscriber> file;
+        std::unique_ptr<myasr::cloud::RealtimeTranscriber> realtime;
+    };
+    std::unique_ptr<net::Transport> defaultWire;
+    net::Transport* wire{};
+    local::EngineFactory engine;
+    std::atomic<std::shared_ptr<Binding>> binding;
+    CaptureDispatch capture;
+    std::jthread captureJoin,serviceJoin;
+    std::function<void()> finalCleanup;
+    bool servicesReturning{};
+    bool returningCapture{},captureReturned{},shutdownComplete{};
     DesktopViewModel model;
     OverlayWindow overlay{model};
     TrayIcon tray;
@@ -127,6 +145,11 @@ struct AppComposition::Impl {
     }
     void apply(Effects effects) {
         for (auto& effect : effects) {
+            if (auto gap=std::get_if<ReportGap>(&effect)) {
+                auto& metrics=controller.inbox().metrics();
+                metrics.dropped(gap->reason,gap->sourceSpan);
+                metrics.record({Milestone::Gap,{gap->run,0},gap->sourceSpan,-1,0,-1,int(gap->reason)});
+            }
             if (auto p = std::get_if<SaveSettled>(&effect)) {
                 emit app.saveSucceeded(p->id);
             } else if (auto p = std::get_if<SaveError>(&effect)) {
@@ -158,6 +181,7 @@ struct AppComposition::Impl {
             }
         }
         auto state = controller.snapshot();
+        if (!state.run && !state.outstandingOwners) binding.store({});
         if (state.phase == Phase::Exiting) {
             if (!closing) {
                 closing = true;
@@ -177,7 +201,10 @@ struct AppComposition::Impl {
         }
         emit app.sessionChanged();
         model.refresh(state,settingsRepairRequired);
-        if (initialized) overlay.setVisible(state.visible);
+        if (initialized) {
+            overlay.setVisible(state.visible);
+            overlay.trackCaption(state.captions);
+        }
         tray.refresh();
         pumpLexicon();
     }
@@ -186,42 +213,84 @@ struct AppComposition::Impl {
                                   Qt::QueuedConnection);
     }
     void dispatchNative(const Effect& e) {
-        if (capture) capture->dispatch(e);
-        if (auto p = std::get_if<CancelRun>(&e)) {
-            if (local) local->cancel(p->run);
-        } else if (auto p = std::get_if<PrepareRoute>(&e)) {
+        if (capture) capture(e);
+        if (auto p = std::get_if<PrepareRoute>(&e)) {
+            auto owner = std::make_shared<Binding>();
+            owner->run = p->run;
             if (p->route == Route::Local && models) {
                 using namespace myasr::resources;
+                owner->local = std::make_unique<myasr::local::WhisperWorker>(controller.inbox(),engine);
+                binding.store(owner);
                 const auto run = p->run;
                 models->acquire(run, QString::fromStdString(p->model),
                     [this,run]{return controller.inbox().initiatePreparation(run,[]{});},
-                    [this,run,lang=p->language](AcquireResult result) {
+                    [this,owner,run,lang=p->language](AcquireResult result) {
                         if (result.status == AcquireStatus::Verified && result.lease) {
-                            local->prepare(std::move(result.lease),lang);
+                            owner->local->prepare(std::move(result.lease),lang);
                         } else {
                             if (result.status != AcquireStatus::Stale) app.dispatch(Failed{run,WaitReason::Model});
                             app.dispatch(Released{run,Owner::Route});
                         }
                     });
+            } else if (p->route == Route::CloudFile && wire) {
+                owner->file = std::make_unique<myasr::cloud::FileTranscriber>(controller.inbox(),*wire,*p,clock);
+                binding.store(owner);
+            } else if (p->route == Route::CloudRealtime && wire) {
+                owner->realtime = std::make_unique<myasr::cloud::RealtimeTranscriber>(controller.inbox(),*wire,*p,clock);
+                binding.store(owner);
             } else {
                 QMetaObject::invokeMethod(&app,[this,run=p->run,route=p->route] {
                     app.dispatch(Failed{run,route==Route::Local ? WaitReason::Model : WaitReason::Configuration});
                     app.dispatch(Released{run,Owner::Route});
                 }, Qt::QueuedConnection);
             }
+        } else if (auto p = std::get_if<CancelRun>(&e)) {
+            if (auto owner = binding.load(); owner && owner->run == p->run) {
+                if (owner->local) owner->local->cancel(p->run);
+                if (owner->file) owner->file->cancel(p->run);
+                if (owner->realtime) owner->realtime->cancel(p->run);
+            }
+        } else if (auto p = std::get_if<CutAndDrain>(&e)) {
+            if (auto owner = binding.load(); owner && owner->run == p->run) {
+                if (owner->file) owner->file->cutAndDrain(*p);
+                if (owner->realtime) owner->realtime->cutAndDrain(*p);
+            }
         } else if (!capture) {
             if (auto p=std::get_if<PrepareEndpoint>(&e)) returnUnused(p->run,Owner::Endpoint);
         }
     }
-    void installNative() {
+    void installNative(net::Transport& transport,CaptureFactory factory,local::EngineFactory decoder) {
         if (workers || capture) return;
         using namespace myasr::audio;
-        auto& inbox=controller.inbox();
-        local=std::make_unique<myasr::local::WhisperWorker>(inbox);
+        wire = &transport;
+        engine = std::move(decoder);
+        auto& inbox = controller.inbox();
         auto vad=QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral(MYASR_VAD_RELATIVE_PATH));
-        capture=std::make_unique<WasapiCapture>(inbox,segmentationCallbacks(inbox,vad.toStdWString(),
-            [this](Segment s){local->enqueue(std::move(s));}, [](Audio24){}, [](Cut){},
-            [this](EndOfInput marker){local->end(marker);}));
+        auto callbacks = segmentationCallbacks(inbox,vad.toStdWString(),
+            [this](Segment s){
+                controller.inbox().metrics().record({Milestone::Cut,s.turn,s.source});
+                if (auto owner=binding.load(); owner && owner->run==s.turn.run) {
+                    if (owner->local) owner->local->enqueue(std::move(s));
+                    else if (owner->file) owner->file->enqueue(std::move(s));
+                }
+            }, [this](Audio24 pcm){
+                if (auto owner=binding.load(); owner && owner->run==pcm.run && owner->realtime)
+                    owner->realtime->enqueue(std::move(pcm));
+            }, [this](Cut cut){
+                if (auto owner=binding.load(); owner && owner->run==cut.run && owner->realtime)
+                    owner->realtime->enqueue(cut);
+            }, [this](EndOfInput marker){
+                if (auto owner=binding.load(); owner && owner->run==marker.run) {
+                    if (owner->local) owner->local->end(marker);
+                    else if (owner->file) owner->file->end(marker);
+                    else if (owner->realtime) owner->realtime->end(marker);
+                }
+            });
+        if (factory) capture = factory(inbox,std::move(callbacks));
+        else {
+            auto native = std::make_shared<WasapiCapture>(inbox,std::move(callbacks));
+            capture = [native](const Effect& e){ native->dispatch(e); };
+        }
     }
 };
 AppComposition::AppComposition(WorkerDispatch workers,Clock clock,DesktopQuery query,
@@ -240,6 +309,7 @@ AppComposition::~AppComposition() = default;
 bool AppComposition::start(bool loadDefaults) {
     if (impl_->initialized) return true;
     impl_->model.refresh(snapshot(),impl_->settingsRepairRequired);
+    impl_->overlay.observeFrames(impl_->controller.inbox().metrics());
     if (!impl_->overlay.initialize()) return false;
     impl_->overlay.show();
     if (!impl_->tray.initialize()) return false;
@@ -262,11 +332,17 @@ void AppComposition::setSettingsRepairRequired(bool required) {
         impl_->tray.refresh();
     }
 }
+void AppComposition::installRoutes(myasr::net::Transport& wire,CaptureFactory factory,myasr::local::EngineFactory decoder) {
+    impl_->installNative(wire,std::move(factory),std::move(decoder));
+}
 void AppComposition::setModelStore(myasr::resources::ModelStore* models) {
     using myasr::resources::ModelStore;
     impl_->models=models;
     if(!models) return;
-    impl_->installNative();
+    if (!impl_->workers && !impl_->wire) {
+        impl_->defaultWire = net::makeWinHttpTransport();
+        installRoutes(*impl_->defaultWire);
+    }
     connect(models,&ModelStore::changed,this,&AppComposition::checkFinished);
     connect(models,&ModelStore::published,this,[this](QString id){
         dispatch(ConditionChanged{WaitReason::Model,id.toStdString()});
@@ -286,9 +362,35 @@ void AppComposition::setDictionaryIndex(DictVersion version,
 }
 QString AppComposition::tokenizerIssue() const { return impl_->tokenizerIssue; }
 void AppComposition::setSettingsWindow(std::unique_ptr<QWindow> window) { impl_->settings = std::move(window); }
+void AppComposition::setFinalCleanup(std::function<void()> cleanup) { impl_->finalCleanup=std::move(cleanup); }
 void AppComposition::setCanFinish(std::function<bool()> predicate) { impl_->canFinish = std::move(predicate); }
+bool AppComposition::finished() const {
+    return impl_->shutdownComplete;
+}
 void AppComposition::checkFinished() {
-    if (impl_->closing && snapshot().outstandingOwners == 0 && impl_->canFinish() &&
-        (!impl_->models || !impl_->models->pending()) && (!impl_->wordWorker || !impl_->wordWorker->busy()))
+    auto& state=*impl_;
+    if (!state.closing || state.shutdownComplete || snapshot().outstandingOwners) return;
+    const bool settingsDone=state.canFinish();
+    const bool modelsDone=!state.models || state.models->finishShutdown();
+    const bool wordsDone=!state.wordWorker || state.wordWorker->finishShutdown([this]{checkFinished();});
+    if (!state.returningCapture && state.capture) {
+        state.returningCapture=true;
+        state.captureJoin=std::jthread([this,owner=std::move(state.capture)]() mutable {
+            owner={}; // Stop/join WASAPI and processor threads off the GUI thread.
+            QMetaObject::invokeMethod(this,[this]{impl_->captureReturned=true;checkFinished();},Qt::QueuedConnection);
+        });
+    }
+    if(!settingsDone || !modelsDone || !wordsDone || (state.returningCapture && !state.captureReturned) ||
+       state.servicesReturning) return;
+    if(state.finalCleanup || state.defaultWire) {
+        state.servicesReturning=true;
+        state.serviceJoin=std::jthread([this,cleanup=std::move(state.finalCleanup)]{
+            if(cleanup) cleanup();
+            if(impl_->defaultWire) impl_->defaultWire->shutdown();
+            QMetaObject::invokeMethod(this,[this]{impl_->shutdownComplete=true;QCoreApplication::quit();},Qt::QueuedConnection);
+        });
+    } else {
+        state.shutdownComplete=true;
         QCoreApplication::quit();
+    }
 }

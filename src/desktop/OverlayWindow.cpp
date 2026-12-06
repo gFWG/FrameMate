@@ -13,7 +13,53 @@
 #include <algorithm>
 using namespace myasr::desktop;
 
-OverlayWindow::OverlayWindow(DesktopViewModel& model) : model_(model) {
+struct OverlayWindow::RenderState {
+    struct Frame {
+        core::TurnKey turn;
+        bool final;
+        uint64_t revision;
+        std::optional<core::SourceSpan> source;
+        auto key() const { return std::tuple{turn,final,revision}; }
+    };
+    // GUI writes pending. beforeSynchronizing runs with the GUI thread blocked.
+    std::optional<Frame> pending, synchronized, presented;
+    core::Metrics* metrics{};
+};
+static int64_t qpc100ns() {
+    LARGE_INTEGER ticks,frequency;
+    QueryPerformanceCounter(&ticks);
+    QueryPerformanceFrequency(&frequency);
+    return ticks.QuadPart/frequency.QuadPart*10000000 +
+           ticks.QuadPart%frequency.QuadPart*10000000/frequency.QuadPart;
+}
+void OverlayWindow::observeFrames(core::Metrics& metrics) { render_->metrics=&metrics; }
+void OverlayWindow::trackCaption(const core::CaptionSnapshot& view) {
+    const auto& line=view.selected ? view.preview : view.main;
+    auto* text=captionTargets_[view.selected ? 1 : 0].text;
+    if (!line || !text || !text->isVisible() || text->property("text").toString()!=QString::fromStdString(line->text)) {
+        render_->pending.reset();
+        return;
+    }
+    RenderState::Frame frame{line->turn,!line->draft,line->revision,line->source};
+    if (!render_->pending || render_->pending->key()!=frame.key()) {
+        render_->pending=std::move(frame);
+        update(); // Consecutive turns can have identical visible text.
+    }
+}
+OverlayWindow::OverlayWindow(DesktopViewModel& model)
+    : render_(std::make_shared<RenderState>()), model_(model) {
+    connect(this,&QQuickWindow::beforeSynchronizing,this,[s=render_] {
+        s->synchronized=s->pending;
+    },Qt::DirectConnection);
+    connect(this,&QQuickWindow::frameSwapped,this,[s=render_] {
+        if (!s->metrics || !s->synchronized) return;
+        const auto& frame=*s->synchronized;
+        if (s->presented && frame.key()<=s->presented->key()) return;
+        s->presented=frame;
+        auto stamp=qpc100ns();
+        auto us=frame.source && frame.source->endTime ? (stamp-frame.source->endTime->qpc100ns)/10 : -1;
+        s->metrics->record({core::Milestone::Frame,frame.turn,frame.source,us,frame.revision,-1,-1,stamp});
+    },Qt::DirectConnection);
     setFlags(Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::WindowDoesNotAcceptFocus);
     setTitle("MyASR");
     setColor(Qt::transparent);

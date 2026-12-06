@@ -104,6 +104,41 @@ struct Mail {
     std::deque<Receipt> receipts;
     std::deque<Input> fifo;
     size_t pcmBytes{}, records{}, packetFill{};
+    std::deque<TimePoint> recordTimes;
+    // A coalesced packet can outlive its FIFO record until Written. Preserve byte residence too.
+    std::deque<std::pair<size_t,TimePoint>> byteTimes;
+    void measure(Metrics& metrics) const {
+        std::optional<TimePoint> oldest;
+        if (!recordTimes.empty()) oldest=recordTimes.front();
+        if (!byteTimes.empty()) oldest=std::min(oldest.value_or(TimePoint::max()),byteTimes.front().second);
+        metrics.queue(QueueKind::Realtime,records,pcmBytes,oldest);
+    }
+    void accepted(Metrics& metrics,size_t bytes=0) {
+        auto now=std::chrono::steady_clock::now();
+        recordTimes.push_back(now);
+        if(bytes) byteTimes.emplace_back(bytes,now);
+        measure(metrics);
+    }
+    void consumedRecord(Metrics& metrics) {
+        --records;
+        recordTimes.pop_front();
+        measure(metrics);
+    }
+    void writtenBytes(Metrics& metrics,size_t bytes) {
+        pcmBytes-=bytes;
+        while(bytes) {
+            auto n=std::min(bytes,byteTimes.front().first);
+            byteTimes.front().first-=n;
+            bytes-=n;
+            if(!byteTimes.front().first) byteTimes.pop_front();
+        }
+        measure(metrics);
+    }
+    void clearMetrics(Metrics& metrics) {
+        records=pcmBytes=0;
+        recordTimes.clear(); byteTimes.clear();
+        measure(metrics);
+    }
     bool ended{}, overflow{}, cancel{}, gateClosed{}, rotating{};
     size_t ingress{}, expectedWriteSize{};
     net::Transfer transfer{};
@@ -328,7 +363,7 @@ struct RealtimeTranscriber::Impl {
             return {};
         return loss;
     }
-    void fail(WaitReason reason, GapReason gap = GapReason::ResultUnknown) {
+    void fail(WaitReason reason, GapReason gap = GapReason::ResultUnknown, std::optional<TimePoint> received = {}) {
         std::optional<InputLoss> lost;
         {
             std::lock_guard lock(mail->mutex);
@@ -341,7 +376,7 @@ struct RealtimeTranscriber::Impl {
             inbox.publish(Gap{current->key, current->source, gap});
         if (pending)
             inbox.publish(Gap{pending->key, pending->source, gap});
-        inbox.post(Failed{config.run, reason, retry, std::move(lost)});
+        inbox.post(Failed{config.run, reason, retry, std::move(lost), received});
         close();
     }
     net::Admit admission() {
@@ -412,10 +447,13 @@ struct RealtimeTranscriber::Impl {
         auto &e = receipt.event;
         if (!id || receipt.transfer != id)
             return;
+        const auto failReceipt = [&](WaitReason reason, GapReason gap = GapReason::ResultUnknown) {
+            fail(reason, gap, receipt.received);
+        };
         if (e.stage == net::Stage::Released) {
             id = 0;
             if (phase != Phase::Closing)
-                fail(WaitReason::Network);
+                failReceipt(WaitReason::Network);
             return;
         }
         if (phase == Phase::Closing)
@@ -428,10 +466,10 @@ struct RealtimeTranscriber::Impl {
                 inbox.publish(Gap{pending->key, pending->source, GapReason::RecognitionFailed});
                 pending.reset();
             }
-            return fail(*receipt.failure);
+            return failReceipt(*receipt.failure);
         }
         if (e.stage == net::Stage::Failed)
-            return fail(e.error == ERROR_WINHTTP_SECURE_FAILURE ? WaitReason::Certificate
+            return failReceipt(e.error == ERROR_WINHTTP_SECURE_FAILURE ? WaitReason::Certificate
                                                                 : WaitReason::Network);
         if (e.stage == net::Stage::Sent && phase == Phase::Send) {
             phase = Phase::Headers;
@@ -440,17 +478,17 @@ struct RealtimeTranscriber::Impl {
         } else if (e.stage == net::Stage::Headers && phase == Phase::Headers) {
             retry = receipt.retry;
             if (auto reason = httpAccessFailure(e.status))
-                return fail(*reason);
+                return failReceipt(*reason);
             phase = Phase::Http;
             read(Read::Http);
         } else if (e.stage == net::Stage::Upgraded && phase == Phase::Headers) {
             if (e.status != 101)
-                return fail(WaitReason::Network);
+                return failReceipt(WaitReason::Network);
             phase = Phase::Created;
             read(Read::Created);
         } else if (e.stage == net::Stage::Written && writing) {
             if (e.count != writeSize)
-                return fail(WaitReason::Network);
+                return failReceipt(WaitReason::Network);
             writing = false;
             {
                 std::lock_guard lock(mail->mutex);
@@ -460,7 +498,7 @@ struct RealtimeTranscriber::Impl {
             if (writingPcm) {
                 written += writingPcm / 2;
                 std::lock_guard lock(mail->mutex);
-                mail->pcmBytes -= writingPcm;
+                mail->writtenBytes(inbox.metrics(),writingPcm);
                 writingPcm = 0;
             }
         } else if (e.stage == net::Stage::Data) {
@@ -472,12 +510,12 @@ struct RealtimeTranscriber::Impl {
                 write(receiver->config, Mail::Write::Update);
             } else if (phase == Phase::Updated && type == "session.updated") {
                 phase = Phase::Active;
-                inbox.post(RouteReady{config.run});
+                inbox.post(RouteReady{config.run, receipt.received});
             }
             if (phase == Phase::Active) {
                 if (!turns->message(receipt.json, current, pending, receipt.candidates, receipt.commitSent,
                                     receipt.received))
-                    return fail(WaitReason::Network, GapReason::ProtocolViolation);
+                    return failReceipt(WaitReason::Network, GapReason::ProtocolViolation);
                 if (!pending) {
                     std::lock_guard lock(mail->mutex);
                     mail->ackDeadline.reset();
@@ -567,7 +605,7 @@ struct RealtimeTranscriber::Impl {
             lastSource = SourcePosition{b.source.epoch, b.source.sampleRate, frame, time};
             block.reset();
             offset = 0;
-            --mail->records;
+            mail->consumedRecord(inbox.metrics());
         }
         if (size_t(packet.size()) == packetSize) {
             lock.unlock();
@@ -619,9 +657,10 @@ struct RealtimeTranscriber::Impl {
                 mail->rotating = true;
                 unassigned = inputLoss(GapReason::QueueDropped);
                 mail->fifo.clear();
-                mail->records = 0;
-                mail->pcmBytes = 0;
+                mail->clearMetrics(inbox.metrics());
             }
+            inbox.metrics().record({Milestone::Cut,pending->key,pending->source});
+            inbox.metrics().record({Milestone::Request,pending->key,pending->source});
             auto command = Json{{"type", "input_audio_buffer.commit"},
                                 {"event_id", "commit-" + std::to_string(pending->key.seq)}};
             lock.unlock();
@@ -634,7 +673,7 @@ struct RealtimeTranscriber::Impl {
         if (!cut)
             ended = true;
         mail->fifo.pop_front();
-        --mail->records;
+        mail->consumedRecord(inbox.metrics());
         return true;
     }
     void loop() {
@@ -665,7 +704,7 @@ struct RealtimeTranscriber::Impl {
                 if (protocolTime >= turnDeadline && turnDeadline != TimePoint::max()) {
                     lock.unlock();
                     if (!turns->expire(protocolTime))
-                        fail(WaitReason::Network, GapReason::ProtocolViolation);
+                        fail(WaitReason::Network, GapReason::ProtocolViolation, turnDeadline);
                     lock.lock();
                     continue;
                 }
@@ -685,12 +724,13 @@ struct RealtimeTranscriber::Impl {
                     next = std::min(next.value_or(*mail->writeDeadline), *mail->writeDeadline);
                 if (next && protocolTime >= *next) {
                     lock.unlock();
-                    fail(WaitReason::Network);
+                    fail(WaitReason::Network, GapReason::ResultUnknown, next);
                     lock.lock();
                     continue;
                 }
             } else {
                 mail->fifo.clear();
+                mail->clearMetrics(inbox.metrics());
                 block.reset();
                 packet.clear();
                 if (!id)
@@ -771,6 +811,7 @@ void RealtimeTranscriber::enqueue(audio::Audio24 audio) {
         m.pcmBytes += size;
         ++m.records;
         m.fifo.emplace_back(std::in_place_type<PcmBlock>, std::move(audio), m.packetFill);
+        m.accepted(d->inbox.metrics(),size);
     }
     m.changed.notify_one();
 }
@@ -785,6 +826,7 @@ void RealtimeTranscriber::enqueue(audio::Cut cut) {
         ++m.records;
         m.packetFill = 0;
         m.fifo.push_back(cut);
+        m.accepted(d->inbox.metrics());
     }
     m.changed.notify_one();
 }
@@ -799,6 +841,7 @@ void RealtimeTranscriber::end(audio::EndOfInput end) {
     else {
         ++m.records;
         m.fifo.push_back(std::move(end));
+        m.accepted(d->inbox.metrics());
     }
     m.changed.notify_one();
 }

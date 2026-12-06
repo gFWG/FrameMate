@@ -1,0 +1,24 @@
+#include "desktop/AppRuntime.h"
+#include <QDir>
+
+namespace myasr::desktop {
+AppRuntime::AppRuntime(QString directory,bool writable,std::unique_ptr<net::Transport> transport,RuntimeOptions options)
+    : transport_(std::move(transport)),
+      diagnostics_(writable ? std::make_unique<resources::Diagnostics>(QDir(directory).filePath("logs")) : nullptr),
+      composition_({},std::move(options.clock),std::move(options.desktop),std::move(options.analyze)),
+      models_(writable ? std::make_unique<resources::ModelStore>(directory,*transport_,std::move(options.catalog)) : nullptr),
+      settings_(composition_,QDir(directory).filePath("settings.json"),writable) {
+    if(diagnostics_) composition_.inbox().setMetrics(*diagnostics_);
+    composition_.installRoutes(*transport_,std::move(options.capture),std::move(options.decoder));
+    composition_.setModelStore(models_.get());
+    composition_.setFinalCleanup([this]{
+        transport_->shutdown();
+        if(diagnostics_) diagnostics_->finish();
+    });
+}
+bool AppRuntime::start() {
+    if(!composition_.start(false) || !settings_.installForm(models_.get())) return false;
+    settings_.load();
+    return true;
+}
+}

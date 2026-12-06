@@ -607,7 +607,45 @@ void lifecycle() {
         check(f.wire.writes == 2, "expired drain committed");
     }
 }
+void linkReceiptReplay(bool delayedReady) {
+    Fixture f;
+    f.wire.stage(net::Stage::Failed);
+    f.until([&]{return f.retry.has_value();});
+    f.releaseOthers();
+    f.worker.reset();
+    auto timer=*f.retry;
+    f.retry.reset();
+    f.millis=1000;
+    f.apply(f.app.dispatch(RetryDue{timer.session,timer.token}));
+    f.run=*f.app.snapshot().run;
+    f.apply(f.app.dispatch(EndpointReady{f.run,{2,48000,1,SampleEncoding::Float,32,32,0,4}}));
+    f.apply(f.app.dispatch(ProcessorReady{f.run}));
+    f.worker=std::make_unique<cloud::RealtimeTranscriber>(f.app.inbox(),f.wire,
+        PrepareRoute{f.run,Route::CloudRealtime,f.settings.realtimeModel,"ja","fixture"},f.clock);
+    f.until([&]{return f.wire.starts==2;});
+    auto config=f.configure();
+    f.until([&]{return f.wire.reads>f.consumedReads;});
+    ++f.consumedReads;
+    auto updated=QJsonDocument(Json{{"type","session.updated"},{"session",config}}).toJson();
+    auto delayIngress=[&](auto deliver,int ms){
+        f.sampled=false; f.releaseClock=false;
+        std::jthread incoming([&]{holdSinkClock=true;deliver();});
+        f.sampled.wait(false); // Native receipt timestamp sampled, protocol worker has not seen it.
+        f.millis+=ms;
+        f.releaseClock=true; f.releaseClock.notify_all();
+    };
+    delayIngress([&]{f.wire.data(updated,net::Frame::Text);},delayedReady?500:0);
+    f.until([&]{return f.app.snapshot().phase==Phase::Starting;});
+    f.apply(f.app.dispatch(Started{f.run}));
+    f.millis=1000+(delayedReady?30100:29900);
+    delayIngress([&]{f.wire.stage(net::Stage::Failed);},delayedReady?0:200);
+    f.until([&]{return f.retry.has_value();});
+    auto delay=f.retry->due-f.clock();
+    check(delayedReady ? delay<=1s : delay>=1600ms,"physical receipt controls healthy backoff reset");
+}
 void timing() {
+    linkReceiptReplay(false);
+    linkReceiptReplay(true);
     {
         Fixture f;
         f.ready();

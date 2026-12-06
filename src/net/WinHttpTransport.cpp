@@ -90,7 +90,8 @@ class Executor final : public Transport {
     std::map<Transfer, Exchange> exchanges;
     std::unique_ptr<Driver> driver;
     std::atomic<Transfer> next{1};
-    bool stopping{};
+    bool stopping{},sealed{};
+    std::mutex shutdownMutex;
     std::thread worker;
 
     void post(Task task) {
@@ -291,7 +292,14 @@ class Executor final : public Transport {
 
 public:
     explicit Executor(Factory factory) : worker([this, f = std::move(factory)] { loop(f); }) {}
-    ~Executor() override {
+    ~Executor() override { shutdown(); }
+    void shutdown() override {
+        std::lock_guard shutdownLock(shutdownMutex);
+        if (!worker.joinable()) return;
+        {
+            std::lock_guard lock(mutex);
+            sealed=true;
+        }
         post([this] {
             stopping = true;
             std::vector<Transfer> ids;
@@ -307,6 +315,7 @@ public:
             return 0;
         const auto id = next++;
         std::lock_guard lock(mutex);
+        if (sealed) return 0;
         cancellation.emplace(id, false);
         work.emplace_back([this, id, r = std::move(r), sink = std::move(sink)]() mutable {
             exchanges.emplace(id, Exchange{std::move(r), std::move(sink)});

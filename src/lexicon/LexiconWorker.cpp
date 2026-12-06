@@ -1,3 +1,4 @@
+#include "resources/ThreadReturn.h"
 #include "lexicon/LexiconWorker.h"
 
 #include "lexicon/VocabularyIndex.h"
@@ -19,6 +20,7 @@ struct LexiconWorker::Impl {
     };
 
     QThread thread;
+    bool stopping{},returned{};
     Engine* engine = new Engine;
     Completed completed;
 
@@ -39,6 +41,17 @@ LexiconWorker::LexiconWorker(QString directory, LexiconAnalyze analyze, Complete
     : d(std::make_unique<Impl>(std::move(directory), std::move(analyze), std::move(done))) {}
 LexiconWorker::~LexiconWorker() = default;
 
+bool LexiconWorker::finishShutdown(std::function<void()> returned) {
+    if (busy_) return false;
+    if (!d->stopping) {
+        d->stopping=true;
+        connect(&d->thread,&QThread::finished,this,[this,done=std::move(returned)]{
+            myasr::resources::afterThreadReturn(d->thread,this,[this,done]{d->returned=true;done();});
+        },Qt::QueuedConnection);
+        d->thread.quit();
+    }
+    return d->returned;
+}
 void LexiconWorker::analyze(core::HistoryId id, core::DictVersion version, std::string original,
                            std::shared_ptr<const VocabularyIndex> index) {
     if (busy_) return;

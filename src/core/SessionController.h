@@ -58,6 +58,8 @@ private:
     void captions(CaptionResult);
     void handle(SessionInput);
     void finishDrain(RunKey);
+    void observePhase();
+    std::optional<std::tuple<Phase,WaitReason,std::optional<RunKey>>> lastState_;
     Clock clock_;
     ResultInbox inbox_;
     HistoryStore history_;
@@ -75,6 +77,7 @@ private:
     std::optional<FileSizeIssue> fileSizeIssue_;
     bool endpointReady_{}, processorReady_{}, routeReady_{};
     unsigned cloudFailures_{};
+    TimePoint preparedAt_{};
     std::optional<TimePoint> realtimeReadyAt_;
     std::optional<ScheduleRetry> retry_;
     std::optional<TimePoint> cooldown_;

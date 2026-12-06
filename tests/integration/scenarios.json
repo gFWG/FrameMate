@@ -1,0 +1,72 @@
+{
+  "pause": {
+    "initial": "selected route, ja, 1000 ms fixed window, two accepted 1600-frame turns, cursor at history 1, third 1600-frame turn in flight",
+    "events": [
+      "hide, WTS lock or WTS console disconnect during Running or Draining",
+      "inject 1600 paused frames, late Final and duplicate Ready",
+      "other session unlock, own reconnect, show if hidden"
+    ],
+    "expected": {
+      "pausedPackets": 0,
+      "pausedWrites": 0,
+      "staleFinals": 0,
+      "restarts": 1
+    }
+  },
+  "recovery": {
+    "initial": "local, ja, base-q5_1, private temporary profile",
+    "events": [
+      "verified install, turns [0,1600) and [1600,3200)",
+      "review, save file, accept [0,1600), save English and history limit 2",
+      "endpoint replacement, late Ready, save realtime",
+      "disconnect, reinstall model while in backoff, reconnect, accept [0,1600), restart from disk"
+    ],
+    "expected": {
+      "local": 2,
+      "http": 1,
+      "commits": 1,
+      "sockets": 2,
+      "history": 4,
+      "cursor": 3
+    }
+  },
+  "upload": {
+    "initial": "separate actual realtime adapters, VAD or fixed, replay at processor output",
+    "events": [
+      "4096 source frames each of marker, low-level signal and digital silence",
+      "idle seals after each block, extra idle without packet",
+      "decode and concatenate append, compare exact PCM16LE"
+    ],
+    "expected": {
+      "sourceFrames": 12288,
+      "pcmBytes": 36864,
+      "commits": 3,
+      "history": 2
+    }
+  },
+  "blocked": {
+    "initial": "two complete results, hold parser on third result",
+    "events": [
+      "hold decoder, HTTP response or commit ACK",
+      "feed marker until FIFO limit, navigate, enqueue settings save, Exit",
+      "return worker and transfer releases, settle lease and GUI receipts"
+    ],
+    "expected": {
+      "owners": 0,
+      "children": 0,
+      "pendingSaves": 0,
+      "pendingModels": 0
+    }
+  },
+  "exitPhases": {
+    "initial": "realtime, pending driver release",
+    "events": [
+      "Exit during handshake or CutAndDrain",
+      "keep event loop alive, allow physical release"
+    ],
+    "expected": {
+      "owners": 0,
+      "children": 0
+    }
+  }
+}

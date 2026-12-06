@@ -17,6 +17,7 @@ public:
     void analyze(core::HistoryId id, core::DictVersion version, std::string original,
                  std::shared_ptr<const VocabularyIndex> index);
     bool busy() const { return busy_; }
+    bool finishShutdown(std::function<void()> returned);
 
 private:
     struct Impl;

@@ -1,3 +1,4 @@
+#include "resources/ThreadReturn.h"
 #include "resources/ModelStore.h"
 #include <QCryptographicHash>
 #include <QDir>
@@ -114,6 +115,7 @@ struct ModelStore::Impl {
     net::Transport& net;
     WriteChunk write;
     QThread thread;
+    bool threadStopping{}, threadReturned{};
     QObject* worker=new QObject;
     std::shared_ptr<Gate> work=std::make_shared<Gate>(), gui=std::make_shared<Gate>();
 
@@ -371,12 +373,15 @@ struct ModelStore::Impl {
 
 ModelStore::ModelStore(QString user,net::Transport& transport,QList<ModelSpec> catalog,WriteChunk write)
     :d(std::make_unique<Impl>(*this,std::move(user),transport,catalog,std::move(write))) {
+    connect(&d->thread,&QThread::finished,this,[this]{
+        afterThreadReturn(d->thread,this,[this]{d->threadReturned=true;emit changed();});
+    },Qt::QueuedConnection);
     d->work->post([this]{d->load();});
 }
 ModelStore::~ModelStore() {
     d->gui->disconnect();
     d->work->disconnect();
-    QMetaObject::invokeMethod(d->worker,[this]{
+    if (!d->threadStopping) QMetaObject::invokeMethod(d->worker,[this]{
         if(d->job) {
             if(d->job->transfer) d->net.cancel(d->job->transfer);
             d->finish();
@@ -417,6 +422,11 @@ void ModelStore::cancel() {
     d->work->post([this,c=d->cancellation]{
         if(d->job && d->job->cancelled==c) d->stop(QStringLiteral("已取消下载"));
     });
+}
+bool ModelStore::finishShutdown() {
+    if (!d->closing || pending()) return false;
+    if (!d->threadStopping) { d->threadStopping=true; d->work->disconnect(); d->thread.quit(); }
+    return d->threadReturned;
 }
 void ModelStore::shutdown() {
     d->closing=true;

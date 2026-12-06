@@ -1,5 +1,7 @@
 #pragma once
 #include "core/SessionController.h"
+#include "audio/WasapiCapture.h"
+#include "local/WhisperWorker.h"
 #include "lexicon/LexiconWorker.h"
 #include <QQuickView>
 #include <memory>
@@ -10,6 +12,8 @@ using namespace myasr::core;
 // Executed on the GUI thread. Real owners enqueue short asynchronous requests;
 // their completions go through the shared, thread-safe inbox.
 using WorkerDispatch = std::function<void(const Effect&, ResultInbox&)>;
+using CaptureDispatch = std::function<void(const Effect&)>;
+using CaptureFactory = std::function<CaptureDispatch(ResultInbox&, audio::AudioCallbacks)>;
 using DesktopQuery = std::function<std::optional<bool>()>;
 
 class AppComposition : public QObject {
@@ -23,12 +27,15 @@ public:
     QQuickView& overlay();
     SessionSnapshot snapshot() const;
     void dispatch(SessionInput);
+    void installRoutes(net::Transport&, CaptureFactory = {}, local::EngineFactory = local::whisperEngine);
     void setModelStore(resources::ModelStore*);
     void setDictionaryIndex(DictVersion, std::shared_ptr<const lexicon::VocabularyIndex>);
     QString tokenizerIssue() const;
     void setSettingsRepairRequired(bool required);
     void setSettingsWindow(std::unique_ptr<QWindow>);
+    void setFinalCleanup(std::function<void()>);
     void setCanFinish(std::function<bool()> predicate);
+    bool finished() const;
     void checkFinished();
     ResultInbox& inbox();
     Geometry geometry() const;

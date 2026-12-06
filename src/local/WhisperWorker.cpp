@@ -113,15 +113,21 @@ struct WhisperWorker::Impl {
         inference.join();
         monitor.join();
     }
+    void measureQueue() {
+        inbox.metrics().queue(QueueKind::Local,queue.size(),samples*sizeof(float),
+            queue.empty() ? std::nullopt : std::optional(queue.front().expires-residence));
+    }
     void clearQueue() {
         queue.clear();
         samples = 0;
+        measureQueue();
     }
     void dropFront() {
         auto &s = queue.front().segment;
         notices.emplace_back(Gap{s.turn, s.source, GapReason::QueueDropped});
         samples -= s.samples->size();
         queue.pop_front();
+        measureQueue();
     }
     void expire(TimePoint now) {
         while (!queue.empty() && queue.front().expires <= now)
@@ -141,6 +147,7 @@ struct WhisperWorker::Impl {
                 dropFront();
             samples += n;
             queue.push_back({std::move(s), now + residence});
+            measureQueue();
         }
         cv.notify_all();
     }
@@ -203,16 +210,19 @@ struct WhisperWorker::Impl {
                 queue.pop_front();
                 auto n = s.samples->size();
                 samples -= n;
+                measureQueue();
                 const auto duration = std::chrono::nanoseconds(1000000000ULL * n / sampleRate);
                 busy = true;
                 cv.notify_all();
                 lock.unlock();
                 Decoded result = GapReason::RecognitionFailed;
                 auto admitted = inbox.beginInference(s.turn, s.source, duration);
-                try {
-                    if (admitted && !abort)
-                        result = decode(s, abort);
-                } catch (const std::exception &) {
+                if (admitted && !abort) {
+                    const auto started=Steady::now();
+                    try { result = decode(s, abort); }
+                    catch (const std::exception &) { result = GapReason::RecognitionFailed; }
+                    inbox.metrics().record({Milestone::InferenceDone,s.turn,s.source,
+                        std::chrono::duration_cast<std::chrono::microseconds>(Steady::now()-started).count()});
                 }
                 s.samples.reset();
                 lock.lock();

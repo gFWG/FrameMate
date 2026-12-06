@@ -22,6 +22,8 @@ struct CaptionLine {
     std::string text;
     bool draft{};
     std::optional<Annotation> annotation;
+    std::optional<SourceSpan> source{};
+    uint64_t revision{};
     bool operator==(const CaptionLine&) const = default;
 };
 

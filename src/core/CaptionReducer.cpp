@@ -77,7 +77,7 @@ bool validSpan(const SourceSpan& span)
 
 CaptionLine historyLine(const HistoryEntry& entry)
 {
-    return {entry.origin, entry.id, entry.originalUtf8, false, entry.annotation};
+    return {entry.origin, entry.id, entry.originalUtf8, false, entry.annotation,entry.sourceSpan};
 }
 
 template <typename TurnEvent>
@@ -296,7 +296,9 @@ CaptionResult CaptionReducer::handle(StreamGap event)
                             || (begin && !sameCoordinates(*begin, *event.sourceSpan)))) {
         return failRun(CaptionStatus::ProtocolError, GapReason::ProtocolViolation);
     }
-    return failRun(CaptionStatus::StreamInterrupted, event.reason);
+    auto result=failRun(CaptionStatus::StreamInterrupted, event.reason);
+    result.sourceSpan=event.sourceSpan;
+    return result;
 }
 
 CaptionResult CaptionReducer::failRun(CaptionStatus status, GapReason reason)
@@ -333,11 +335,11 @@ std::optional<CaptionLine> CaptionReducer::liveLine() const
             const auto& row = run_->rows[*index];
             if (const auto* open = std::get_if<OpenText>(&row.state); open && open->draft) {
                 return CaptionLine{row.registration.turn, std::nullopt, *open->draft, true,
-                                   std::nullopt};
+                                   {},{},open->revision.value_or(0)};
             }
             if (const auto* final = std::get_if<FinalText>(&row.state); final && final->visible) {
                 return CaptionLine{row.registration.turn, std::nullopt, final->event.authoritativeUtf8,
-                                   false, std::nullopt};
+                                   false, {},final->event.sourceSpan};
             }
         }
     }

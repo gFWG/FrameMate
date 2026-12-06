@@ -14,6 +14,8 @@ class OverlayWindow : public QQuickView {
 public:
     explicit OverlayWindow(DesktopViewModel&);
     bool initialize();
+    void trackCaption(const core::CaptionSnapshot&);
+    void observeFrames(core::Metrics&);
     void restoreGeometry(const core::Geometry&);
     Q_INVOKABLE void layoutLater();
     Q_INVOKABLE void invalidateWordHover();
@@ -39,6 +41,8 @@ private:
         QQuickItem* text{};
         WordHitTest hit;
     };
+    struct RenderState;
+    std::shared_ptr<RenderState> render_;
     DesktopViewModel& model_;
     QTimer layoutTimer_, hoverTimer_;
     std::array<CaptionHitTarget, 2> captionTargets_;

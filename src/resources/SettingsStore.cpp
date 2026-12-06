@@ -1,3 +1,4 @@
+#include "resources/ThreadReturn.h"
 #include "resources/SettingsStore.h"
 #include "resources/ModelStore.h"
 #include "resources/SettingsCodec.h"
@@ -91,6 +92,7 @@ struct SettingsStore::Impl {
     const bool lockHeld;
     const ValidateDictionary validate;
     QThread thread;
+    bool threadStopping{}, threadReturned{};
     QObject* worker=new QObject;
     // Accessed only by the worker, including failed-Clear masking.
     QJsonObject disk=codec::defaults();
@@ -207,7 +209,14 @@ struct SettingsStore::Impl {
 
 SettingsStore::SettingsStore(AppComposition& app,QString path,bool lockHeld,ValidateDictionary validate)
     :d(std::make_unique<Impl>(*this,app,std::move(path),lockHeld,std::move(validate))) {
-    app.setCanFinish([this]{return pending()==0 && !d->readingDictionary;});
+    connect(&d->thread,&QThread::finished,this,[this]{
+        afterThreadReturn(d->thread,this,[this]{d->threadReturned=true;d->app.checkFinished();});
+    },Qt::QueuedConnection);
+    app.setCanFinish([this]{
+        if (pending() || d->readingDictionary || !d->closing) return false;
+        if (!d->threadStopping) { d->threadStopping=true; d->thread.quit(); }
+        return d->threadReturned;
+    });
     connect(&app,&AppComposition::geometryEdited,this,[this]{saveGeometry(d->app.geometry());});
     connect(&app,&AppComposition::exiting,this,[this]{d->closing=true; emit changed();});
     connect(&app,&AppComposition::sessionChanged,this,&SettingsStore::changed);

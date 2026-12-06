@@ -103,6 +103,8 @@ void SessionController::reconcile()
     droppedSegments_ = 0;
     fileSizeIssue_.reset();
     inbox_.prepare(*run_);
+    preparedAt_=clock_();
+    inbox_.metrics().record({Milestone::Prepare,{*run_,0}});
     owners_.insert({*run_,Owner::Endpoint});
     owners_.insert({*run_,Owner::Route});
     effects_.push_back(PrepareEndpoint{*run_});
@@ -181,7 +183,7 @@ void SessionController::failed(Failed event)
     if (automaticRetry(wait_)) {
         auto delay = std::chrono::milliseconds(1000);
         if (active_->route != Route::Local && wait_ == WaitReason::Network) {
-            if (realtimeReadyAt_ && clock_() - *realtimeReadyAt_ >= std::chrono::seconds(30))
+            if (realtimeReadyAt_ && event.received.value_or(clock_()) - *realtimeReadyAt_ >= std::chrono::seconds(30))
                 cloudFailures_ = 0;
             delay = cloudBackoff(cloudFailures_);
             cloudFailures_ = std::min(6u, cloudFailures_ + 1);
@@ -308,7 +310,9 @@ void SessionController::handle(SessionInput input)
         },
         [&](RouteReady e){
             if (phase_ != Phase::Preparing || run_ != e.run) return;
-            if (active_->route == Route::CloudRealtime && !routeReady_) realtimeReadyAt_ = clock_();
+            if (active_->route == Route::CloudRealtime && !routeReady_) realtimeReadyAt_ = e.received.value_or(clock_());
+            if (!routeReady_) inbox_.metrics().record({Milestone::Ready,{e.run,0},{},
+                std::chrono::duration_cast<std::chrono::microseconds>(e.received.value_or(clock_())-preparedAt_).count()});
             routeReady_ = true;
             reconcile();
         },
@@ -337,9 +341,18 @@ void SessionController::handle(SessionInput input)
     },std::move(input));
 }
 
+void SessionController::observePhase()
+{
+    auto state=std::tuple{phase_,wait_,run_};
+    if(lastState_==state) return;
+    inbox_.metrics().record({Milestone::State,{run_.value_or(RunKey{session_,0}),0},{},-1,0,int(phase_),int(wait_)});
+    lastState_=state;
+}
+
 Effects SessionController::dispatch(SessionInput input)
 {
     handle(std::move(input));
+    observePhase();
     return std::exchange(effects_, {});
 }
 
@@ -352,7 +365,10 @@ Effects SessionController::consumeBatch()
                 if (!run_) return;
                 const auto* final = std::get_if<Final>(&e);
                 const bool fileFinal = active_->route == Route::CloudFile && final && final->turn.run == *run_;
+                const auto measured = final ? std::optional(Measurement{Milestone::Final,final->turn,final->sourceSpan}) : std::nullopt;
                 auto result = reducer_.accept(std::move(e));
+                if (measured && result.status == CaptionStatus::Accepted && !result.gapReason)
+                    inbox_.metrics().record(*measured);
                 if (fileFinal && result.status == CaptionStatus::Accepted && !result.gapReason) {
                     cloudFailures_ = 0;
                     fileSizeIssue_.reset();
@@ -362,6 +378,7 @@ Effects SessionController::consumeBatch()
             [&](InferenceStarted start){ if (run_==start.turn.run) effects_.push_back(start); },
             [&](auto marker){ finishDrain(marker.run); }
         },std::move(delivery));
+        observePhase();
     }
     return std::exchange(effects_, {});
 }

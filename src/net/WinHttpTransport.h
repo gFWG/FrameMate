@@ -46,6 +46,9 @@ using Sink = std::function<void(Transfer, Event)>;
 class Transport {
 public:
     virtual ~Transport() = default;
+    // The composition calls this after all producer threads and children return.
+    // Called off the GUI thread. Implementations join their idle executor here.
+    virtual void shutdown() {}
     virtual Transfer start(Request, Sink) = 0;
     virtual void write(Transfer, Buffer, Lane = Lane::Audio) = 0;
     virtual void headers(Transfer) = 0;

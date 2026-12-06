@@ -16,9 +16,45 @@ const Draft* queuedDraft(const Delivery& delivery)
 ResultInbox::ResultInbox(Clock clock, std::function<void()> wake)
     : clock_(std::move(clock)), wake_(std::move(wake)) {}
 
+void ResultInbox::measureQueue()
+{
+    metrics().queue(QueueKind::Results,queue_.size(),queuedBytes_,
+                    queue_.empty() ? std::nullopt : std::optional(queue_.front().enqueued));
+}
+void ResultInbox::append(Delivery event)
+{
+    size_t bytes=sizeof(Queued);
+    if (const auto* caption=std::get_if<CaptionEvent>(&event)) {
+        std::visit([&](const auto& e){
+            if constexpr(requires {e.completeUtf8;}) bytes+=e.completeUtf8.size();
+            if constexpr(requires {e.authoritativeUtf8;}) bytes+=e.authoritativeUtf8.size();
+            if constexpr(requires {e.language;}) bytes+=e.language.size();
+            if constexpr(requires {e.spans;}) bytes+=e.spans.size()*sizeof(WordSpan);
+        },*caption);
+    } else if(const auto* input=std::get_if<SessionInput>(&event)) {
+        std::visit([&](const auto& e){
+            if constexpr(requires {e.inputLoss;}) { if(e.inputLoss) bytes+=e.inputLoss->observed.size()*sizeof(SourceSpan); }
+            if constexpr(requires {e.loss;}) bytes+=e.loss.observed.size()*sizeof(SourceSpan);
+            if constexpr(requires {e.spans;}) bytes+=e.spans.size()*sizeof(WordSpan);
+            if constexpr(requires {e.fieldOrError;}) bytes+=e.fieldOrError.size();
+            if constexpr(requires {e.model;}) bytes+=e.model.size();
+            if constexpr(requires {e.saved;}) {
+                const auto& s=e.saved;
+                bytes+=s.language.size()+s.cloudKey.size()+s.localModel.size()+s.fileModel.size()+s.realtimeModel.size();
+                if(s.dictionaryPath) bytes+=s.dictionaryPath->size();
+                for(const auto& family:s.display.fontFamilies) bytes+=sizeof(std::string)+family.size();
+                bytes+=s.display.foreground.size()+s.display.background.size();
+                if(s.display.geometry) bytes+=s.display.geometry->screenName.size();
+            }
+        },*input);
+    }
+    queuedBytes_+=bytes;
+    queue_.push_back({std::move(event),std::chrono::steady_clock::now(),bytes});
+    measureQueue();
+}
 void ResultInbox::enqueue(Delivery event, std::unique_lock<std::mutex>& lock)
 {
-    queue_.push_back(std::move(event));
+    append(std::move(event));
     if (!std::exchange(wakePending_, true)) {
         lock.unlock();
         wake_();
@@ -69,7 +105,7 @@ ResultInbox::RecoveryConditions ResultInbox::revoke(RunKey run)
     deadline_.reset();
     turns_.clear();
     // Worker/file receipts are independent of transcription result admission.
-    std::erase_if(queue_, [run](const Delivery& d){
+    eraseQueued([run](const Delivery& d){
         const auto* input = std::get_if<SessionInput>(&d);
         if (!input) return true;
         if (const auto* lost = std::get_if<UnassignedInput>(input)) return lost->run == run;
@@ -224,6 +260,7 @@ bool ResultInbox::beginInference(TurnKey turn, SourceSpan source, std::chrono::n
     const auto budget = std::max(std::chrono::nanoseconds(std::chrono::seconds(15)), 3 * audioDuration);
     InferenceStarted timing{turn,started,started+std::chrono::ceil<TimePoint::duration>(budget)};
     inference_=Inference{timing,source};
+    metrics().record({Milestone::Inference,turn,source});
     enqueue(timing,lock);
     return true;
 }
@@ -232,7 +269,7 @@ void ResultInbox::failInference(GapReason gap, WaitReason reason, std::unique_lo
 {
     const auto turn=inference_->timing.turn;
     // Settle the turn before the reserved run fault, in one admission decision.
-    queue_.emplace_back(CaptionEvent{Gap{turn,inference_->source,gap}});
+    append(CaptionEvent{Gap{turn,inference_->source,gap}});
     inference_.reset();
     tail_=Tail::Closed;
     enqueue(SessionInput{Failed{turn.run,reason}},lock);
@@ -310,9 +347,9 @@ bool ResultInbox::publish(CaptionEvent event)
             if (!validCaptionUtf8(draft->completeUtf8)) return true;
             row.revision = draft->revision;
             // Append at the new publication position, never move a revision before a file receipt.
-            std::erase_if(queue_, sameDraft);
+            eraseQueued(sameDraft);
         } else if (terminal) {
-            std::erase_if(queue_, sameDraft);
+            eraseQueued(sameDraft);
             row.terminal = true;
         }
     }
@@ -335,7 +372,9 @@ bool ResultInbox::publish(CaptionEvent event)
 void ResultInbox::post(SessionInput event)
 {
     std::unique_lock lock(mutex_);
-    if (const auto* fault = std::get_if<Failed>(&event)) {
+    if (auto* ready = std::get_if<RouteReady>(&event); ready && !ready->received) ready->received = clock_();
+    if (auto* fault = std::get_if<Failed>(&event)) {
+        if (!fault->received) fault->received = clock_();
         if (run_ != fault->run || tail_ == Tail::Closed) return;
         if (requiresCloudRepair(fault->reason)) recovery_.repair = fault->reason;
         // A fault has its own FIFO slot, even when ordinary notifications are blocked.
@@ -356,9 +395,11 @@ std::vector<Delivery> ResultInbox::takeBatch()
     std::unique_lock lock(mutex_);
     while (result.size() < batchLimit && !queue_.empty()) {
 
+        queuedBytes_-=queue_.front().bytes;
         result.push_back(std::move(queue_.front()));
         queue_.pop_front();
     }
+    measureQueue();
     const bool more = !queue_.empty();
     wakePending_ = more;
     lock.unlock();

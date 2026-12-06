@@ -77,14 +77,14 @@ struct Resume {};
 struct Exit {};
 struct EndpointReady { RunKey run; EndpointFormat format; };
 struct ProcessorReady { RunKey run; };
-struct RouteReady { RunKey run; };
+struct RouteReady { RunKey run; std::optional<TimePoint> received{}; };
 struct Started { RunKey run; };
 struct Released { RunKey run; Owner owner; };
 // A route can lose real input before a turn exists. Keep its observed, disjoint spans
 // with the owning generation's receipt, including normal connection rotation.
 struct InputLoss { GapReason reason; std::vector<SourceSpan> observed; };
 struct UnassignedInput { RunKey run; InputLoss loss; };
-struct Failed { RunKey run; WaitReason reason; std::optional<TimePoint> retryAfter{}; std::optional<InputLoss> inputLoss{}; };
+struct Failed { RunKey run; WaitReason reason; std::optional<TimePoint> retryAfter{}; std::optional<InputLoss> inputLoss{}; std::optional<TimePoint> received{}; };
 struct RetryDue { std::uint64_t session, token; };
 struct ConditionChanged { WaitReason reason; std::string model{}; };
 struct Navigate { HistoryDirection direction; };

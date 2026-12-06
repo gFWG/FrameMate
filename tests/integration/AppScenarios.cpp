@@ -1,0 +1,471 @@
+#include "ReplayDevice.h"
+#include "ReplayTransport.h"
+#include "resources/SettingsCodec.h"
+#include <QCryptographicHash>
+#include <QDirIterator>
+#include <QQuickItem>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QScopeGuard>
+#include <thread>
+#include <future>
+#include <QtEndian>
+#include <wtsapi32.h>
+
+using namespace myasr;
+using namespace core;
+using namespace std::chrono_literals;
+namespace {
+const QString key="KEY_MARKER_T13";
+const QString caption=QString::fromUtf8("字幕MARKER_T13");
+const QByteArray badBody="ERROR_BODY_MARKER_T13";
+QString name(Route r) {
+    return QStringList{"local","cloudFile","cloudRealtime"}.at(int(r));
+}
+void require(bool value,const char* message) {
+    if(!value) throw std::runtime_error(message);
+}
+template<class F> void until(F f,const char* message,int timeout=5000) {
+    QElapsedTimer timer; timer.start();
+    while(!f() && timer.elapsed()<timeout) QTest::qWait(2);
+    require(f(),message);
+}
+struct Fixture {
+    QTemporaryDir user;
+    QString directory;
+    test::ReplayDevice device;
+    test::ReplayTransport* wire{};
+    std::atomic_int decodes{},analyses{};
+    std::atomic_bool holdDecode{},holdWords{},wordBlocked{};
+    std::unique_ptr<desktop::AppRuntime> runtime;
+    explicit Fixture(QString existing={}) : directory(existing.isEmpty()?user.path():existing) {
+        auto transport=std::make_unique<test::ReplayTransport>(); wire=transport.get();
+        desktop::RuntimeOptions options;
+        options.desktop=[] {return std::optional(true);};
+        options.capture=[this](auto& inbox,auto callbacks){return device.connect(inbox,std::move(callbacks));};
+        auto spec=resources::modelCatalog().front();
+        spec.id="base-q5_1"; spec.bytes=wire->model.size();
+        spec.sha256=QCryptographicHash::hash(wire->model,QCryptographicHash::Sha256).toHex();
+        options.catalog={spec};
+        options.decoder=[this](auto&,const auto&){
+            return [this](const auto&,const auto&)->local::Decoded {
+                ++decodes; holdDecode.wait(true); return caption.toStdString();
+            };
+        };
+        options.analyze=[this](auto,const auto&){
+            ++analyses;
+            if(holdWords) {wordBlocked=true;holdWords.wait(true);wordBlocked=false;}
+            return lexicon::Analysis{};
+        };
+        runtime=std::make_unique<desktop::AppRuntime>(directory,true,std::move(transport),std::move(options));
+        if(existing.isEmpty()) app().dispatch(Visibility{false});
+        require(runtime->start(),"runtime.start");
+        until([&]{return runtime->settings().ready() && runtime->models()->ready();},"file workers ready");
+        app().dispatch(DesktopAvailable{true});
+    }
+    ~Fixture() {
+        unblock();
+        if(runtime) {
+            app().dispatch(Exit{});
+            wire->releaseAll();
+            QElapsedTimer t;t.start();
+            while(!app().finished() && t.elapsed()<10000) QTest::qWait(2);
+        }
+    }
+    void unblock() {
+        device.holdReturn=false;device.holdReturn.notify_all();
+        holdDecode=false;holdDecode.notify_all();
+        holdWords=false;holdWords.notify_all();
+    }
+    desktop::AppComposition& app() {return runtime->app();}
+    void sessionMessage(WPARAM kind,bool own=true) {
+        auto hwnd=FindWindowW(L"MyASR.TrayWindow",L"MyASR");
+        DWORD pid{},session{};
+        GetWindowThreadProcessId(hwnd,&pid);
+        require(hwnd && pid==GetCurrentProcessId() && ProcessIdToSessionId(pid,&session),"owned tray window");
+        SendMessageW(hwnd,WM_WTSSESSION_CHANGE,kind,own ? session : session+1);
+    }
+    void save(QVariantMap values) {
+        auto rev=app().snapshot().revision;
+        runtime->settings().submit(values,KeyEdit::Set,key);
+        until([&]{return app().snapshot().revision>rev && !runtime->settings().saving();},"actual settings receipt");
+    }
+    void select(Route route,bool vad=false) {
+        save({{"recognition.route",name(route)},{"segmentation.vadEnabled",vad},{"segmentation.fixedWindowMs",1000}});
+    }
+    void install() {
+        runtime->models()->install("base-q5_1");
+        until([&]{return runtime->models()->installed("base-q5_1");},"verified model transaction");
+    }
+    void run(Route route,bool vad=false) {
+        if(route==Route::Local) install();
+        select(route,vad);app().dispatch(Visibility{true});running();
+    }
+    void running() {until([&]{return app().snapshot().phase==Phase::Running;},"route Running");}
+    void utterance(int n=1600,int16_t sample=0x4d13) {
+        require(device.submit(n,sample),"capture admitted");
+        device.idle();
+    }
+    uint64_t last() {
+        auto c=app().snapshot().captions;
+        const auto& line=c.selected?c.preview:c.main;
+        return line && line->historyId ? line->historyId->value : 0;
+    }
+    void final(uint64_t id,uint64_t begin,uint64_t end) {
+        until([&]{return last()==id;},"one final in shared history");
+        auto c=app().snapshot().captions;
+        const auto& line=c.selected?*c.preview:*c.main;
+        require(line.text==caption.toStdString() && line.source && line.source->epoch==device.format.epoch &&
+                line.source->sampleRate==16000 && line.source->beginFrame==begin && line.source->endFrame==end,
+                "final origin and exact sample interval");
+    }
+    void finish() {
+        app().dispatch(Exit{});
+        until([&]{return app().finished() && wire->returned && !wire->active();},"physical owners and file receipts settled");
+    }
+};
+void outcome(const char* scenario,QJsonObject actual) {
+    QFile source(QFINDTESTDATA("scenarios.json"));
+    require(source.open(QIODevice::ReadOnly),"scenario manifest");
+    auto replay=QJsonDocument::fromJson(source.readAll()).object()[scenario].toObject();
+    auto expected=replay["expected"].toObject();
+    replay["actual"]=actual;
+    replay["scenario"]=scenario;
+    replay["row"]=QString::fromUtf8(QTest::currentDataTag()?QTest::currentDataTag():"");
+    auto path=qEnvironmentVariable("MYASR_REPLAY_EVIDENCE");
+    if(!path.isEmpty()) {
+        QFile output(path);
+        require(output.open(QIODevice::Append) && output.write(QJsonDocument(replay).toJson(QJsonDocument::Compact)+"\n")>0,
+                "persist replay evidence");
+    }
+    QCOMPARE(actual,expected);
+}
+class AppScenarios : public QObject {
+    Q_OBJECT
+private slots:
+    void pause_data() {
+        QTest::addColumn<int>("route");QTest::addColumn<int>("trigger");QTest::addColumn<bool>("draining");
+        for(int r=0;r!=3;++r) for(int t=0;t!=3;++t) for(bool d:{false,true})
+            QTest::newRow(qPrintable(QString("%1-%2-%3").arg(name(Route(r))).arg(t).arg(d)))<<r<<t<<d;
+    }
+    void pause() {
+        QFETCH(int,route);QFETCH(int,trigger);QFETCH(bool,draining);
+        Fixture f;f.run(Route(route));
+        f.utterance();f.final(1,0,1600);
+        f.utterance();f.final(2,1600,3200);
+        f.app().dispatch(Navigate{HistoryDirection::Previous});
+        auto selected=f.app().snapshot().captions.selected;
+        QVERIFY(selected && selected->value==1);
+        int starts=f.device.starts;
+        if(route==0) f.holdDecode=true;
+        f.wire->holdHttp=f.wire->holdAck=true;
+        f.utterance();
+        if(route==0) QTRY_COMPARE(f.decodes.load(),3);
+        else if(route==1) QTRY_COMPARE(f.wire->files,3);
+        else QTRY_COMPARE(f.wire->commits,3);
+        if(draining) {
+            f.device.holdDrain=true;
+            f.save({{"recognition.language","en"}});
+            QCOMPARE(f.app().snapshot().phase,Phase::Draining);
+        }
+        auto run=f.device.run;
+        if(trigger==0) f.app().overlay().close(); // Native close event invokes the same hide command as the UI.
+        else f.sessionMessage(trigger==1?WTS_SESSION_LOCK:WTS_CONSOLE_DISCONNECT);
+        int packets=f.device.packets,writes=f.wire->audioWrites;
+        QVERIFY(!f.device.submit(1600,0x65a3));
+        QVERIFY(!f.app().inbox().publish(Final{{run,3},{run.generation,16000,3200,4800},"late"}));
+        f.app().dispatch(RouteReady{run});
+        f.wire->holdHttp=f.wire->holdAck=false;
+        f.unblock();
+        f.sessionMessage(WTS_SESSION_UNLOCK,false);
+        QTRY_COMPARE(f.app().snapshot().outstandingOwners,size_t(0));
+        QCOMPARE(f.device.packets,packets);QCOMPARE(f.wire->audioWrites,writes);QCOMPARE(f.last(),2u);
+        f.sessionMessage(trigger==2?WTS_CONSOLE_CONNECT:WTS_SESSION_UNLOCK);
+        if(trigger==0) {
+            QCOMPARE(f.device.starts,starts);QCOMPARE(f.app().snapshot().phase,Phase::Paused);
+            f.app().dispatch(Visibility{true});
+        }
+        f.app().dispatch(DesktopAvailable{true});f.running();
+        f.app().dispatch(RouteReady{f.device.run});QCOMPARE(f.device.starts,starts+1);
+        QCOMPARE(f.app().snapshot().captions.selected,selected);
+        QCOMPARE(f.decodes.load(),route==0?3:0);QCOMPARE(f.wire->files,route==1?3:0);
+        QCOMPARE(f.wire->commits,route==2?3:0);
+        outcome("pause",{{"pausedPackets",f.device.packets-packets},{"pausedWrites",f.wire->audioWrites-writes},
+                         {"staleFinals",int(f.last()-2)},{"restarts",f.device.starts-starts}});
+        f.finish();
+    }
+    void recovery() {
+        Fixture f;f.run(Route::Local);
+        f.utterance();f.final(1,0,1600);f.utterance();f.final(2,1600,3200);
+        f.app().dispatch(Navigate{HistoryDirection::Previous});
+        f.select(Route::CloudFile);f.running();f.utterance();f.final(3,0,1600);
+        f.save({{"recognition.language","en"},{"display.historyLimit",2}});
+        f.running();QCOMPARE(f.app().snapshot().captions.selected->value,1u); // eviction is deferred to append
+        auto old=f.device.run;
+        f.app().inbox().post(Failed{old,WaitReason::Endpoint});
+        QTRY_COMPARE(f.app().snapshot().wait,WaitReason::Endpoint);
+        f.app().dispatch(ConditionChanged{WaitReason::Endpoint});
+        f.app().dispatch(RouteReady{old});f.running();
+        f.select(Route::CloudRealtime);f.running();
+        auto first=f.device.run;
+        f.wire->disconnectSocket();
+        QTRY_COMPARE(f.app().snapshot().wait,WaitReason::Network);
+        f.app().dispatch(RouteReady{first});f.app().dispatch(RetryDue{first.session,99999});
+        f.runtime->models()->install("base-q5_1");
+        QTRY_VERIFY(!f.runtime->models()->pending());
+        QCOMPARE(f.wire->downloads,2);
+        f.running();QCOMPARE(f.wire->sockets,2);
+        f.utterance();f.final(4,0,1600);
+        QCOMPARE(f.app().snapshot().captions.selected->value,3u);
+        QCOMPARE(f.decodes.load(),2);QCOMPARE(f.wire->files,1);QCOMPARE(f.wire->commits,1);
+        outcome("recovery",{{"local",f.decodes.load()},{"http",f.wire->files},{"commits",f.wire->commits},
+            {"sockets",f.wire->sockets},{"history",int(f.last())},{"cursor",int(f.app().snapshot().captions.selected->value)}});
+        f.finish();f.runtime.reset();
+        Fixture restarted(f.directory);
+        restarted.running();QCOMPARE(restarted.app().snapshot().route,Route::CloudRealtime);
+        QCOMPARE(restarted.wire->sockets,1);QCOMPARE(restarted.device.starts,1);restarted.finish();
+    }
+    void upload() {
+        QByteArray reference;
+        for(bool vad:{false,true}) {
+            Fixture f;f.run(Route::CloudRealtime,vad);
+            QByteArray expected;
+            for(int16_t sample:{int16_t(0x4d13),int16_t(7),int16_t(0)}) {
+                int prev=f.wire->commits;
+                f.utterance(4096,sample);
+                for(int j=0;j<6144;++j) {expected+=char(sample&255);expected+=char((uint16_t(sample)>>8)&255);}
+                QTRY_COMPARE(f.wire->commits,prev+1);
+                QTRY_COMPARE(f.wire->relay.size(),expected.size());
+                if(sample) f.final(prev+1,prev*4096,(prev+1)*4096);
+            }
+            f.device.idle();QTest::qWait(40);
+            QCOMPARE(f.wire->relay,expected);QCOMPARE(f.wire->commits,3);QCOMPARE(f.last(),2u);
+            if(vad) QCOMPARE(f.wire->relay,reference);
+            else reference=f.wire->relay;
+            QCOMPARE(f.wire->files,0);QCOMPARE(f.decodes.load(),0);
+            outcome("upload",{{"sourceFrames",int(f.device.base)},{"pcmBytes",int(f.wire->relay.size())},
+                               {"commits",f.wire->commits},{"history",int(f.last())}});
+            f.finish();
+        }
+    }
+    void qualityRelay() {
+        auto path=qEnvironmentVariable("MYASR_QUALITY_WAV");
+        if(path.isEmpty()) QSKIP("Set MYASR_QUALITY_WAV to the annotated Japanese replay");
+        QFile wav(path);
+        QVERIFY(wav.open(QIODevice::ReadOnly));
+        auto bytes=wav.readAll();
+        QCOMPARE(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex(),
+                 "a51da102ba90daee0359ab4b3b300ed4962f96d7789e70f4163ef88df4ab0b0c");
+        qsizetype offset=12,length=0;
+        while(offset+8<=bytes.size()) {
+            length=qFromLittleEndian<quint32>(bytes.constData()+offset+4);
+            if(bytes.mid(offset,4)=="data") {offset+=8;break;}
+            offset+=8+length+(length%2);
+        }
+        QCOMPARE(length,435520*2);
+        QVERIFY(offset+length<=bytes.size());
+        QByteArray previous;
+        for(bool vad:{false,true}) {
+            Fixture f;f.select(Route::CloudRealtime,vad);
+            f.save({{"segmentation.fixedWindowMs",2000}});f.app().dispatch(Visibility{true});f.running();
+            PrepareProcessor config{f.device.run,f.device.format,{vad,vad?300:2000},Route::CloudRealtime,"ja"};
+            struct Packet {SourceSpan source;std::vector<audio::Processed> output;};
+            // The actual MFT belongs to an MTA. Build the same immutable processor outputs
+            // and then pace their delivery independently of the machine's recognition speed.
+            auto packets=std::async(std::launch::async,[&]{
+                std::vector<Packet> rows;
+                audio::AudioProcessor processor(config,[&](auto block){rows.back().output.push_back(std::move(block));});
+                for(uint64_t first=0;first<435520;first+=320) {
+                    auto end=std::min<uint64_t>(first+320,435520);
+                    SourceSpan span{config.format.epoch,16000,first,end};
+                    rows.push_back({span});
+                    auto pcm=std::as_bytes(std::span(bytes.constData()+offset+first*2,(end-first)*2));
+                    processor.push({config.run,span,false,pcm});
+                }
+                processor.finishInterval();
+                return rows;
+            }).get();
+            QByteArray expected;
+            for(auto& row:packets) {
+                QVERIFY(f.app().inbox().publishCapture(config.run,{row.source.epoch,16000,row.source.endFrame},
+                    [&]{f.app().inbox().metrics().input(row.source.endFrame-row.source.beginFrame);}));
+                for(auto& block:row.output) {
+                    if(auto* a=std::get_if<audio::Audio24>(&block))
+                        expected.append(reinterpret_cast<const char*>(a->pcm16le->data()),a->pcm16le->size());
+                    f.device.sink.output(std::move(block));
+                }
+                if(expected.size()-f.wire->relay.size()>32000)
+                    until([&]{return expected.size()-f.wire->relay.size()<24000;},"bounded realtime replay pacing");
+            }
+            f.device.idle();
+            until([&]{return f.wire->relay.size()==expected.size();},"all original append bytes",8000);
+            QCOMPARE(f.wire->relay,expected);
+            QCOMPARE(expected.size(),653279*2);
+            QTRY_COMPARE(f.wire->commits,vad?13:14);
+            if(vad) QCOMPARE(expected,previous);else previous=expected;
+            qInfo()<<"quality relay"<<(vad?"vad":"fixed")
+                   <<"source [0,435520) frames, append PCM16 samples"<<expected.size()/2
+                   <<"commits"<<f.wire->commits<<"SHA256"<<QCryptographicHash::hash(expected,QCryptographicHash::Sha256).toHex();
+            f.finish();
+        }
+    }
+    void blocked_data() {
+        QTest::addColumn<int>("route");
+        for(int i=0;i<3;++i) QTest::newRow(qPrintable(name(Route(i))))<<i;
+    }
+    void blocked() {
+        QFETCH(int,route);Fixture f;f.run(Route(route));
+        f.utterance();f.final(1,0,1600);f.utterance();f.final(2,1600,3200);
+        // The annotation worker, decoder and transport can independently lag the GUI.
+        f.holdWords=true;f.utterance();f.final(3,3200,4800);QTRY_VERIFY(f.wordBlocked.load());
+        if(route==0) f.holdDecode=true;
+        f.wire->holdHttp=f.wire->holdAck=f.wire->holdRelease=true;
+        f.utterance();
+        if(route==0) QTRY_COMPARE(f.decodes.load(),4);
+        else if(route==1) QTRY_COMPARE(f.wire->files,4);
+        else QTRY_COMPARE(f.wire->commits,4);
+        for(int i=0;i<40 && f.app().snapshot().run;++i) {
+            if(!f.device.submit(1600,7)) break;
+            f.device.idle();
+        }
+        if(route==2) QTRY_COMPARE(f.app().snapshot().wait,WaitReason::Network);
+        else QTRY_COMPARE(f.app().snapshot().droppedSegments,size_t(route==0?24:8));
+        f.app().dispatch(Navigate{HistoryDirection::Previous});
+        QVERIFY(f.app().snapshot().captions.selected.has_value());
+        f.runtime->settings().submit({{"display.fontSizePt",19}},KeyEdit::Keep,{});
+        f.app().dispatch(Exit{});
+        QVERIFY(!f.app().finished());
+        f.wire->releaseAll();f.unblock();
+        f.finish();QCOMPARE(f.app().snapshot().outstandingOwners,size_t(0));
+        outcome("blocked",{{"owners",int(f.app().snapshot().outstandingOwners)},{"children",int(f.wire->active())},
+                          {"pendingSaves",f.runtime->settings().pending()},{"pendingModels",int(f.runtime->models()->pending())}});
+        QCOMPARE(f.runtime->settings().pending(),0);QVERIFY(!f.runtime->models()->pending());
+        f.runtime.reset(); // Flush the final metadata batch before inspecting it.
+        if(route!=2) {
+            QFile log(QDir(f.directory).filePath("logs/diagnostics.jsonl"));
+            QVERIFY(log.open(QIODevice::ReadOnly));
+            std::vector<int> starts;
+            while(!log.atEnd()) {
+                auto row=QJsonDocument::fromJson(log.readLine()).object();
+                if(row["kind"]!="gap" || row["reason"].toInt()!=int(GapReason::QueueDropped)) continue;
+                int start=row["begin"].toInt();
+                QCOMPARE(row["end"].toInt(),start+1600);
+                starts.push_back(start);
+            }
+            QCOMPARE(starts.size(),size_t(route==0?24:8));
+            for(size_t i=0;i<starts.size();++i) QCOMPARE(starts[i],6400+1600*int(i));
+        }
+    }
+    void drainDeadline() {
+        Fixture f;f.run(Route::Local);
+        f.utterance();f.final(1,0,1600);
+        f.holdDecode=true;f.utterance();
+        QTRY_COMPARE(f.decodes.load(),2);
+        auto old=f.device.run;
+        f.select(Route::CloudFile);
+        QCOMPARE(f.app().snapshot().phase,Phase::Draining);
+        QElapsedTimer timer;timer.start();
+        QTRY_VERIFY_WITH_TIMEOUT(!f.app().snapshot().run,3500);
+        QVERIFY(!f.app().inbox().publish(Final{{old,2},{old.generation,16000,1600,3200},"late"}));
+        QCOMPARE(f.last(),1u);QVERIFY(f.runtime->models()->pending());
+        QCOMPARE(f.device.starts,1);
+        auto expired=timer.elapsed();
+        f.unblock();f.running();
+        QCOMPARE(f.device.starts,2);QCOMPARE(f.last(),1u);
+        qInfo()<<"old-generation drain expiration observed ms"<<expired<<"decoder physically returned by ms"<<timer.elapsed();
+        f.finish();
+    }
+    void privacyAndRender() {
+        // Qt and C runtime temp writes for this scenario are contained in this disposable tree.
+        QTemporaryDir root, scratch(root.filePath("tmp-XXXXXX"));
+        QVERIFY(root.isValid() && scratch.isValid());
+        const auto previousTemp=qgetenv("TEMP"),previousTmp=qgetenv("TMP");
+        auto restore=qScopeGuard([&]{qputenv("TEMP",previousTemp);qputenv("TMP",previousTmp);});
+        qputenv("TEMP",scratch.path().toLocal8Bit());qputenv("TMP",scratch.path().toLocal8Bit());
+        auto profile=root.filePath("profile");QVERIFY(QDir().mkpath(profile));
+        auto audit=[&](const char* stage){
+            int frames=0,files=0,settingsKey=0; qint64 elapsed=-1;
+            QByteArray pcm;for(int i=0;i<16;++i){pcm+=char(0x13);pcm+=char(0x4d);}
+            QDirIterator it(root.path(),QDir::Files,QDirIterator::Subdirectories);
+            while(it.hasNext()) {
+                QFile file(it.next());QVERIFY(file.open(QIODevice::ReadOnly));
+                auto bytes=file.readAll();++files;
+                QVERIFY(!bytes.contains("RIFF"));QVERIFY(!bytes.contains(pcm));QVERIFY(!bytes.contains(pcm.toBase64()));
+                QVERIFY(!bytes.contains(caption.toUtf8()));QVERIFY(!bytes.contains(badBody));
+                QVERIFY(!bytes.contains("Authorization: Bearer "+key.toUtf8()));
+                if(file.fileName()==QDir(profile).filePath("settings.json")) settingsKey+=bytes.count(key.toUtf8());
+                else QVERIFY(!bytes.contains(key.toUtf8()));
+                if(!file.fileName().endsWith(".jsonl")) continue;
+                for(const auto& line:bytes.split('\n')) {
+                    auto event=QJsonDocument::fromJson(line).object();
+                    if(event["kind"]!="frame" || event["seq"].toInt()!=1 || !event.contains("tail100ns")) continue;
+                    QCOMPARE(event["begin"].toInt(),0);QCOMPARE(event["end"].toInt(),1600);
+                    elapsed=event["elapsedUs"].toInteger();QVERIFY(elapsed>=0);
+                    QCOMPARE(elapsed,(event["presented100ns"].toInteger()-event["tail100ns"].toInteger())/10);
+                    ++frames;
+                }
+            }
+            QCOMPARE(settingsKey,1);QCOMPARE(frames,1);
+            qInfo()<<stage<<"audited files"<<files<<"sensitive marker hits outside settings"<<0
+                   <<"QML replay first-frame sample tail us"<<elapsed;
+        };
+        {
+            Fixture f(profile);f.app().dispatch(Visibility{false});
+            f.run(Route::CloudFile);QTRY_VERIFY(f.app().overlay().isExposed());
+            f.utterance();f.final(1,0,1600);
+            QTRY_COMPARE(f.app().overlay().rootObject()->findChild<QQuickItem*>("mainText")->property("text").toString(),caption);
+            auto current=QDir(profile).filePath("logs/diagnostics.jsonl");
+            QTRY_VERIFY_WITH_TIMEOUT(QFileInfo(current).size()>0,7500);
+            // A malformed HTTP body must never cross the diagnostic metadata boundary.
+            f.wire->badResponse=f.wire->holdHttp=true;f.utterance();QTRY_COMPARE(f.wire->files,2);
+            QTRY_VERIFY(f.wire->heldFile);
+            audit("HTTP response outstanding");
+            f.wire->releaseFileRead();
+            QTRY_VERIFY(!f.wire->active());
+            f.finish();
+        }
+        audit("after shutdown");
+    }
+    void diagnosticsBudget() {
+        QTemporaryDir root;const auto path=root.filePath("diagnostics.jsonl");
+        QFile seed(path);QVERIFY(seed.open(QIODevice::WriteOnly));QVERIFY(seed.resize(1024*1024-8));seed.close();
+        {
+            resources::Diagnostics logger(root.path());
+            logger.queue(QueueKind::File,7,28000,std::chrono::steady_clock::now()-250ms);
+            logger.queue(QueueKind::File,1,4000,std::chrono::steady_clock::now());
+            logger.dropped(GapReason::QueueDropped,SourceSpan{2,16000,350,1950});
+            logger.input(1600);
+        }
+        QFile log(path);QVERIFY(log.open(QIODevice::ReadOnly));auto summary=QJsonDocument::fromJson(log.readLine()).object();
+        auto queue=summary["queues"].toObject()["file"].toObject();
+        QCOMPARE(queue["itemsHigh"].toInt(),7);QCOMPARE(queue["bytesHigh"].toInt(),28000);
+        QVERIFY(queue["oldestMs"].toInt()>=250);QCOMPARE(summary["inputFrames"].toInt(),1600);
+        QCOMPARE(summary["gaps"].toObject()[QString::number(int(GapReason::QueueDropped))].toObject()["sourceUs"].toInt(),100000);
+        QCOMPARE(QDir(root.path()).entryList({"*.jsonl"},QDir::Files).size(),2);
+        QVERIFY(QFileInfo(root.filePath("diagnostics.1.jsonl")).size()<=1024*1024);
+        QVERIFY(log.size()<=1024*1024);
+        { resources::Diagnostics unwritable(path);unwritable.input(20); }
+    }
+    void exitPhases() {
+        for(bool prepare:{false,true}) {
+            Fixture f;f.wire->holdHandshake=prepare;f.select(Route::CloudRealtime);
+            f.app().dispatch(Visibility{true});
+            QTRY_COMPARE(f.wire->sockets,1);
+            if(prepare) QCOMPARE(f.app().snapshot().phase,Phase::Preparing);
+            else {
+                f.running();f.device.holdDrain=true;
+                f.save({{"recognition.language","en"}});QCOMPARE(f.app().snapshot().phase,Phase::Draining);
+            }
+            f.device.holdReturn=f.wire->holdRelease=true;f.app().dispatch(Exit{});
+            QTest::qWait(20);QVERIFY(!f.app().finished());QVERIFY(f.wire->active());
+            f.wire->releaseAll();
+            QTRY_VERIFY(f.device.retiring.load());QVERIFY(!f.app().finished());
+            f.device.holdReturn=false;f.device.holdReturn.notify_all();f.finish();
+            QVERIFY(f.device.returned);
+            outcome("exitPhases",{{"owners",int(f.app().snapshot().outstandingOwners)},{"children",int(f.wire->active())}});
+        }
+    }
+};
+}
+QTEST_MAIN(AppScenarios)
+#include "AppScenarios.moc"

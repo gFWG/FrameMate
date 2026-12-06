@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/SessionEvents.h"
+#include "core/Metrics.h"
 
 #include <condition_variable>
 #include <deque>
@@ -19,6 +19,9 @@ class ResultInbox {
 public:
     static constexpr std::size_t eventLimit = 256, batchLimit = 32;
     ResultInbox(Clock clock, std::function<void()> wake);
+    // Install before starting any producer. The sink outlives this inbox.
+    void setMetrics(Metrics& sink) { metrics_ = &sink; }
+    Metrics& metrics() const { return *metrics_; }
     // Capture-only lanes close at freeze. Already-admitted DSP data uses initiateAudio.
     bool acceptingCapture(RunKey);
     // One nonblocking driver read, bounded copy and release, serialized with freeze/revoke.
@@ -59,11 +62,28 @@ private:
     void enqueue(Delivery, std::unique_lock<std::mutex>&);
     bool allow(RunKey, std::unique_lock<std::mutex>&, std::optional<TimePoint> retryAfter = {});
     void interrupt(RunKey, GapReason, std::unique_lock<std::mutex>&);
+    Metrics silent_;
+    Metrics* metrics_ = &silent_;
     Clock clock_;
     std::function<void()> wake_;
     std::mutex mutex_;
     std::condition_variable space_;
-    std::deque<Delivery> queue_;
+    struct Queued : Delivery {
+        TimePoint enqueued;
+        size_t bytes;
+    };
+    std::deque<Queued> queue_;
+    size_t queuedBytes_{};
+    void append(Delivery);
+    void measureQueue();
+    template<class Predicate> void eraseQueued(Predicate predicate) {
+        std::erase_if(queue_, [&](const Queued& row){
+            if (!predicate(row)) return false;
+            queuedBytes_ -= row.bytes;
+            return true;
+        });
+        measureQueue();
+    }
     std::size_t reservedTerminals() const;
     struct Inference { InferenceStarted timing; SourceSpan source; };
     std::optional<Inference> inference_;

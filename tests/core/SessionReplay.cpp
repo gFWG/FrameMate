@@ -62,6 +62,33 @@ struct Fixture {
     }
 };
 
+void linkReceiptClock()
+{
+    for (bool delayedReady : {false,true}) {
+        Fixture f;
+        f.settings.route = Route::CloudRealtime;
+        f.settings.cloudKey = "fixture";
+        auto run = f.prepare();
+        f.send(Failed{run,WaitReason::Network});
+        auto retry = std::get<ScheduleRetry>(f.effects.back());
+        f.release(run);
+        f.now = retry.due;
+        f.send(RetryDue{retry.session,retry.token});
+        run = *f.app.snapshot().run;
+        auto ready = f.now;
+        f.app.inbox().post(RouteReady{run});
+        if (delayedReady) f.now += 500ms;
+        f.pump();
+        f.now = ready + (delayedReady ? 30100ms : 29900ms);
+        f.app.inbox().post(Failed{run,WaitReason::Network});
+        if (!delayedReady) f.now += 200ms;
+        f.pump();
+        auto delay = std::get<ScheduleRetry>(f.effects.back()).due - f.now;
+        check(delayedReady ? delay <= 1000ms : delay >= 1600ms,
+              "30 s healthy budget measures ready and disconnect receipt, independent of GUI lag");
+    }
+}
+
 void readiness()
 {
     for (bool desktopFirst : {false,true}) {
@@ -486,6 +513,7 @@ int main(int argc,char** argv)
     try {
         const std::string name = argc > 1 ? argv[1] : "";
         if (name == "readiness") readiness();
+        else if (name == "link_clock") linkReceiptClock();
         else if (name == "deadline") deadline();
         else if (name == "pause_drain") pauseAndDrain();
         else if (name == "settings_recovery") settingsAndRecovery();

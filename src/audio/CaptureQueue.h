@@ -1,12 +1,16 @@
 #pragma once
 #include "audio/AudioTypes.h"
 #include <array>
+#include "core/Metrics.h"
+#include <mutex>
 #include <atomic>
 namespace myasr::audio {
 // One capture writer, one DSP reader. Only commit publishes a staged slot.
 class CaptureQueue {
   public:
     CaptureQueue(EndpointFormat, uint32_t maxPacket);
+    ~CaptureQueue();
+    void observe(Metrics& sink) { metrics_=&sink; }
     bool stage(const CapturedPacket &);
     bool stageIdle(RunKey);
     void commit();
@@ -28,6 +32,11 @@ class CaptureQueue {
     std::array<Slot, 256> slots_{};
     std::atomic<uint64_t> written_{}, read_{}, readFrames_{};
     uint64_t writeFrames_{};
+    Metrics* metrics_{};
+    std::mutex statsMutex_;
+    std::array<TimePoint,256> times_{};
+    uint64_t first_{},last_{};
+    size_t bytes_{};
 };
 class CaptureClock {
   public:

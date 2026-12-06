@@ -12,6 +12,9 @@ CaptureQueue::CaptureQueue(EndpointFormat f, uint32_t maxPacket) : format_(f), m
     pool_.resize(size_t(frameLimit_) * f.blockAlign);
     scratch_.resize(size_t(maxPacket) * f.blockAlign);
 }
+CaptureQueue::~CaptureQueue() {
+    if(metrics_) metrics_->queue(QueueKind::Capture,0,0,{});
+}
 bool CaptureQueue::stage(const CapturedPacket &p) {
     const auto seq = watermark(), n = p.source.endFrame - p.source.beginFrame;
     if (n == 0 || n > maxPacket_ || seq - consumed() >= slots_.size() ||
@@ -41,6 +44,14 @@ void CaptureQueue::commit() {
     const auto seq = watermark();
     const auto &s = slots_[seq % slots_.size()];
     writeFrames_ += s.span.endFrame - s.span.beginFrame;
+    if(metrics_) {
+        std::lock_guard lock(statsMutex_);
+        times_[last_++ % times_.size()]=std::chrono::steady_clock::now();
+        auto frames=s.span.endFrame-s.span.beginFrame;
+        bytes_+=frames*format_.blockAlign;
+        metrics_->input(frames);
+        metrics_->queue(QueueKind::Capture,last_-first_,bytes_,times_[first_ % times_.size()]);
+    }
     written_.store(seq + 1, std::memory_order_release);
 }
 bool CaptureQueue::pop(const std::function<void(const CapturedPacket &)> &packet,
@@ -57,6 +68,13 @@ bool CaptureQueue::pop(const std::function<void(const CapturedPacket &)> &packet
         std::memcpy(scratch_.data(), pool_.data() + offset, head);
         if (bytes > head)
             std::memcpy(scratch_.data() + head, pool_.data(), bytes - head);
+    }
+    if(metrics_) {
+        std::lock_guard lock(statsMutex_);
+        ++first_;
+        bytes_-=frames*format_.blockAlign;
+        metrics_->queue(QueueKind::Capture,last_-first_,bytes_,
+                        first_==last_ ? std::nullopt : std::optional(times_[first_%times_.size()]));
     }
     readFrames_.store(slot.first + frames, std::memory_order_release);
     read_.store(seq + 1, std::memory_order_release);

@@ -175,6 +175,7 @@ struct WasapiCapture::Impl {
             if (!s.monitor)
                 s.monitor = std::make_unique<Monitor>(changed);
             s.endpoint = std::make_unique<Endpoint>(*s.monitor, ++s.epoch, audio);
+            s.endpoint->queue->observe(inbox.metrics());
             s.identity = s.endpoint->identity;
             if (preparing(r))
                 inbox.post(EndpointReady{r, s.endpoint->format});
