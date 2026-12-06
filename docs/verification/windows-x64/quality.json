@@ -1,0 +1,62 @@
+{
+  "sampleRate": 16000,
+  "encoding": "PCM16 mono",
+  "annotation": "Sample indices are half-open. Speech signal edges use absolute PCM sample >=32 on clean component. Stop sending source packets at EOF.",
+  "source": "Microsoft Haruka Desktop synthetic Japanese speech; quiet procedural background on the music clip",
+  "utterances": [
+    {
+      "label": "short",
+      "clip": "short-reply",
+      "spanBegin": 5600,
+      "spanEnd": 23680,
+      "speechSignalBegin": 7337,
+      "speechSignalEnd": 12124,
+      "reference": "はい。"
+    },
+    {
+      "label": "repeat-1",
+      "clip": "short-reply",
+      "spanBegin": 35680,
+      "spanEnd": 53760,
+      "speechSignalBegin": 37417,
+      "speechSignalEnd": 42204,
+      "reference": "はい。"
+    },
+    {
+      "label": "repeat-2",
+      "clip": "short-reply",
+      "spanBegin": 57600,
+      "spanEnd": 75680,
+      "speechSignalBegin": 59337,
+      "speechSignalEnd": 64124,
+      "reference": "はい。"
+    },
+    {
+      "label": "music",
+      "clip": "rain-with-background",
+      "spanBegin": 90880,
+      "spanEnd": 163040,
+      "speechSignalBegin": 92096,
+      "speechSignalEnd": 151831,
+      "reference": "明日は雨です。駅まで一緒に行きましょう。"
+    },
+    {
+      "label": "dialogue",
+      "clip": "dialogue",
+      "spanBegin": 177440,
+      "spanEnd": 392800,
+      "speechSignalBegin": 179146,
+      "speechSignalEnd": 381436,
+      "reference": "今日は日本語の字幕を確認しています。短い返事も、長い会話も、最後まで読み取れるかを調べます。天気が良ければ、午後は駅まで歩いて行きましょう。"
+    },
+    {
+      "label": "stop",
+      "clip": "last-utterance",
+      "spanBegin": 403200,
+      "spanEnd": 435520,
+      "speechSignalBegin": 404867,
+      "speechSignalEnd": 423736,
+      "reference": "これで終わりです。"
+    }
+  ]
+}

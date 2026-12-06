@@ -1,0 +1,2 @@
+haswell mode_ms 0 pcm_frames 435520 segments 12 process_cpu_ms 27156.2 process_wall_ms 6900.69 peak_working_set_bytes 197165056
+sse42 mode_ms 0 pcm_frames 23680 segments 1 process_cpu_ms 29125 process_wall_ms 7330.32 peak_working_set_bytes 192978944
