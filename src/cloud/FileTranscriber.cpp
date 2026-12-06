@@ -5,7 +5,6 @@
 #include <QLocale>
 #include <QUuid>
 #include <algorithm>
-#include <atomic>
 #include <charconv>
 #include <thread>
 #include <windows.h>
@@ -152,6 +151,9 @@ struct Receipt {
     net::Transfer transfer;
     net::Event event;
     std::optional<TimePoint> retryAfter;
+    std::optional<std::string> body;
+    std::optional<WaitReason> failure;
+    bool oversized{};
 };
 struct Pending {
     audio::Segment segment;
@@ -174,6 +176,67 @@ struct Mail {
         waiting.pop_front();
     }
 };
+// A request owns its sink and its bounded response. The owner arms one command
+// at a time. An old sink cannot satisfy a command on the next request.
+struct FileReceiver {
+    std::mutex mutex;
+    net::Transfer id{};
+    std::optional<net::Stage> expected = net::Stage::Sent;
+    bool closed{};
+    unsigned status{};
+    size_t writeSize{};
+    std::string body;
+    void expect(net::Stage stage, size_t count = 0) {
+        std::lock_guard lock(mutex);
+        expected = stage;
+        writeSize = count;
+    }
+    void close() {
+        std::lock_guard lock(mutex);
+        closed = true;
+    }
+    bool accept(Receipt &receipt) {
+        std::lock_guard lock(mutex);
+        auto &e = receipt.event;
+        if (!id || id != receipt.transfer)
+            return false;
+        if (e.stage == net::Stage::Released) {
+            id = 0;
+            closed = true;
+            return true;
+        }
+        if (closed)
+            return false;
+        if (e.stage == net::Stage::Failed) {
+            closed = true;
+            receipt.failure = e.error == ERROR_WINHTTP_SECURE_FAILURE
+                ? WaitReason::Certificate : WaitReason::Network;
+            return true;
+        }
+        if (e.stage != expected || (e.stage == net::Stage::Written && e.count != writeSize) ||
+            (e.stage == net::Stage::Data && e.frame != net::Frame::Http))
+            return false;
+        expected.reset();
+        if (e.stage == net::Stage::Headers) {
+            status = e.status;
+            closed = httpAccessFailure(status).has_value() || status == 413;
+        } else if (e.stage == net::Stage::Data) {
+            receipt.oversized = e.data.size() > maxResponseBytes - body.size();
+            if (e.data.empty() || receipt.oversized) {
+                closed = true;
+                receipt.body.emplace(std::move(body));
+                if (status < 200 || status >= 300) {
+                    const std::string_view error = receipt.oversized ? std::string_view{} : *receipt.body;
+                    receipt.failure = classifyHttpFailure(status, error);
+                }
+            } else {
+                body.append(reinterpret_cast<const char *>(e.data.data()), e.data.size());
+            }
+            net::Bytes{}.swap(e.data);
+        }
+        return true;
+    }
+};
 } // namespace
 struct FileTranscriber::Impl {
     ResultInbox &inbox;
@@ -184,7 +247,7 @@ struct FileTranscriber::Impl {
     std::shared_ptr<Mail> mail = std::make_shared<Mail>();
     const CloudModelSpec *spec;
     net::Transfer id{};
-    std::shared_ptr<std::atomic<net::Transfer>> awaitingHeaders;
+    std::shared_ptr<FileReceiver> receiver;
     enum class Phase { Send, Write, Headers, Read, Closing } phase = Phase::Closing;
     TurnKey turn{};
     SourceSpan source{};
@@ -194,7 +257,6 @@ struct FileTranscriber::Impl {
     uint64_t wavBytes{};
     bool attemptedWrite{}, drained{}, retiring{}, rejectedSize{};
     unsigned status{};
-    std::string response;
     std::optional<TimePoint> retry;
     std::thread worker;
     Impl(ResultInbox &i, net::Transport &t, PrepareRoute p, Clock c, WallClock w)
@@ -204,9 +266,8 @@ struct FileTranscriber::Impl {
         if (phase == Phase::Closing)
             return;
         phase = Phase::Closing;
-        awaitingHeaders->store(0);
+        receiver->close();
         parts.clear();
-        response.clear();
         if (id)
             wire.cancel(id);
     }
@@ -229,31 +290,33 @@ struct FileTranscriber::Impl {
         attemptedWrite = false;
         retry.reset();
         status = 0;
-        response.clear();
         phase = Phase::Send;
         std::weak_ptr<Mail> weak = mail;
-        awaitingHeaders = std::make_shared<std::atomic<net::Transfer>>(0);
+        receiver = std::make_shared<FileReceiver>();
         expires = clock() + requestLimit;
         bool allowed = inbox.initiateAudio(config.run, [&] {
+            std::lock_guard starting(receiver->mutex);
             id = wire.start(net::FileRequest{config.cloudKey, std::move(payload.boundary), payload.length,
                                              net::admission(inbox, config.run)},
-                            [weak, expected = awaitingHeaders, &inbox = inbox, run = config.run,
+                            [weak, receiver = receiver, &inbox = inbox, run = config.run,
                              steady = clock, wall = wall](net::Transfer transfer, net::Event event) {
                                 if (auto m = weak.lock()) {
-                                    std::optional<TimePoint> due;
-                                    if (event.stage == net::Stage::Headers) {
-                                        auto matching = transfer;
-                                        if (!transfer || !expected->compare_exchange_strong(matching, 0))
-                                            return;
-                                        // Audio producers may enter Mail under the inbox lock. Observe first.
-                                        due = observeHttpHeaders(inbox, run, event.status, event.retryAfter,
-                                                                 steady(), wall());
-                                    }
+                                    Receipt receipt{transfer, std::move(event)};
+                                    if (!receiver->accept(receipt))
+                                        return;
+                                    // Audio producers can enter Mail under the inbox lock. Observe first.
+                                    const auto &e = receipt.event;
+                                    if (e.stage == net::Stage::Headers)
+                                        receipt.retryAfter = observeHttpHeaders(inbox, run, e.status, e.retryAfter,
+                                                                                steady(), wall());
+                                    if (receipt.failure && requiresCloudRepair(*receipt.failure))
+                                        inbox.observeCloudRepair(run, *receipt.failure);
                                     std::lock_guard lock(m->mutex);
-                                    m->events.push_back({transfer, std::move(event), due});
+                                    m->events.push_back(std::move(receipt));
                                     m->changed.notify_one();
                                 }
                             });
+            receiver->id = id;
         });
         if (!allowed) {
             retiring = true;
@@ -264,7 +327,7 @@ struct FileTranscriber::Impl {
     void writeNext() {
         if (parts.empty()) {
             phase = Phase::Headers;
-            awaitingHeaders->store(id);
+            receiver->expect(net::Stage::Headers);
             wire.headers(id);
             return;
         }
@@ -273,13 +336,18 @@ struct FileTranscriber::Impl {
         pendingBytes = part->size();
         attemptedWrite = true;
         phase = Phase::Write;
+        receiver->expect(net::Stage::Written, pendingBytes);
         wire.write(id, std::move(part));
     }
-    void complete(bool oversized = false) {
+    void readNext() {
+        receiver->expect(net::Stage::Data);
+        wire.read(id);
+    }
+    void complete(const Receipt &receipt) {
         inbox.metrics().record({Milestone::Response,turn,source,
             std::chrono::duration_cast<std::chrono::microseconds>(clock()-(expires-requestLimit)).count()});
         if (status >= 200 && status < 300) {
-            const auto json = oversized ? Json{} : parse(response);
+            const auto json = receipt.oversized ? Json{} : parse(*receipt.body);
             if (json.is_object() && json.contains("text") && json["text"].is_string()) {
                 auto &text = json["text"].get_ref<const std::string &>();
                 if (text.size() <= maxCaptionTextBytes)
@@ -287,18 +355,17 @@ struct FileTranscriber::Impl {
                 else
                     inbox.publish(Gap{turn, source, GapReason::TextLimit});
             } else
-                inbox.publish(Gap{turn, source, oversized ? GapReason::TextLimit : GapReason::InvalidText});
+                inbox.publish(Gap{turn, source, receipt.oversized ? GapReason::TextLimit : GapReason::InvalidText});
             rejectedSize = false;
             close();
             return;
         }
-        const auto why =
-            classifyHttpFailure(status, oversized ? std::string_view{} : std::string_view(response));
-        fault(why, status >= 500 && attemptedWrite ? GapReason::ResultUnknown : GapReason::RecognitionFailed);
+        fault(*receipt.failure, status >= 500 && attemptedWrite
+            ? GapReason::ResultUnknown : GapReason::RecognitionFailed);
     }
     void event(Receipt receipt) {
-        auto &[transfer, e, due] = receipt;
-        if (!id || id != transfer)
+        const auto &e = receipt.event;
+        if (!id || id != receipt.transfer)
             return;
         if (e.stage == net::Stage::Released) {
             id = 0;
@@ -310,8 +377,7 @@ struct FileTranscriber::Impl {
         if (phase == Phase::Closing)
             return;
         if (e.stage == net::Stage::Failed) {
-            fault(e.error == ERROR_WINHTTP_SECURE_FAILURE ? WaitReason::Certificate : WaitReason::Network,
-                  attemptedWrite ? GapReason::ResultUnknown : GapReason::RecognitionFailed);
+            fault(*receipt.failure, attemptedWrite ? GapReason::ResultUnknown : GapReason::RecognitionFailed);
         } else if (phase == Phase::Send && e.stage == net::Stage::Sent)
             writeNext();
         else if (phase == Phase::Write && e.stage == net::Stage::Written && e.count == pendingBytes)
@@ -333,18 +399,14 @@ struct FileTranscriber::Impl {
                 }
                 return;
             }
-            retry = due;
+            retry = receipt.retryAfter;
             phase = Phase::Read;
-            wire.read(id);
+            readNext();
         } else if (phase == Phase::Read && e.stage == net::Stage::Data) {
-            if (e.data.empty())
-                complete();
-            else if (e.data.size() > maxResponseBytes - response.size())
-                complete(true);
-            else {
-                response.append(reinterpret_cast<const char *>(e.data.data()), e.data.size());
-                wire.read(id);
-            }
+            if (receipt.body)
+                complete(receipt);
+            else
+                readNext();
         }
     }
     void measureQueue() {

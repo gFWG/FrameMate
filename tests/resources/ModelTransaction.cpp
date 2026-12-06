@@ -497,7 +497,46 @@ private slots:
                <<"tail100ns"<<sample.span->endTime->qpc100ns<<"frame100ns"<<sample.presented100ns
                <<"estimated"<<sample.span->endTime->estimated;
         app.dispatch(core::Visibility{false});
-        QTRY_VERIFY(!app.snapshot().outstandingOwners && models.canRemove("base-q5_1"));
+        QTRY_VERIFY(!app.snapshot().outstandingOwners);
+        QVERIFY(!models.canRemove("base-q5_1"));
+    }
+    void resumeModelProtection() {
+        QTemporaryDir user;
+        Stream stream;
+        auto spec=modelCatalog().at(1);
+        spec.bytes=3;
+        spec.sha256=QCryptographicHash::hash("abc",QCryptographicHash::Sha256).toHex();
+        ModelStore models(user.path(),stream,{spec});
+        desktop::AppComposition app([](const core::Effect&,core::ResultInbox&){});
+        SettingsStore settings(app,user.filePath("settings.json"));
+        settings.load();
+        QTRY_VERIFY(settings.ready() && models.ready());
+        models.install(spec.id);
+        QTRY_VERIFY(models.installed(spec.id) && !models.pending());
+        app.setModelStore(&models);
+        QCOMPARE(app.snapshot().phase,core::Phase::Paused);
+        QVERIFY(!models.canRemove(spec.id));
+        app.dispatch(core::DesktopAvailable{true});
+        QVERIFY(app.snapshot().run);
+        const auto run=*app.snapshot().run;
+        app.dispatch(core::Failed{run,core::WaitReason::Endpoint});
+        for(auto owner:{core::Owner::Route,core::Owner::Endpoint}) app.dispatch(core::Released{run,owner});
+        QCOMPARE(app.snapshot().wait,core::WaitReason::Endpoint);
+        QVERIFY(!app.snapshot().outstandingOwners && !models.canRemove(spec.id));
+        models.remove(spec.id);
+        QVERIFY(models.installed(spec.id) && !models.pending());
+        app.dispatch(core::Visibility{false});
+        QVERIFY(!models.canRemove(spec.id));
+        std::shared_ptr<ModelLease> lease;
+        models.acquire(run,spec.id,[]{return true;},[&](AcquireResult result){lease=std::move(result.lease);});
+        QTRY_VERIFY(lease);
+        settings.submit({{"recognition.localModelId","tiny-q5_1"}},core::KeyEdit::Keep,{});
+        QTRY_COMPARE(QString::fromStdString(app.snapshot().model),QStringLiteral("tiny-q5_1"));
+        QVERIFY(!models.canRemove(spec.id));
+        lease.reset();
+        QTRY_VERIFY(models.canRemove(spec.id));
+        models.remove(spec.id);
+        QTRY_VERIFY(!models.installed(spec.id));
     }
     void settingsButtons() {
         QTemporaryDir user;
@@ -536,12 +575,14 @@ private slots:
         QVERIFY(!models.installed(spec.id));
         stream.hold=false;
         click(download);
-        QTRY_VERIFY(remove->isEnabled());
+        QTRY_VERIFY(models.installed(spec.id));
         QTRY_VERIFY(app.snapshot().wait==core::WaitReason::Model);
-        models.setActiveModel(spec.id);
-        QTRY_VERIFY(!remove->isEnabled());
-        models.setActiveModel({});
-        QTRY_VERIFY(remove->isEnabled());
+        QVERIFY(!remove->isEnabled());
+        settings.submit({{"recognition.route","cloudFile"}},core::KeyEdit::Keep,{});
+        QTRY_COMPARE(app.snapshot().route,core::Route::CloudFile);
+        QVERIFY(QMetaObject::invokeMethod(form->rootObject(),"edit",Q_ARG(QVariant,"recognition.route"),
+                                          Q_ARG(QVariant,"local")));
+        QTRY_VERIFY(remove->isVisible() && remove->isEnabled());
         click(remove);
         QTRY_VERIFY(!models.pending());
         QVERIFY(!models.installed(spec.id));

@@ -399,10 +399,12 @@ void AppComposition::setModelStore(myasr::resources::ModelStore* models) {
     connect(models,&ModelStore::published,this,[this](QString id){
         dispatch(ConditionChanged{WaitReason::Model,id.toStdString()});
     });
-    connect(this,&AppComposition::sessionChanged,models,[this,models]{
+    auto updateActiveModel=[this,models]{
         const auto state=snapshot();
-        models->setActiveModel(state.run && state.route==Route::Local ? QString::fromStdString(state.model) : QString{});
-    });
+        models->setActiveModel(state.loaded && state.route==Route::Local ? QString::fromStdString(state.model) : QString{});
+    };
+    connect(this,&AppComposition::sessionChanged,models,updateActiveModel);
+    updateActiveModel();
     connect(this,&AppComposition::exiting,models,&ModelStore::shutdown);
 }
 void AppComposition::setDictionaryIndex(DictVersion version,

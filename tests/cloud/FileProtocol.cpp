@@ -6,6 +6,8 @@
 #include <QtEndian>
 #include <iostream>
 #include <thread>
+#include <windows.h>
+#include <winhttp.h>
 using namespace myasr;
 using namespace myasr::core;
 using namespace std::chrono_literals;
@@ -19,7 +21,7 @@ struct Wire : net::Transport {
     net::FileRequest request;
     QByteArray sent;
     std::atomic_uint starts{}, writes{}, reads{}, headersCount{}, closes{};
-    std::atomic_bool holdHeaders{};
+    std::atomic_bool holdHeaders{}, holdRead{};
     net::Transfer start(net::Request r, net::Sink s) override {
         std::lock_guard lock(mutex);
         request = std::get<net::FileRequest>(std::move(r));
@@ -44,7 +46,14 @@ struct Wire : net::Transport {
         holdHeaders = false;
         holdHeaders.notify_all();
     }
-    void read(net::Transfer) override { ++reads; }
+    void read(net::Transfer) override {
+        ++reads;
+        holdRead.wait(true);
+    }
+    void resumeRead() {
+        holdRead = false;
+        holdRead.notify_all();
+    }
     void cancel(net::Transfer) override { ++closes; }
     void event(net::Stage stage, QByteArray data = {}, unsigned status = 0, std::string retry = {}) {
         net::Event e{stage};
@@ -83,6 +92,7 @@ struct Fixture {
     ~Fixture() {
         worker->cancel(run);
         wire.resumeHeaders();
+        wire.resumeRead();
         if (wire.starts)
             wire.event(net::Stage::Released);
     }
@@ -324,7 +334,7 @@ void repairAcrossWake() {
             check(f.app.snapshot().wait == WaitReason::Credentials && !f.retry,
                   "endpoint failure replaced observed repair");
         }
-        f.apply(f.app.dispatch(Sleep{}));
+        f.apply(f.app.dispatch(core::Sleep{}));
         f.apply(f.app.dispatch(Resume{}));
         f.wire.event(net::Stage::Released);
         for (auto owner : {Owner::Endpoint, Owner::Processor})
@@ -380,6 +390,59 @@ void headerIngress(unsigned status) {
     check(f.app.history().entries().empty() && f.wire.starts == 1, "old result or replay");
 }
 
+enum class ResponseEnd { Eof, Incomplete, Oversized };
+void failureIngress(WaitReason reason, ResponseEnd end = ResponseEnd::Eof) {
+    Fixture f;
+    const bool tls = reason == WaitReason::Certificate;
+    f.wire.holdHeaders = tls;
+    f.feed(1);
+    f.upload();
+    f.feed(2);
+    net::Event secure{net::Stage::Failed, ERROR_WINHTTP_SECURE_FAILURE};
+    if (tls) {
+        f.wire.sink(f.wire.starts, secure);
+    } else {
+        f.wire.event(net::Stage::Headers, {}, 429, "180");
+        f.until([&] { return f.wire.reads == 1; });
+        f.wire.event(net::Stage::Data, R"({"error":{"code":")");
+        f.until([&] { return f.wire.reads == 2; });
+        f.wire.holdRead = true;
+        f.wire.event(net::Stage::Data, reason == WaitReason::AccountQuota || end != ResponseEnd::Eof
+            ? R"(insufficient_quota"}})" : R"(rate_limit_exceeded"}})");
+        f.until([&] { return f.wire.reads == 3; });
+        f.wire.sink(f.wire.starts + 1, {net::Stage::Data}); // Foreign EOF cannot finish this body.
+        if (end == ResponseEnd::Eof)
+            f.wire.event(net::Stage::Data);
+        if (end == ResponseEnd::Oversized)
+            f.wire.event(net::Stage::Data, QByteArray(256 * 1024, ' '));
+        if (end != ResponseEnd::Incomplete)
+            f.wire.sink(f.wire.starts, secure); // A terminal receipt cannot be replaced.
+    }
+    check(!f.wire.closes, "owner passed command barrier");
+    f.apply(f.app.dispatch(DesktopAvailable{false}));
+    f.wire.resumeHeaders();
+    f.wire.resumeRead();
+    f.until([&] { return f.wire.closes > 0; });
+    f.wire.event(net::Stage::Released);
+    for (auto owner : {Owner::Endpoint, Owner::Processor})
+        f.app.dispatch(Released{f.run, owner});
+    f.until([&] { return !f.app.snapshot().outstandingOwners; });
+    f.apply(f.app.dispatch(DesktopAvailable{true}));
+    check(!f.app.snapshot().run && f.app.snapshot().wait == reason,
+          "matching final HTTP receipt lost before automatic unlock");
+    if (reason != WaitReason::Network) {
+        check(!f.retry, "definitive failure retried automatically");
+        f.apply(f.app.dispatch(SettingsCommitted{1, 1, f.settings, KeyEdit::Keep, true}));
+    }
+    if (!tls) {
+        check(!f.app.snapshot().run && f.retry && f.retry->due == TimePoint{} + 180s,
+              "429 Retry-After was not preserved");
+        f.ticks = 180000;
+        f.apply(f.app.dispatch(RetryDue{f.retry->session, f.retry->token}));
+    }
+    check(f.app.snapshot().run && f.app.snapshot().run != f.run &&
+              f.wire.starts == 1 && f.app.history().entries().empty(), "unexpected replay or retry");
+}
 void staleHeaderIngress() {
     Fixture f;
     f.feed(1);
@@ -394,6 +457,9 @@ void staleHeaderIngress() {
     f.upload();
     net::Event stale{net::Stage::Headers};
     stale.status = 403;
+    net::Event secure{net::Stage::Failed, ERROR_WINHTTP_SECURE_FAILURE};
+    old(2, secure);
+    f.wire.sink(1, secure);
     old(2, stale);         // stale sink, newer transfer ID
     f.wire.sink(1, stale); // current sink, stale ID
     f.wire.event(net::Stage::Headers, {}, 200);
@@ -493,7 +559,7 @@ void interruptedCooldown() {
         f.wire.event(net::Stage::Failed);
         f.until([&] { return f.retry.has_value(); });
         check(f.retry->due == TimePoint{} + 180s, "lost Retry-After after interrupted transient response");
-        f.apply(f.app.dispatch(Sleep{}));
+        f.apply(f.app.dispatch(core::Sleep{}));
         f.apply(f.app.dispatch(Resume{}));
         f.wire.event(net::Stage::Released);
         for (auto owner : {Owner::Endpoint, Owner::Processor})
@@ -654,7 +720,15 @@ int main(int argc, char **argv) {
             staleHeaderIngress();
         else if (test == "ingress_delay")
             delayedHeaderDispatch();
-        else if (test == "ingress_auth")
+        else if (test == "ingress_certificate")
+            failureIngress(WaitReason::Certificate);
+        else if (test == "ingress_quota")
+            failureIngress(WaitReason::AccountQuota);
+        else if (test == "ingress_rate_limit") {
+            failureIngress(WaitReason::Network);
+            failureIngress(WaitReason::Network, ResponseEnd::Incomplete);
+            failureIngress(WaitReason::Network, ResponseEnd::Oversized);
+        } else if (test == "ingress_auth")
             headerIngress(403);
         else if (test == "ingress_cooldown")
             headerIngress(502);

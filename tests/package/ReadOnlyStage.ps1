@@ -15,10 +15,12 @@ $copy = Join-Path $parent ('MyASR ' + [char]0x6D4B + [char]0x8BD5 + ' ' + [guid]
 $null = New-Item -ItemType Directory -Path $copy -ErrorAction Stop
 try {
     Get-ChildItem -LiteralPath $stageDir -Force | Copy-Item -Destination $copy -Recurse
+    $deleteProbe = Join-Path $copy 'resources/delete-probe'
+    [IO.File]::WriteAllText($deleteProbe, 'deny')
     $original = Get-Acl -LiteralPath $copy
     $restricted = Get-Acl -LiteralPath $copy
     $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
-    $rights = [Security.AccessControl.FileSystemRights]'Write,DeleteSubdirectoriesAndFiles'
+    $rights = [Security.AccessControl.FileSystemRights]'Write,Delete,DeleteSubdirectoriesAndFiles'
     $rule = [Security.AccessControl.FileSystemAccessRule]::new($user,$rights,
         [Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit',
         [Security.AccessControl.PropagationFlags]::None,[Security.AccessControl.AccessControlType]::Deny)
@@ -32,6 +34,12 @@ try {
             } catch [UnauthorizedAccessException] {
                 Write-Output "NTFS denied writing in $where"
             }
+        }
+        try {
+            [IO.File]::Delete($deleteProbe)
+            throw 'The disposable resource file could be deleted.'
+        } catch [UnauthorizedAccessException] {
+            Write-Output 'NTFS denied deleting the disposable resource file.'
         }
         foreach ($renderer in 'd3d11','software') {
             & $cmakeExe "-Dstage=$copy" "-Drenderer=$renderer" -P $launcher
