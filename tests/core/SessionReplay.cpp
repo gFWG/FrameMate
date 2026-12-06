@@ -4,7 +4,9 @@
 #include <array>
 #include <atomic>
 #include <barrier>
+#include <future>
 #include <iostream>
+#include <latch>
 #include <thread>
 #include <stdexcept>
 
@@ -19,7 +21,7 @@ void check(bool condition, const char* message)
 
 struct Fixture {
     TimePoint now{};
-    int wakes = 0;
+    std::atomic_int wakes = 0;
     SessionController app{[this]{ return now; }, [this]{ ++wakes; }};
     SessionSettings settings;
     Effects effects;
@@ -88,7 +90,10 @@ void readiness()
                 f.send(RouteReady{r});
             }
 
-            check(f.app.inbox().claimCaptureStart(r) && !f.app.inbox().claimCaptureStart(r), "claim native capture start once");
+            int starts = 0;
+            auto initiate = [&]{ ++starts; };
+            check(f.app.inbox().initiateCaptureStart(r,initiate) && !f.app.inbox().initiateCaptureStart(r,initiate)
+                  && starts == 1, "initiate native capture start once");
             int packets = 0;
             check(f.app.inbox().publishCapture(r,{9,48000,25},[&]{++packets;}), "Starting admits first packet");
             f.send(Started{r});
@@ -285,13 +290,90 @@ void concurrentStop()
     check(invalid == 0 && afterStop == 0, "publishing and initiating serialize with revoke");
 }
 
+void captureStartRace()
+{
+    Fixture f;
+    auto r = f.start();
+    auto& b = f.app.inbox();
+    std::latch inBoundary(1), enterDriver(1), hiding(1), completeLater(1);
+    std::atomic_int starts = 0;
+    auto endpoint = std::async(std::launch::async,[&]{
+        bool allowed = b.initiateCaptureStart(r,[&]{
+            inBoundary.count_down();
+            enterDriver.wait();
+            ++starts;
+        });
+        completeLater.wait();
+        return allowed;
+    });
+    inBoundary.wait();
+    auto ui = std::async(std::launch::async,[&]{
+        hiding.count_down();
+        f.send(Visibility{false});
+        return starts.load();
+    });
+    hiding.wait();
+    const bool hideReturnedEarly = ui.wait_for(100ms) == std::future_status::ready;
+    enterDriver.count_down();
+    const bool uiReturned = ui.wait_for(2s) == std::future_status::ready;
+    completeLater.count_down();
+    const auto whenHidden = ui.get();
+    check(endpoint.get() && !hideReturnedEarly && whenHidden == 1, "hide cannot precede an admitted driver initiation");
+    check(uiReturned, "hide does not wait for later completion");
+    check(!b.initiateCaptureStart(r,[&]{ ++starts; }) && starts == 1, "hidden endpoint cannot initiate");
+
+    Fixture other;
+    auto old = other.start();
+    other.send(Visibility{false});
+    check(!other.app.inbox().initiateCaptureStart(old,[&]{ ++starts; }) && starts == 1,
+          "revoke winning before start prevents actual driver entry");
+}
+
+void workerFault()
+{
+    Fixture f;
+    auto r = f.start();
+    auto& b = f.app.inbox();
+    b.post(Failed{{r.session,r.generation+1},WaitReason::Configuration});
+    check(b.initiateAudio(r,[]{}), "stale failure leaves current admission open");
+    f.pump();
+    b.publish(Open{{r,1},{1,48000,0},"ja"});
+    b.publish(Final{{r,1},{1,48000,0,10},"admitted"});
+    for (std::size_t i = 2; i < ResultInbox::eventLimit; ++i)
+        b.post(RouteReady{r});
+
+    std::latch posting(1);
+    auto fault = std::async(std::launch::async,[&]{
+        posting.count_down();
+        b.post(Failed{r,WaitReason::Model});
+        b.post(Failed{r,WaitReason::Network});
+    });
+    posting.wait();
+    const bool published = fault.wait_for(1s) == std::future_status::ready;
+    if (!published) f.pump(); // Unblock the producer when running against the broken implementation.
+    fault.get();
+    const bool admittedWrite = b.initiateAudio(r,[]{});
+    const bool admittedCapture = b.publishCapture(r,{1,48000,11},[]{});
+    check(published, "worker failure and duplicate bypass saturated ordinary queue");
+    check(!admittedWrite && !admittedCapture && !b.publish(Draft{{r,1},1,"late"}),
+          "fault publication synchronously closes audio and results");
+    auto release = std::async(std::launch::async,[&]{ b.post(Released{r,Owner::Route}); });
+    for (std::size_t i = 0; i <= ResultInbox::eventLimit/ResultInbox::batchLimit; ++i) f.pump();
+    release.get();
+    f.pump();
+    check(f.app.history().entries().size() == 1 && f.app.history().entries().front().originalUtf8 == "admitted",
+          "admitted final precedes failure settlement");
+    check(f.app.snapshot().wait == WaitReason::Model && f.count<CancelRun>() == 1
+          && f.app.snapshot().outstandingOwners == 2, "first failure and physical release each settle once");
+}
+
 void partialPrepare()
 {
     Fixture f;
     auto r = f.prepare();
     auto& b = f.app.inbox();
     check(b.initiatePreparation(r,[]{}), "live generation may initiate prepare operations");
-    check(!b.claimCaptureStart(r) && !b.initiateAudio(r,[]{}), "prepare cannot start capture or write audio");
+    check(!b.initiateCaptureStart(r,[]{}) && !b.initiateAudio(r,[]{}), "prepare cannot start capture or write audio");
     f.send(RouteReady{r});
     f.send(EndpointReady{r,{9,48000,2,SampleEncoding::Float,32,32,3,8}});
     f.send(Failed{r,WaitReason::Model});
@@ -352,6 +434,8 @@ int main(int argc,char** argv)
         else if (name == "wake_exit") wakeAndExit();
         else if (name == "concurrent_stop") concurrentStop();
         else if (name == "partial_prepare") partialPrepare();
+        else if (name == "capture_start_race") captureStartRace();
+        else if (name == "worker_fault") workerFault();
         else if (name == "ordered_drafts") orderedDrafts();
         else throw std::runtime_error("unknown replay");
     } catch (const std::exception& error) {

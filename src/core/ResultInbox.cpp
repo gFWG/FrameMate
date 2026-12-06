@@ -63,7 +63,12 @@ void ResultInbox::revoke(RunKey run)
     deadline_.reset();
     turns_.clear();
     // Worker/file receipts are independent of transcription result admission.
-    std::erase_if(queue_, [](const Delivery& d){ return !std::holds_alternative<SessionInput>(d); });
+    std::erase_if(queue_, [run](const Delivery& d){
+        const auto* input = std::get_if<SessionInput>(&d);
+        if (!input) return true;
+        const auto* fault = std::get_if<Failed>(input);
+        return fault && fault->run == run;
+    });
     space_.notify_all();
 }
 
@@ -130,11 +135,12 @@ bool ResultInbox::initiatePreparation(RunKey run, const std::function<void()>& i
     return true;
 }
 
-bool ResultInbox::claimCaptureStart(RunKey run)
+bool ResultInbox::initiateCaptureStart(RunKey run, const std::function<void()>& initiate)
 {
     std::lock_guard lock(mutex_);
     if (run_ != run || tail_ != Tail::Capturing || startClaimed_) return false;
     startClaimed_ = true;
+    initiate();
     return true;
 }
 
@@ -229,6 +235,15 @@ bool ResultInbox::publish(CaptionEvent event)
 void ResultInbox::post(SessionInput event)
 {
     std::unique_lock lock(mutex_);
+    if (const auto* fault = std::get_if<Failed>(&event)) {
+        if (run_ != fault->run || tail_ == Tail::Closed) return;
+        // A fault has its own FIFO slot, even when ordinary notifications are blocked.
+        // A drain deadline reached first settles through the earlier absolute cutoff.
+        if (tail_ != Tail::Preparing && !allow(fault->run, lock)) return;
+        tail_ = Tail::Closed;
+        enqueue(std::move(event), lock);
+        return;
+    }
     space_.wait(lock, [&]{ return queue_.size() + reservedTerminals() < eventLimit; });
     enqueue(std::move(event), lock);
 }

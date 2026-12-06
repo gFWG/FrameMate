@@ -21,7 +21,8 @@ public:
     ResultInbox(Clock clock, std::function<void()> wake);
     bool publishCapture(RunKey, SourcePosition cutoff, const std::function<void()>& enqueue);
     bool initiatePreparation(RunKey, const std::function<void()>& initiate);
-    bool claimCaptureStart(RunKey);
+    // Invoke the actual driver-start initiation here, then return without awaiting completion.
+    bool initiateCaptureStart(RunKey, const std::function<void()>& initiate);
     bool initiateAudio(RunKey, const std::function<void()>& initiate);
     bool publish(CaptionEvent);
     using EndPublisher = std::function<void(std::optional<SourcePosition>)>;
@@ -30,7 +31,8 @@ public:
     bool drained(RunKey);
     void checkDeadline(RunKey);
     // Reliable worker notifications, including file receipts. Worker threads only:
-    // backpressure sleeps until the UI takes a batch. Keep pumping until owners exit.
+    // ordinary receipts wait for capacity. Active failures close admission in a reserved
+    // FIFO slot. Keep pumping until owners exit and all releases have been delivered.
     void post(SessionInput);
 
 private:
