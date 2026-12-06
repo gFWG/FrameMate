@@ -23,7 +23,7 @@ struct AppComposition::Impl {
     QTimer geometryTimer;
     std::optional<ScheduleRetry> scheduled;
     std::function<bool()> canFinish = []{ return true; };
-    bool initialized{}, closing{}, placementRestored{};
+    bool initialized{}, closing{}, placementRestored{}, settingsRepairRequired{};
     Impl(AppComposition& host, WorkerDispatch work, Clock time, DesktopQuery query)
         : app(host), workers(std::move(work)), clock(std::move(time)),
           controller(clock,[this]{
@@ -115,7 +115,7 @@ struct AppComposition::Impl {
             if (state.display.geometry) overlay.restoreGeometry(*state.display.geometry);
         }
         emit app.sessionChanged();
-        model.refresh(state);
+        model.refresh(state,settingsRepairRequired);
         if (initialized) overlay.setVisible(state.visible);
         tray.refresh();
     }
@@ -148,7 +148,7 @@ AppComposition::AppComposition(WorkerDispatch workers,Clock clock,DesktopQuery q
 AppComposition::~AppComposition() = default;
 bool AppComposition::start(bool loadDefaults) {
     if (impl_->initialized) return true;
-    impl_->model.refresh(snapshot());
+    impl_->model.refresh(snapshot(),impl_->settingsRepairRequired);
     if (!impl_->overlay.initialize()) return false;
     impl_->overlay.show();
     if (!impl_->tray.initialize()) return false;
@@ -163,6 +163,14 @@ QQuickView& AppComposition::overlay() { return impl_->overlay; }
 SessionSnapshot AppComposition::snapshot() const { return impl_->controller.snapshot(); }
 ResultInbox& AppComposition::inbox() { return impl_->controller.inbox(); }
 Geometry AppComposition::geometry() const { return impl_->overlay.placement(); }
+void AppComposition::setSettingsRepairRequired(bool required) {
+    if (impl_->settingsRepairRequired == required) return;
+    impl_->settingsRepairRequired = required;
+    if (!impl_->closing) {
+        impl_->model.refresh(snapshot(),required);
+        impl_->tray.refresh();
+    }
+}
 void AppComposition::setSettingsWindow(std::unique_ptr<QWindow> window) { impl_->settings = std::move(window); }
 void AppComposition::setCanFinish(std::function<bool()> predicate) { impl_->canFinish = std::move(predicate); }
 void AppComposition::checkFinished() {

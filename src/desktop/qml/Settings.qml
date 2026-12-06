@@ -62,6 +62,7 @@ Pane {
         property int scale: 1
         Label { text: title; Layout.preferredWidth: 200 }
         SpinBox {
+            Accessible.name: title
             editable: true
             from: minimum
             to: maximum
@@ -74,6 +75,7 @@ Pane {
         required property string title
         Label { text: title; Layout.preferredWidth: 110 }
         TextField {
+            Accessible.name: title
             Layout.fillWidth: true
             text: root.value(field) || ""
             maximumLength: 7

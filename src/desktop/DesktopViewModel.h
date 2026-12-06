@@ -11,7 +11,7 @@ class DesktopViewModel : public QObject {
 public:
     using QObject::QObject;
     QVariantMap view() const { return view_; }
-    void refresh(const core::SessionSnapshot&);
+    void refresh(const core::SessionSnapshot&,bool settingsRepairRequired=false);
     enum Command { Previous = 1, Next, Live, ToggleVisible, Settings, Quit };
     Q_ENUM(Command)
     Q_INVOKABLE void command(int action) { emit requested(static_cast<Command>(action)); }

@@ -1,6 +1,7 @@
 #include "resources/SettingsStore.h"
 #include <QFile>
 #include <QQuickItem>
+#include <QQmlContext>
 #include <QSemaphore>
 #include <QJsonDocument>
 #include <QTemporaryDir>
@@ -52,6 +53,83 @@ private slots:
         QCOMPARE(restart.snapshot().saved->route,Route::CloudRealtime);
         QVERIFY(restart.snapshot().hasCredential);
     }
+    void repairKeepsValidatedCredential() {
+        QTemporaryDir dir;
+        QFile file(dir.filePath("settings.json"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(R"({"schemaVersion":1,"recognition":{"route":"cloudFile","language":"bogus"},"cloud":{"apiKey":"valid"}})");
+        file.close();
+        int preparations=0;
+        AppComposition app([&](const Effect& e, ResultInbox&){
+            if(std::holds_alternative<PrepareRoute>(e)) ++preparations;
+        });
+        app.dispatch(DesktopAvailable{true});
+        SettingsStore store(app,file.fileName());
+        store.load();
+        QTRY_VERIFY(store.needsRepair());
+        QVERIFY(!app.snapshot().loaded);
+        QCOMPARE(preparations,0);
+        QVERIFY(!QJsonDocument::fromVariant(store.values()).toJson().contains("valid"));
+        store.submit({},KeyEdit::Keep,{},true);
+        QTRY_COMPARE(app.snapshot().revision,1ULL);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QVERIFY(QJsonDocument::fromJson(file.readAll()).object()["cloud"].toObject()["apiKey"].toString()=="valid");
+        QVERIFY(app.snapshot().hasCredential);
+        QCOMPARE(preparations,1);
+    }
+    void failedRepairClearKeepsWatermark() {
+        QTemporaryDir dir;
+        QFile file(dir.filePath("settings.json"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(R"({"recognition":{"language":"bogus"},"cloud":{"apiKey":"valid"}})");
+        file.close();
+        AppComposition app;
+        SettingsStore store(app,file.fileName());
+        store.load();
+        QTRY_VERIFY(store.needsRepair());
+        QVERIFY(store.hasKey());
+        auto lock=CreateFileW(file.fileName().toStdWString().c_str(),GENERIC_READ,FILE_SHARE_READ,
+                              nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+        QVERIFY(lock!=INVALID_HANDLE_VALUE);
+        store.submit({},KeyEdit::Clear,{},true);
+        QVERIFY(!store.hasKey());
+        QTRY_COMPARE(store.pending(),0);
+        QVERIFY(store.needsRepair() && !app.snapshot().loaded);
+        CloseHandle(lock);
+        store.submit({},KeyEdit::Keep,{},true);
+        QTRY_COMPARE(app.snapshot().revision,1ULL);
+        QVERIFY(!store.hasKey());
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QVERIFY(QJsonDocument::fromJson(file.readAll()).object()["cloud"].toObject()["apiKey"].toString().isEmpty());
+    }
+    void repairVisibleOnDesktop() {
+        QTemporaryDir dir;
+        QFile file(dir.filePath("settings.json"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(R"({"schemaVersion":42,"cloud":{"apiKey":"private-fixture"}})");
+        file.close();
+        AppComposition app({},std::chrono::steady_clock::now,[]{return true;});
+        QVERIFY(app.start(false));
+        SettingsStore store(app,file.fileName());
+        store.load();
+        QTRY_VERIFY(store.needsRepair());
+        auto model=app.overlay().rootContext()->contextProperty("desktop").value<QObject*>();
+        QVERIFY(model);
+        const auto trayStatus=[&]{return model->property("view").toMap()["status"].toString();};
+        QVERIFY(trayStatus().contains(QStringLiteral("修复")));
+        QVERIFY(!trayStatus().contains("private-fixture"));
+        QObject* textItem=nullptr;
+        for(auto child:app.overlay().rootObject()->findChildren<QObject*>())
+            if(child->property("text").toString().contains(trayStatus())) textItem=child;
+        QVERIFY(textItem);
+        QVERIFY(!app.snapshot().loaded && !app.snapshot().run);
+        app.dispatch(Visibility{false});
+        store.submit({},KeyEdit::Keep,{},true);
+        QTRY_COMPARE(app.snapshot().revision,1ULL);
+        QVERIFY(!trayStatus().contains(QStringLiteral("修复")));
+        QVERIFY(!textItem->property("text").toString().contains(QStringLiteral("修复")));
+    }
+
     void staleSetAndExit() {
         QTemporaryDir dir;
         QSemaphore entered,release;
@@ -111,13 +189,50 @@ private slots:
         QVERIFY(form);
         auto root=form->rootObject();
         QVERIFY(root);
+        form->show();
+        QTRY_VERIFY(form->isExposed());
+        const auto byText=[&](const QString& text)->QQuickItem* {
+            for(auto item:root->findChildren<QQuickItem*>())
+                if(item->property("text").toString()==text) return item;
+            return nullptr;
+        };
+        const auto click=[&](QQuickItem* item) {
+            QTest::mouseClick(form,Qt::LeftButton,{},item->mapToScene(item->boundingRect().center()).toPoint());
+        };
+        QVERIFY(QMetaObject::invokeMethod(root,"edit",Q_ARG(QVariant,"recognition.route"),Q_ARG(QVariant,"cloudRealtime")));
+        auto sample=byText(QStringLiteral("字幕の表示サンプル"));
+        QVERIFY(sample);
+        auto displayTab=byText(QStringLiteral("显示"));
+        QVERIFY(displayTab);
+        click(displayTab);
+        QVERIFY(QMetaObject::invokeMethod(root,"edit",Q_ARG(QVariant,"display.fontSizePt"),Q_ARG(QVariant,28)));
+        QTRY_COMPARE(sample->property("font").value<QFont>().pointSizeF(),28.);
+        bool warningVisible=false;
+        for(auto item:root->findChildren<QQuickItem*>()) {
+            const auto text=item->property("text").toString();
+            if(item->isVisible() && text.contains("OpenAI") && text.contains(QStringLiteral("静音帧"))
+                && text.contains(QStringLiteral("可能产生费用"))) warningVisible=true;
+        }
+        QVERIFY(warningVisible);
+        auto cancel=byText(QStringLiteral("取消"));
+        QVERIFY(cancel);
+        click(cancel);
+        QTRY_VERIFY(!form->isVisible());
+        QCOMPARE(sample->property("font").value<QFont>().pointSizeF(),16.);
+        QCOMPARE(app.snapshot().revision,0ULL);
+        form->show();
+        QTRY_VERIFY(form->isExposed());
+
         QVERIFY(QMetaObject::invokeMethod(root,"edit",Q_ARG(QVariant,"display.historyLimit"),Q_ARG(QVariant,20)));
-        auto save=root->findChild<QObject*>("saveSettings");
+        auto save=root->findChild<QQuickItem*>("saveSettings");
         QVERIFY(save && save->property("enabled").toBool());
-        QVERIFY(QMetaObject::invokeMethod(save,"clicked"));
+        click(save);
+        QTRY_COMPARE(app.snapshot().revision,1ULL);
+        QCOMPARE(app.snapshot().display.historyLimit,20u);
         QTRY_COMPARE(store.pending(),0);
         QVERIFY(file.open(QIODevice::ReadOnly));
         auto json=QJsonDocument::fromJson(file.readAll()).object();
+        QCOMPARE(json["display"].toObject()["historyLimit"].toInt(),20);
         QCOMPARE(json["extra"].toInt(),4);
         QCOMPARE(json["recognition"].toObject()["future"].toInt(),5);
         QCOMPARE(json["cloud"].toObject()["apiKey"].toString(),"fixture");

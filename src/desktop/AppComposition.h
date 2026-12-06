@@ -21,6 +21,7 @@ public:
     QQuickView& overlay();
     SessionSnapshot snapshot() const;
     void dispatch(SessionInput);
+    void setSettingsRepairRequired(bool required);
     void setSettingsWindow(std::unique_ptr<QWindow>);
     void setCanFinish(std::function<bool()> predicate);
     void checkFinished();

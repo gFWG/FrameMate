@@ -37,7 +37,7 @@ QString route(Route value) {
     return {};
 }
 }
-void DesktopViewModel::refresh(const SessionSnapshot& s) {
+void DesktopViewModel::refresh(const SessionSnapshot& s,bool settingsRepairRequired) {
     const auto& c = s.captions;
     QColor background(QString::fromStdString(s.display.background));
     background.setAlphaF(s.display.backgroundOpacity);
@@ -50,7 +50,8 @@ void DesktopViewModel::refresh(const SessionSnapshot& s) {
         {"main", c.main ? QString::fromStdString(c.main->text) : QStringLiteral("等待声音")},
         {"preview", c.preview ? QString::fromStdString(c.preview->text) : QString()},
         {"previous", c.canPrevious}, {"next", c.canNext}, {"live", c.canReturnToLive},
-        {"visible", s.visible}, {"status", sessionStatus(s)}, {"route", route(s.route)},
+        {"visible", s.visible}, {"status", settingsRepairRequired && !s.loaded ?
+            QStringLiteral("设置需要修复，请打开设置") : sessionStatus(s)}, {"route", route(s.route)},
         {"model", QString::fromStdString(s.model)}, {"fontSize", s.display.fontSizePt},
         {"foreground", QString::fromStdString(s.display.foreground)}, {"background", background},
         {"font", font}, {"target", s.pendingTarget ?

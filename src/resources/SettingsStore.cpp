@@ -91,6 +91,7 @@ struct SettingsStore::Impl {
     bool started{},reading{},ready{},repair{},closing{},didSave{};
     QString problem;
     QVariantMap repairValues;
+    bool repairHasKey{};
     Impl(SettingsStore& s,AppComposition& a,QString p,bool locked,ValidateDictionary v)
         :store(s),app(a),path(std::move(p)),lockHeld(locked),validate(std::move(v)) {
         worker->moveToThread(&thread);
@@ -106,6 +107,7 @@ struct SettingsStore::Impl {
         }
         if(intent==KeyEdit::Clear) {
             clearId.store(id);
+            repairHasKey=false;
             app.dispatch(ClearCredential{id});
         }
         QMetaObject::invokeMethod(worker,[this,edit=SettingsEdit{id,std::move(changes),intent,
@@ -178,6 +180,7 @@ SettingsStore::SettingsStore(AppComposition& app,QString path,bool lockHeld,Vali
             d->formId=0;
             d->didSave=true;
             d->repair=false;
+            d->app.setSettingsRepairRequired(false);
             d->problem.clear();
             emit saved();
         }
@@ -201,6 +204,7 @@ void SettingsStore::load() {
     if(d->started) return;
     d->started=true;
     if(!d->lockHeld) {
+        d->app.setSettingsRepairRequired(true);
         d->problem=QStringLiteral("无法取得用户目录独占锁，请检查权限并重新打开应用");
         emit changed();
         return;
@@ -208,16 +212,19 @@ void SettingsStore::load() {
     d->reading=true;
     QMetaObject::invokeMethod(d->worker,[this]{
         auto error=readSettings(d->path,d->disk);
-        if(!error.isEmpty()) codec::assign(d->disk,"cloud.apiKey","");
+        // readSettings preserves validated v1 fields and leaves unknown roots at defaults.
         auto saved=codec::decode(d->disk);
         auto values=codec::fields(saved);
+        const bool hasValidatedKey=!saved.cloudKey.empty();
         if(error.isEmpty()) d->app.inbox().post(SettingsLoaded{std::move(saved)});
         else d->publishInitial=true;
-        QMetaObject::invokeMethod(this,[this,error,values]{
+        QMetaObject::invokeMethod(this,[this,error,values,hasValidatedKey]{
             d->reading=false;
             d->ready=true;
             d->repair=!error.isEmpty();
             d->repairValues=values;
+            d->repairHasKey=d->repair && hasValidatedKey;
+            d->app.setSettingsRepairRequired(d->repair);
             d->problem=error;
             emit changed();
             d->app.checkFinished();
@@ -240,7 +247,7 @@ bool SettingsStore::installForm() {
 bool SettingsStore::ready() const {return d->ready && !d->closing;}
 bool SettingsStore::needsRepair() const {return d->repair;}
 bool SettingsStore::saving() const {return d->formId!=0;}
-bool SettingsStore::hasKey() const {return d->app.snapshot().hasCredential;}
+bool SettingsStore::hasKey() const {return d->repair ? d->repairHasKey : d->app.snapshot().hasCredential;}
 int SettingsStore::pending() const {return int(d->accepted.size())+d->reading;}
 QString SettingsStore::message() const {
     if(saving()) return QStringLiteral("正在保存");
