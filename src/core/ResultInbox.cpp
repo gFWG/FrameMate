@@ -87,6 +87,21 @@ bool ResultInbox::allow(RunKey run, std::unique_lock<std::mutex>& lock, std::opt
     return true;
 }
 
+bool ResultInbox::acceptingCapture(RunKey run)
+{
+    std::lock_guard lock(mutex_);
+    return run_ == run && tail_ == Tail::Capturing;
+}
+
+bool ResultInbox::publishCaptureGap(StreamGap gap)
+{
+    std::unique_lock lock(mutex_);
+    if (run_ != gap.run || tail_ != Tail::Capturing) return false;
+    tail_ = Tail::Closed;
+    enqueue(CaptionEvent{std::move(gap)}, lock);
+    return true;
+}
+
 bool ResultInbox::publishCapture(RunKey run, SourcePosition cutoff, const std::function<void()>& enqueuePacket)
 {
     std::lock_guard lock(mutex_);

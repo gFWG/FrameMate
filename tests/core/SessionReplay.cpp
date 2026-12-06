@@ -290,6 +290,24 @@ void concurrentStop()
     check(invalid == 0 && afterStop == 0, "publishing and initiating serialize with revoke");
 }
 
+void captureGapFreeze()
+{
+    Fixture f;
+    const auto run = f.start();
+    auto& inbox = f.app.inbox();
+    check(inbox.acceptingCapture(run), "active generation accepts driver reads");
+    f.switchLanguage(1,"en");
+    check(!inbox.publishCaptureGap({run,{},GapReason::InputDiscontinuity}), "late driver gap must preserve frozen input");
+    check(!inbox.acceptingCapture(run), "freeze blocks driver reads");
+    check(inbox.captureEnd(run,[](auto cutoff){ check(!cutoff, "no admitted frames"); }), "drain survives late gap");
+    Fixture active;
+    const auto other = active.start();
+    auto& stream = active.app.inbox();
+    check(stream.publishCaptureGap({other,{},GapReason::InputDiscontinuity}), "active gap closes stream");
+    check(!stream.acceptingCapture(other), "gap closes data admission");
+    check(!stream.publishCaptureGap({other,{},GapReason::InputDiscontinuity}), "one gap per generation");
+}
+
 void captureStartRace()
 {
     Fixture f;
@@ -477,6 +495,7 @@ int main(int argc,char** argv)
         else if (name == "wake_exit") wakeAndExit();
         else if (name == "concurrent_stop") concurrentStop();
         else if (name == "partial_prepare") partialPrepare();
+        else if (name == "capture_gap_freeze") captureGapFreeze();
         else if (name == "capture_start_race") captureStartRace();
         else if (name == "worker_fault") workerFault();
         else if (name == "drain_cooldown") drainCooldown();

@@ -49,7 +49,7 @@ if(BUILD_TESTING)
     target_compile_options(session_replay PRIVATE /W4 /permissive- /utf-8)
     foreach(replay_case IN ITEMS readiness deadline pause_drain settings_recovery capacity
             event_limit tail_history wake_exit concurrent_stop partial_prepare ordered_drafts
-            capture_start_race worker_fault drain_cooldown)
+            capture_start_race capture_gap_freeze worker_fault drain_cooldown)
         add_test(NAME core.session.${replay_case} COMMAND session_replay ${replay_case})
         set_tests_properties(core.session.${replay_case} PROPERTIES LABELS session)
     endforeach()
@@ -97,4 +97,26 @@ if(BUILD_TESTING)
     target_compile_options(settings_transaction PRIVATE /utf-8)
     add_test(NAME settings.transaction COMMAND settings_transaction -o -,txt)
     set_tests_properties(settings.transaction PROPERTIES LABELS settings)
+endif()
+
+target_sources(myasr_desktop PRIVATE
+    src/audio/AudioProcessor.cpp
+    src/audio/CaptureQueue.cpp
+    src/audio/MfResampler.cpp
+    src/audio/WasapiCapture.cpp
+    src/audio/WasapiEndpoint.cpp
+)
+target_link_libraries(myasr_desktop PRIVATE ole32 mfuuid wmcodecdspuuid)
+if(BUILD_TESTING)
+    function(add_audio_test name source)
+        add_executable(audio_${name} tests/audio/${source}.cpp)
+        target_link_libraries(audio_${name} PRIVATE myasr_desktop)
+        add_test(NAME audio.${name} COMMAND audio_${name})
+        set_tests_properties(audio.${name} PROPERTIES LABELS audio)
+    endfunction()
+    add_audio_test(timeline AudioTimeline)
+    add_audio_test(resampler ResamplerTimeline)
+    add_audio_test(capture CaptureTimeline)
+    add_audio_test(native_prepare PrepareEndpoint)
+    set_tests_properties(audio.native_prepare PROPERTIES SKIP_RETURN_CODE 77)
 endif()

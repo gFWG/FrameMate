@@ -19,6 +19,9 @@ class ResultInbox {
 public:
     static constexpr std::size_t eventLimit = 256, batchLimit = 32;
     ResultInbox(Clock clock, std::function<void()> wake);
+    // Capture-only lanes close at freeze. Already-admitted DSP data uses initiateAudio.
+    bool acceptingCapture(RunKey);
+    bool publishCaptureGap(StreamGap);
     bool publishCapture(RunKey, SourcePosition cutoff, const std::function<void()>& enqueue);
     bool initiatePreparation(RunKey, const std::function<void()>& initiate);
     // Invoke the actual driver-start initiation here, then return without awaiting completion.
