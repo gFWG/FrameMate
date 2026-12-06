@@ -17,7 +17,7 @@ struct SessionSnapshot {
     std::optional<SettingsView> saved;
     std::optional<RunKey> run;
     Route route{};
-    std::string language, model;
+    std::string language, model, endpointName;
     std::size_t outstandingOwners{}, droppedSegments{};
     std::optional<FileSizeIssue> fileSizeIssue;
     CaptionSnapshot captions;
@@ -78,6 +78,7 @@ private:
     std::size_t droppedSegments_{};
     std::optional<FileSizeIssue> fileSizeIssue_;
     bool endpointReady_{}, processorReady_{}, routeReady_{};
+    std::string endpointName_;
     unsigned cloudFailures_{};
     TimePoint preparedAt_{};
     std::optional<TimePoint> realtimeReadyAt_;

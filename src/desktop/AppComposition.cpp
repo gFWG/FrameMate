@@ -13,6 +13,7 @@
 #include <QGuiApplication>
 #include <QQuickItem>
 #include <QQuickStyle>
+#include <QStyleHints>
 #include <QQmlEngine>
 #include <QTimer>
 
@@ -40,7 +41,7 @@ struct AppComposition::Impl {
     CaptureDispatch capture;
     std::shared_ptr<Binding> retiring;
     std::function<void()> finalCleanup;
-    bool servicesReturning{},quitOnFinish{true};
+    bool servicesReturning{};
     bool returningCapture{},captureReturned{},shutdownComplete{};
     DesktopViewModel model;
     OverlayWindow overlay{model};
@@ -57,6 +58,7 @@ struct AppComposition::Impl {
     std::optional<ScheduleRetry> scheduled;
     std::function<bool()> canFinish = []{ return true; };
     bool initialized{}, closing{}, placementRestored{}, settingsRepairRequired{};
+    QString themePreview;
     Impl(AppComposition& host, WorkerDispatch work, Clock time, DesktopQuery query,
          lexicon::LexiconAnalyze analyze)
         : app(host), workers(std::move(work)), clock(std::move(time)),
@@ -83,6 +85,13 @@ struct AppComposition::Impl {
             app.dispatch(RetryDue{timer.session,timer.token});
         });
         QObject::connect(&model,&DesktopViewModel::requested,&app,[this](auto cmd){ command(cmd); });
+        QObject::connect(&model, &DesktopViewModel::historyRequested, &app, [this](quint64 id) {
+            if (!closing) app.dispatch(SelectHistory{HistoryId{id}});
+        });
+        QObject::connect(&model, &DesktopViewModel::themePreviewRequested, &app, [this](const QString& theme) {
+            themePreview = theme;
+            applyTheme(controller.snapshot().display);
+        });
         geometryTimer.setSingleShot(true);
         geometryTimer.setInterval(500);
         QObject::connect(&overlay,&OverlayWindow::placementChanged,&app,[this]{
@@ -93,6 +102,12 @@ struct AppComposition::Impl {
     int delay(TimePoint due) const {
         auto ms = std::chrono::ceil<std::chrono::milliseconds>(due-clock()).count();
         return int(std::clamp<std::int64_t>(ms,0,INT_MAX));
+    }
+    void applyTheme(const DisplaySettings& display) const {
+        const auto theme = themePreview.isEmpty() ? QString::fromStdString(display.theme) : themePreview;
+        const auto scheme = theme == "dark" ? Qt::ColorScheme::Dark :
+                            theme == "light" ? Qt::ColorScheme::Light : Qt::ColorScheme::Unknown;
+        QGuiApplication::styleHints()->setColorScheme(scheme);
     }
     void command(DesktopViewModel::Command cmd) {
         if (closing) return;
@@ -189,11 +204,14 @@ struct AppComposition::Impl {
         if (state.phase == Phase::Exiting) {
             if (!closing) {
                 closing = true;
-                overlay.clearWordHover();
                 if (geometryTimer.isActive()) {
                     geometryTimer.stop();
                     emit app.geometryEdited();
                 }
+                overlay.removeEventFilter(&app);
+                overlay.close();
+                if (settings) settings->close();
+                tray.shutdown();
                 emit app.exiting();
             }
             app.checkFinished();
@@ -204,6 +222,8 @@ struct AppComposition::Impl {
             if (state.display.geometry) overlay.restoreGeometry(*state.display.geometry);
         }
         emit app.sessionChanged();
+        applyTheme(state.display);
+        model.refreshHistory(controller.history());
         model.refresh(state,settingsRepairRequired);
         if (initialized) {
             overlay.setVisible(state.visible);
@@ -214,7 +234,7 @@ struct AppComposition::Impl {
     }
     void shutdownReturned() {
         shutdownComplete=true;
-        if(quitOnFinish) QCoreApplication::quit();
+        emit app.shutdownFinished();
     }
     // The GUI receives completion after both the worker and the joiner have returned.
     void joinAway(std::function<void()> work,std::function<void()> complete) {
@@ -334,13 +354,28 @@ AppComposition::AppComposition(WorkerDispatch workers,Clock clock,DesktopQuery q
                                lexicon::LexiconAnalyze analyze) {
     static const bool registered = []{
         initDesktopResources();
-        QQuickStyle::setStyle("Basic");
+        QQuickStyle::setStyle("FluentWinUI3");
+        auto uiFont = QGuiApplication::font();
+        uiFont.setFamilies({QStringLiteral("Segoe UI Variable Text"), QStringLiteral("Microsoft YaHei UI"),
+                            QStringLiteral("Segoe UI")});
+        QGuiApplication::setFont(uiFont);
         qmlRegisterUncreatableType<DesktopViewModel>("MyASR.Desktop",1,0,"Commands","Desktop commands");
         return true;
     }();
     Q_UNUSED(registered);
     QGuiApplication::setQuitOnLastWindowClosed(false);
     impl_ = std::make_unique<Impl>(*this,std::move(workers),std::move(clock),std::move(query),std::move(analyze));
+    impl_->model.refresh(snapshot());
+    impl_->overlay.installEventFilter(this);
+}
+bool AppComposition::eventFilter(QObject* watched, QEvent* event) {
+    // Closing just the overlay pauses recognition. Explicit Exit removes this policy.
+    if (event->type() == QEvent::Close && watched == &impl_->overlay) {
+        event->ignore();
+        if (impl_->overlay.isVisible()) dispatch(Visibility{false});
+        return true;
+    }
+    return QObject::eventFilter(watched,event);
 }
 AppComposition::~AppComposition() {
     if(impl_->wire || impl_->returningCapture || impl_->servicesReturning || (!impl_->workers && impl_->finalCleanup))
@@ -348,11 +383,7 @@ AppComposition::~AppComposition() {
 }
 void AppComposition::finishBeforeDestruction() {
     if(impl_->shutdownComplete) return;
-    if(!impl_->closing) {
-        // A scoped runtime can be destroyed while its host still needs the application.
-        impl_->quitOnFinish=false;
-        dispatch(Exit{});
-    }
+    if(!impl_->closing) dispatch(Exit{});
     // Routine Exit returns to the outer event loop. An explicit early destructor
     // keeps its own members alive while servicing the same inbox and native fences.
     while(!impl_->shutdownComplete)
@@ -373,6 +404,7 @@ void AppComposition::dispatch(SessionInput input) {
     impl_->apply(impl_->controller.dispatch(std::move(input)));
 }
 QQuickView& AppComposition::overlay() { return impl_->overlay; }
+DesktopViewModel& AppComposition::desktop() { return impl_->model; }
 SessionSnapshot AppComposition::snapshot() const { return impl_->controller.snapshot(); }
 ResultInbox& AppComposition::inbox() { return impl_->controller.inbox(); }
 Geometry AppComposition::geometry() const { return impl_->overlay.placement(); }

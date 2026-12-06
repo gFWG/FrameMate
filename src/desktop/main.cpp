@@ -38,7 +38,13 @@ int main(int argc,char** argv) {
         MessageBoxW(nullptr,message.c_str(),L"MyASR",MB_OK|MB_ICONWARNING);
     }
     myasr::desktop::AppRuntime runtime(data.absolutePath(),!error,myasr::net::makeWinHttpTransport());
-    if (check) return error ? 4 : myasr::desktop::checkPackage(runtime, arguments[2] == "software");
-    if (!runtime.start()) return 1;
+    // The windows have closed and all owners have returned. End the host's event loop.
+    QObject::connect(&runtime.app(), &myasr::desktop::AppComposition::shutdownFinished,
+                     &gui, []{ QCoreApplication::exit(0); }, Qt::QueuedConnection);
+    if (check) {
+        if (error) return 4;
+        const int result = myasr::desktop::checkPackage(runtime, arguments[2] == "software");
+        if (result) return result;
+    } else if (!runtime.start()) return 1;
     return gui.exec();
 }

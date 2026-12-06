@@ -280,7 +280,7 @@ void lockDuringDelivery() {
             session.dispatch(DesktopAvailable{false});
     });
     SessionSettings settings;
-    settings.vadEnabled = false;
+    settings.localSegmentation.vadEnabled = false;
     session.dispatch(SettingsLoaded{settings});
     session.dispatch(DesktopAvailable{true});
     auto run = *session.snapshot().run;

@@ -1,10 +1,13 @@
 #include "resources/SettingsStore.h"
+#include "desktop/DesktopViewModel.h"
 #include <QFile>
+#include <QDir>
 #include <QQuickItem>
 #include <QQmlContext>
 #include <QSemaphore>
 #include <QJsonDocument>
 #include <QTemporaryDir>
+#include <QStyleHints>
 #include <QtTest>
 #include <windows.h>
 
@@ -15,13 +18,116 @@ using namespace myasr::resources;
 class SettingsTransaction : public QObject {
     Q_OBJECT
 private slots:
+    void segmentationMigrationAndExtensions() {
+        QTemporaryDir dir;
+        QFile file(dir.filePath("settings.json"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        const QByteArray old=R"({"schemaVersion":1,"segmentation":{"vadEnabled":false,"endSilenceMs":750,"fixedWindowMs":4000,"extension":"keep"},"extra":{"x":1}})";
+        file.write(old);
+        file.close();
+        AppComposition app;
+        SettingsStore store(app,file.fileName());
+        store.load();
+        QTRY_VERIFY(store.ready());
+        QVERIFY(!store.needsRepair());
+        for(const auto& route:QStringList{"local","cloudFile","cloudRealtime"}) {
+            const auto prefix="segmentation."+route+".";
+            QCOMPARE(store.values()[prefix+"vadEnabled"].toBool(),false);
+            QCOMPARE(store.values()[prefix+"endSilenceMs"].toInt(),750);
+            QCOMPARE(store.values()[prefix+"fixedWindowMs"].toInt(),4000);
+        }
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(),old);
+        file.close();
+        const auto lock=CreateFileW(file.fileName().toStdWString().c_str(),GENERIC_READ,FILE_SHARE_READ,
+                                    nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+        QVERIFY(lock!=INVALID_HANDLE_VALUE);
+        store.submit({{"segmentation.cloudFile.endSilenceMs",900}},KeyEdit::Keep,{});
+        QTRY_COMPARE(store.pending(),0);
+        QCOMPARE(app.snapshot().revision,0ULL);
+        CloseHandle(lock);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(),old);
+        file.close();
+        store.submit({{"segmentation.cloudFile.endSilenceMs",900},{"display.theme","dark"}},KeyEdit::Keep,{});
+        QTRY_COMPARE(app.snapshot().revision,1ULL);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto root=QJsonDocument::fromJson(file.readAll()).object();
+        QCOMPARE(root["schemaVersion"].toInt(),2);
+        const auto segmentation=root["segmentation"].toObject();
+        QCOMPARE(segmentation["extension"].toString(),QString("keep"));
+        QVERIFY(!segmentation.contains("vadEnabled"));
+        QCOMPARE(segmentation["local"].toObject()["endSilenceMs"].toInt(),750);
+        QCOMPARE(segmentation["cloudFile"].toObject()["endSilenceMs"].toInt(),900);
+        QCOMPARE(segmentation["cloudRealtime"].toObject()["fixedWindowMs"].toInt(),4000);
+        QCOMPARE(root["extra"].toObject()["x"].toInt(),1);
+        QCOMPARE(root["display"].toObject()["theme"].toString(),QString("dark"));
+    }
+    void segmentationRepairAndNestedExtensions() {
+        QTemporaryDir dir;
+        QFile file(dir.filePath("settings.json"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(R"({"schemaVersion":2,"segmentation":{"local":{"vadEnabled":true,"endSilenceMs":1,"extension":42},"cloudFile":{"fixedWindowMs":5000}},"display":{"theme":"invalid"}})");
+        file.close();
+        AppComposition app;
+        SettingsStore store(app,file.fileName());
+        store.load();
+        QTRY_VERIFY(store.ready());
+        QVERIFY(store.needsRepair());
+        QCOMPARE(store.values()["segmentation.local.endSilenceMs"].toInt(),300);
+        QCOMPARE(store.values()["display.theme"].toString(),QString("system"));
+        store.submit({},KeyEdit::Keep,{},true);
+        QTRY_COMPARE(app.snapshot().revision,1ULL);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto segmentation=QJsonDocument::fromJson(file.readAll()).object()["segmentation"].toObject();
+        QCOMPARE(segmentation["local"].toObject()["extension"].toInt(),42);
+        QCOMPARE(segmentation["cloudFile"].toObject()["fixedWindowMs"].toInt(),5000);
+    }
+    void bearerValidation() {
+        QTemporaryDir dir;
+        const auto path=dir.filePath("settings.json");
+        AppComposition app;
+        SettingsStore store(app,path);
+        store.load();
+        QTRY_VERIFY(store.ready());
+        for (const auto& key : {QStringLiteral("with space"), QStringLiteral("日本語"),
+                                QStringLiteral("bad\nkey"), QString(QChar(0x7f)), QString{}}) {
+            store.submit({},KeyEdit::Set,key);
+            QTRY_COMPARE(store.pending(),0);
+            QVERIFY(!store.hasKey());
+            QVERIFY(store.message().contains(QStringLiteral("ASCII")));
+        }
+        store.submit({},KeyEdit::Set,"valid-._~+/=");
+        QTRY_COMPARE(store.pending(),0);
+        QVERIFY(store.hasKey());
+        store.submit({},KeyEdit::Clear,{});
+        QTRY_COMPARE(store.pending(),0);
+        QVERIFY(!store.hasKey());
+
+        QFile file(dir.filePath("legacy.json"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(R"({"schemaVersion":1,"cloud":{"apiKey":"invalid key"}})");
+        file.close();
+        AppComposition legacyApp;
+        SettingsStore legacy(legacyApp,file.fileName());
+        legacy.load();
+        QTRY_VERIFY(legacy.ready());
+        QVERIFY(legacy.needsRepair());
+        QVERIFY(!legacy.hasKey());
+        QVERIFY(!legacyApp.snapshot().loaded);
+        QVERIFY(!legacy.message().contains("invalid key"));
+        legacy.submit({},KeyEdit::Keep,{},true);
+        QTRY_COMPARE(legacyApp.snapshot().revision,1ULL);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QVERIFY(QJsonDocument::fromJson(file.readAll()).object()["cloud"].toObject()["apiKey"].toString().isEmpty());
+    }
     void repairAndMerge() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const QString path = dir.filePath("settings.json");
         QFile file(path);
         QVERIFY(file.open(QIODevice::WriteOnly));
-        const QByteArray invalid = R"({"schemaVersion":2,"cloud":{"apiKey":"obsolete"}})";
+        const QByteArray invalid = R"({"schemaVersion":42,"cloud":{"apiKey":"obsolete"}})";
         file.write(invalid);
         file.close();
         AppComposition app;
@@ -118,10 +224,9 @@ private slots:
         const auto trayStatus=[&]{return model->property("view").toMap()["status"].toString();};
         QVERIFY(trayStatus().contains(QStringLiteral("修复")));
         QVERIFY(!trayStatus().contains("private-fixture"));
-        QObject* textItem=nullptr;
-        for(auto child:app.overlay().rootObject()->findChildren<QObject*>())
-            if(child->property("text").toString().contains(trayStatus())) textItem=child;
+        auto* textItem=app.overlay().rootObject()->findChild<QObject*>("overlayStatus");
         QVERIFY(textItem);
+        QCOMPARE(textItem->property("text").toString(),QStringLiteral("修复设置"));
         QVERIFY(!app.snapshot().loaded && !app.snapshot().run);
         app.dispatch(Visibility{false});
         store.submit({},KeyEdit::Keep,{},true);
@@ -186,8 +291,13 @@ private slots:
         QVERIFY(store.hasKey());
         QVERIFY(!QJsonDocument::fromVariant(store.values()).toJson().contains("fixture"));
         QQuickView* form=nullptr;
-        for(auto window:QGuiApplication::allWindows())
-            if(window->title()==QStringLiteral("MyASR 设置")) form=qobject_cast<QQuickView*>(window);
+        for(auto* window:QGuiApplication::allWindows()) {
+            auto* candidate=qobject_cast<QQuickView*>(window);
+            if(candidate && candidate->rootObject() && candidate->rootObject()->objectName()=="workbench") {
+                form=candidate;
+                break;
+            }
+        }
         QVERIFY(form);
         auto root=form->rootObject();
         QVERIFY(root);
@@ -204,11 +314,22 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(root,"edit",Q_ARG(QVariant,"recognition.route"),Q_ARG(QVariant,"cloudRealtime")));
         auto sample=byText(QStringLiteral("字幕の表示サンプル"));
         QVERIFY(sample);
-        auto displayTab=byText(QStringLiteral("显示"));
+        auto displayTab=root->findChild<QQuickItem*>("appearancePage");
         QVERIFY(displayTab);
         click(displayTab);
         QVERIFY(QMetaObject::invokeMethod(root,"edit",Q_ARG(QVariant,"display.fontSizePt"),Q_ARG(QVariant,28)));
         QTRY_COMPARE(sample->property("font").value<QFont>().pointSizeF(),28.);
+        auto recognition=root->findChild<QQuickItem*>("recognitionPage");
+        QVERIFY(recognition && QMetaObject::invokeMethod(recognition,"click"));
+        const auto screenshots = qEnvironmentVariable("MYASR_UI_SCREENSHOTS");
+        if (!screenshots.isEmpty()) {
+            app.desktop().previewTheme("light");
+            QTRY_COMPARE(QGuiApplication::styleHints()->colorScheme(), Qt::ColorScheme::Light);
+            QVERIFY(form->grabWindow().save(QDir(screenshots).filePath("workbench-light.png")));
+            app.desktop().previewTheme("dark");
+            QTRY_COMPARE(QGuiApplication::styleHints()->colorScheme(), Qt::ColorScheme::Dark);
+            QVERIFY(form->grabWindow().save(QDir(screenshots).filePath("workbench-dark.png")));
+        }
         bool warningVisible=false;
         for(auto item:root->findChildren<QQuickItem*>()) {
             const auto text=item->property("text").toString();
@@ -216,19 +337,18 @@ private slots:
                 && text.contains(QStringLiteral("可能产生费用"))) warningVisible=true;
         }
         QVERIFY(warningVisible);
-        auto cancel=byText(QStringLiteral("取消"));
-        QVERIFY(cancel);
-        click(cancel);
+        form->close();
         QTRY_VERIFY(!form->isVisible());
         QCOMPARE(sample->property("font").value<QFont>().pointSizeF(),16.);
         QCOMPARE(app.snapshot().revision,0ULL);
         form->show();
         QTRY_VERIFY(form->isExposed());
+        click(displayTab);
 
         QVERIFY(QMetaObject::invokeMethod(root,"edit",Q_ARG(QVariant,"display.historyLimit"),Q_ARG(QVariant,20)));
         auto save=root->findChild<QQuickItem*>("saveSettings");
         QVERIFY(save && save->property("enabled").toBool());
-        click(save);
+        QVERIFY(QMetaObject::invokeMethod(save,"click"));
         QTRY_COMPARE(app.snapshot().revision,1ULL);
         QCOMPARE(app.snapshot().display.historyLimit,20u);
         QTRY_COMPARE(store.pending(),0);

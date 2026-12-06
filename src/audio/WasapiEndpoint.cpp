@@ -132,7 +132,7 @@ Endpoint::Endpoint(Monitor &monitor, EndpointEpoch epoch, HANDLE audio) {
     ComPtr<IPropertyStore> props;
     if (SUCCEEDED(device->OpenPropertyStore(STGM_READ, &props))) {
         PROPVARIANT name{};
-        if (SUCCEEDED(props->GetValue(PKEY_Device_FriendlyName, &name)) && name.vt == VT_LPWSTR)
+        if (SUCCEEDED(props->GetValue(PKEY_Device_FriendlyName, &name)) && name.vt == VT_LPWSTR && name.pwszVal)
             friendlyName = name.pwszVal;
         PropVariantClear(&name);
     }
@@ -165,9 +165,11 @@ PacketResult readCapturePacket(ResultInbox &inbox, RunKey run, const std::functi
                                const std::function<PacketResult()> &read) {
     if (!inbox.acceptingCapture(run) || !readable())
         return {PacketResult::Status::Empty};
-    PacketResult packet{PacketResult::Status::Empty};
-    inbox.readCapture(run, [&] { packet = read(); });
-    return packet;
+    // The second check claims the read after the potentially slow size query.
+    // Its staged slot is private until publishCapture admits the commit.
+    if (!inbox.acceptingCapture(run))
+        return {PacketResult::Status::Empty};
+    return read();
 }
 PacketResult Endpoint::read(ResultInbox &inbox, RunKey run) {
     return readCapturePacket(inbox, run, [this] { return readable(); }, [this, run] { return stage(run); });

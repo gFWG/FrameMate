@@ -1,5 +1,7 @@
 #include "desktop/AppComposition.h"
 #include <QGuiApplication>
+#include <QColor>
+#include <QDir>
 #include <algorithm>
 #include <QScreen>
 #include <QScopeGuard>
@@ -14,6 +16,31 @@ class DesktopReplay : public QObject {
 public:
     bool foregroundUnavailable = false;
 private slots:
+    void menuExit() {
+        AppComposition app({},std::chrono::steady_clock::now,[]{ return false; });
+        bool cleanupDone = false;
+        app.setCanFinish([&]{ return cleanupDone; });
+        QSignalSpy finished(&app,&AppComposition::shutdownFinished);
+        QVERIFY(app.start());
+        auto& overlay = app.overlay();
+        QVERIFY(!overlay.close());
+        QVERIFY(!app.snapshot().visible);
+        app.dispatch(Visibility{true});
+        QTRY_VERIFY(overlay.isExposed());
+        QTest::mouseClick(&overlay, Qt::RightButton, {}, QPoint(18,18));
+        auto* quit = overlay.rootObject()->findChild<QQuickItem*>("quitMenuItem");
+        QVERIFY(quit);
+        QTRY_VERIFY(quit->isVisible() && quit->window() == &overlay);
+        QTest::mouseClick(&overlay, Qt::LeftButton, {}, quit->mapToScene(quit->boundingRect().center()).toPoint());
+        QTRY_COMPARE(app.snapshot().phase, Phase::Exiting);
+        QVERIFY(!overlay.isVisible());
+        QCOMPARE(finished.size(), 0);
+        cleanupDone = true;
+        app.checkFinished();
+        QCOMPARE(finished.size(), 1);
+        app.dispatch(Exit{});
+        QCOMPARE(finished.size(), 1);
+    }
     void nonactivation() {
         AppComposition app;
         QVERIFY(app.start());
@@ -37,6 +64,7 @@ private slots:
         QSignalSpy edits(&app,&AppComposition::geometryEdited);
         auto hwnd = reinterpret_cast<HWND>(app.overlay().winId());
         SendMessageW(hwnd,WM_ENTERSIZEMOVE,0,0);
+        app.overlay().setY(app.overlay().screen()->availableGeometry().top()+20);
         app.overlay().resize(315,app.overlay().height());
         const QRect dragging = app.overlay().geometry();
         config.display.fontSizePt = 72;
@@ -47,7 +75,7 @@ private slots:
         SendMessageW(hwnd,WM_EXITSIZEMOVE,0,0);
         QTRY_VERIFY(app.overlay().height()>dragging.height());
         QCOMPARE(app.overlay().width(),315);
-        QCOMPARE(app.overlay().geometry().bottom(),dragging.bottom());
+        QCOMPARE(app.overlay().geometry().top(),dragging.top());
         SendMessageW(hwnd,WM_EXITSIZEMOVE,0,0);
         QCOMPARE(edits.count(),0);
         QTRY_COMPARE(edits.count(),1);
@@ -67,9 +95,12 @@ private slots:
         }, std::chrono::steady_clock::now, []{ return true; });
         QVERIFY(app.start());
         QTRY_COMPARE(app.snapshot().wait, WaitReason::MediaFoundation);
+        auto* status = app.overlay().rootObject()->findChild<QQuickItem*>("overlayStatus");
+        QVERIFY(status);
+        QCOMPARE(status->property("color").value<QColor>(), QColor("#ed6a68"));
         const auto children = app.overlay().rootObject()->findChildren<QQuickItem*>();
         QVERIFY(std::any_of(children.begin(), children.end(), [](const QQuickItem* item) {
-            return item->isVisible() && item->property("text").toString().contains("Media Feature Pack");
+            return item->isVisible() && item->property("text").toString().contains(QStringLiteral("修复媒体组件"));
         }));
     }
     void review() { runReview(false); }
@@ -82,7 +113,8 @@ private:
         auto workers = [&](const Effect& effect, ResultInbox& queue) {
             inbox = &queue;
             if (auto* p = std::get_if<PrepareEndpoint>(&effect)) {
-                queue.post(EndpointReady{p->run, {1,16000,1,SampleEncoding::SignedPcm,16,16,0,2}});
+                queue.post(EndpointReady{p->run, {1,16000,1,SampleEncoding::SignedPcm,16,16,0,2},
+                    "播放设备 A (Realtek High Definition Audio — USB Stereo Loudspeakers)"});
             } else if (auto* p = std::get_if<PrepareRoute>(&effect)) {
                 queue.post(RouteReady{p->run});
                 queue.post(RouteReady{p->run});
@@ -117,6 +149,12 @@ private:
         QCOMPARE(starts, 0);
         SendMessageW(callback, WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK, session);
         QTRY_COMPARE(starts, 1);
+        QTRY_VERIFY(([&] {
+            const auto items = app.overlay().rootObject()->findChildren<QQuickItem*>();
+            return std::any_of(items.cbegin(), items.cend(), [](const QQuickItem* item) {
+                return item->property("text").toString().contains(QStringLiteral("播放设备 A"));
+            });
+        })());
         auto final = [&](unsigned seq, const char* text) {
             QVERIFY(inbox->publish(Open{{run,seq},{1,16000,seq},"ja"}));
             QVERIFY(inbox->publish(Final{{run,seq},{1,16000,seq,seq+1},text}));
@@ -126,6 +164,23 @@ private:
         auto* previous = app.overlay().rootObject()->findChild<QQuickItem*>("previous");
         QVERIFY(main && previous);
         QTRY_COMPARE(main->property("text").toString(), QString("C"));
+        auto* indicator = app.overlay().rootObject()->findChild<QQuickItem*>("overlayStatus");
+        QVERIFY(indicator);
+        const auto deviceName = QStringLiteral("播放设备 A (Realtek High Definition Audio — USB Stereo Loudspeakers)");
+        QCOMPARE(indicator->property("text").toString(), deviceName);
+        auto* dot = app.overlay().rootObject()->findChild<QQuickItem*>("statusDot");
+        QVERIFY(dot);
+        QCOMPARE(dot->property("color").value<QColor>(), QColor("#45c77a"));
+        const auto normalWidth = app.overlay().width();
+        app.overlay().resize(260, app.overlay().height());
+        QTRY_VERIFY(indicator->property("truncated").toBool());
+        QCOMPARE(indicator->property("text").toString(), deviceName);
+        const auto screenshots = qEnvironmentVariable("MYASR_UI_SCREENSHOTS");
+        if (!screenshots.isEmpty()) {
+            QVERIFY(app.overlay().grabWindow().save(QDir(screenshots).filePath("overlay-narrow.png")));
+        }
+        app.overlay().resize(normalWidth, app.overlay().height());
+        QTRY_VERIFY(!indicator->property("truncated").toBool());
         auto clickPoint = [&](QQuickItem* item) {
             const QPoint p = (item->mapToScene(item->boundingRect().center()) *
                               app.overlay().devicePixelRatio()).toPoint();
@@ -182,22 +237,26 @@ private:
         QTRY_COMPARE(main->property("text").toString(), QString("A"));
         QTest::mouseRelease(&app.overlay(), Qt::LeftButton, {}, holdPoint);
         QCOMPARE(starts, 1);
-        auto bottom = app.overlay().geometry().bottom();
+        app.overlay().setY(app.overlay().screen()->availableGeometry().top()+20);
+        auto top = app.overlay().geometry().top();
         const std::string longText(2500,'x');
         final(5,longText.c_str());
         QTRY_COMPARE(preview->property("text").toString().size(), 2500);
         app.overlay().resize(310,app.overlay().height());
         QTRY_VERIFY(app.overlay().height() > 200);
-        QCOMPARE(app.overlay().geometry().bottom(),bottom);
+        QCOMPARE(app.overlay().geometry().top(),top);
         QVERIFY(main->property("height").toReal()>0);
         QVERIFY(next->mapToScene(next->boundingRect().center()).y()<app.overlay().height());
         for (unsigned seq : {6u,7u}) {
             QVERIFY(inbox->publish(Open{{run,seq},{1,16000,seq},"ja"}));
-            QVERIFY(inbox->publish(Gap{{run,seq},SourceSpan{1,16000,seq,seq+1},GapReason::QueueDropped}));
+            auto reason = seq == 6 ? GapReason::Timeout : GapReason::RecognitionFailed;
+            QVERIFY(inbox->publish(Gap{{run,seq},SourceSpan{1,16000,seq,seq+1},reason}));
         }
+        final(8,"Still running");
         const auto labels = app.overlay().rootObject()->findChildren<QQuickItem*>();
-        QTRY_VERIFY(std::any_of(labels.begin(), labels.end(), [](const auto* item) {
-            return item->property("text").toString().contains(QStringLiteral("已跳过 2 段"));
+        QTRY_VERIFY(app.snapshot().droppedSegments == 2);
+        QVERIFY(std::none_of(labels.begin(), labels.end(), [](const auto* item) {
+            return item->isVisible() && item->property("text").toString().contains(QStringLiteral("已跳过"));
         }));
         SendMessageW(callback, WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, session);
         QVERIFY(!app.snapshot().desktopAvailable);

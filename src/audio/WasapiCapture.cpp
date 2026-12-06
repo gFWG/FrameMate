@@ -1,6 +1,7 @@
 #include "audio/WasapiCapture.h"
 #include "audio/MfResampler.h"
 #include "audio/WasapiEndpoint.h"
+#include <QString>
 #include <thread>
 #include <utility>
 namespace myasr::audio {
@@ -142,7 +143,7 @@ struct WasapiCapture::Impl {
     }
     void processorLoop(std::stop_token stop) {
         ProcessorState s;
-        HANDLE signals[]{dsp.available, data};
+        HANDLE events[]{dsp.available, data};
         while (!stop.stop_requested()) {
             try {
                 for (auto &command : dsp.take())
@@ -158,7 +159,7 @@ struct WasapiCapture::Impl {
                     inbox.post(Failed{*s.run, WaitReason::Configuration});
                 releaseProcessor(s);
             }
-            WaitForMultipleObjects(2, signals, FALSE, INFINITE);
+            WaitForMultipleObjects(2, events, FALSE, INFINITE);
         }
         releaseProcessor(s);
     }
@@ -178,7 +179,7 @@ struct WasapiCapture::Impl {
             s.endpoint->queue->observe(inbox.metrics());
             s.identity = s.endpoint->identity;
             if (preparing(r))
-                inbox.post(EndpointReady{r, s.endpoint->format});
+                inbox.post(EndpointReady{r, s.endpoint->format, QString::fromStdWString(s.endpoint->friendlyName).toStdString()});
         } else if (auto *p = std::get_if<PrepareProcessor>(&command)) {
             dsp.post(PrepareDsp{*p, s.run == p->run && s.endpoint ? s.endpoint->queue : nullptr});
         } else if (auto *start = std::get_if<StartCapture>(&command)) {
@@ -186,7 +187,10 @@ struct WasapiCapture::Impl {
                 return;
             if (inbox.initiateCaptureStart(start->run, [&] { s.endpoint->start(); })) {
                 s.running = true;
-                inbox.post(Started{start->run});
+                if (inbox.acceptingCapture(start->run))
+                    inbox.post(Started{start->run});
+                else
+                    s.stop();
             }
         } else if (auto *cut = std::get_if<CutAndDrain>(&command)) {
             if (s.run != cut->run || !s.endpoint)
@@ -271,7 +275,7 @@ struct WasapiCapture::Impl {
         const auto com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         {
             CaptureState s;
-            HANDLE signals[]{cap.available, changed, audio};
+            HANDLE events[]{cap.available, changed, audio};
             while (!stop.stop_requested()) {
                 try {
                     for (auto &command : cap.take()) {
@@ -290,7 +294,7 @@ struct WasapiCapture::Impl {
                             std::max<int64_t>(0, std::chrono::ceil<std::chrono::milliseconds>(
                                                      *s.idleAt - std::chrono::steady_clock::now())
                                                      .count()));
-                    auto event = WaitForMultipleObjects(3, signals, FALSE, delay);
+                    auto event = WaitForMultipleObjects(3, events, FALSE, delay);
                     if (event == WAIT_OBJECT_0 + 1)
                         endpointChanged(s);
                     else if (event == WAIT_OBJECT_0 + 2)

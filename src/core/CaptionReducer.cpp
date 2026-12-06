@@ -237,12 +237,12 @@ CaptionResult CaptionReducer::handle(Final event)
     }
     if (event.authoritativeUtf8.size() > maxCaptionTextBytes) {
         row.state = RejectedFinal{};
-        return release(GapReason::TextLimit);
+        return release(GapReason::TextLimit, event.sourceSpan);
     }
     const auto kind = classifyText(event.authoritativeUtf8);
     if (kind == TextKind::Invalid) {
         row.state = RejectedFinal{};
-        return release(GapReason::InvalidText);
+        return release(GapReason::InvalidText, event.sourceSpan);
     }
     const bool visible = kind == TextKind::Visible;
     if (visible) {
@@ -283,9 +283,8 @@ CaptionResult CaptionReducer::handle(Gap event)
     const auto fileSize = event.fileSize;
     const auto source = event.sourceSpan;
     row.state = std::move(event);
-    auto result = release(reason);
+    auto result = release(reason, source);
     result.fileSize = fileSize;
-    result.sourceSpan = source;
     return result;
 }
 
@@ -307,9 +306,10 @@ CaptionResult CaptionReducer::failRun(CaptionStatus status, GapReason reason)
     return {status, reason};
 }
 
-CaptionResult CaptionReducer::release(std::optional<GapReason> reason)
+CaptionResult CaptionReducer::release(std::optional<GapReason> reason, std::optional<SourceSpan> source)
 {
     CaptionResult result{CaptionStatus::Accepted, reason};
+    result.sourceSpan = source;
     auto& rows = run_->rows;
     while (!rows.empty() && !std::holds_alternative<OpenText>(rows.front().state)) {
         auto& row = rows.front();
@@ -356,9 +356,15 @@ CaptionSnapshot CaptionReducer::snapshot() const
     result.canPrevious = history_.canNavigate(HistoryDirection::Previous);
     result.canNext = history_.canNavigate(HistoryDirection::Next);
     result.canReturnToLive = result.selected.has_value();
+    result.processing = run_ && run_->accepting && std::ranges::any_of(run_->rows, [](const Row& row) {
+        return std::holds_alternative<OpenText>(row.state);
+    });
     if (result.selected) {
         result.main = historyLine(*history_.find(*result.selected));
-        result.preview = liveLine();
+        auto live = liveLine();
+        if (live && live->turn != result.main->turn) {
+            result.preview = std::move(live);
+        }
     } else {
         result.main = liveLine();
     }

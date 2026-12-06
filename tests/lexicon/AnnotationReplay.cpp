@@ -368,7 +368,7 @@ private slots:
             QVERIFY(QRectF(0,0,window.width(),window.height()).contains(local));
             QTest::mouseMove(&window, local.toPoint());
         };
-        QTRY_COMPARE(window.height(), qCeil(window.rootObject()->property("desiredHeight").toDouble()));
+        QTRY_COMPARE(window.height(), std::max(120, qCeil(window.rootObject()->property("desiredHeight").toDouble())));
         move(main, 3);
         QVERIFY(tip().isEmpty());
         release.release();
@@ -526,7 +526,9 @@ private slots:
         QVERIFY(final(app, 2, "ja", longCaption.constData()));
         QTRY_VERIFY(app.snapshot().captions.main && app.snapshot().captions.main->annotation &&
                     app.snapshot().captions.main->historyId == HistoryId{2});
-        QTRY_VERIFY(window.height() >= window.screen()->availableGeometry().height());
+        const auto top = window.geometry().top();
+        QTRY_COMPARE(window.geometry().bottom(), window.screen()->availableGeometry().bottom());
+        QCOMPARE(window.geometry().top(), top);
         document->documentLayout()->documentSize();
         const auto catPoint = main->mapToScene(charCenter(*document, 0)).toPoint();
         QTest::mouseMove(&window, catPoint);

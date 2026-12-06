@@ -34,7 +34,7 @@ Json update(const CloudModelSpec &spec, const std::string &language) {
             {"event_id", "configure"},
             {"session", {{"type", "transcription"}, {"audio", {{"input", input}}}}}};
 }
-bool accepted(const Json &session, const Json &want) {
+bool accepted(const Json &session, const std::string &model, const std::string &language) {
     const auto &input = field(field(session, "audio"), "input");
     const auto &format = field(input, "format");
     const auto &transcription = field(input, "transcription");
@@ -43,10 +43,12 @@ bool accepted(const Json &session, const Json &want) {
     if (field(session, "type") != "transcription" || field(format, "type") != "audio/pcm" ||
         field(format, "rate") != 24000 || !field(input, "turn_detection").is_null())
         return false;
-    for (auto &[key, value] : want.at("session").at("audio").at("input").at("transcription").items())
-        if (!transcription.contains(key) || transcription.at(key) != value)
-            return false;
-    return true;
+    if (!transcription.is_object() || field(transcription, "model") != model)
+        return false;
+    const bool single = transcription.contains("language");
+    const bool list = transcription.contains("languages");
+    return (single || list) && (!single || transcription.at("language") == language) &&
+           (!list || transcription.at("languages") == Json::array({language}));
 }
 std::optional<WaitReason> permanentError(const Json &error) {
     for (auto key : {"code", "type"}) {
@@ -166,6 +168,7 @@ struct Receiver {
     std::shared_ptr<Mail> mail;
     std::shared_ptr<RealtimeTurnMap> turns;
     Json config;
+    std::string model, language;
     std::atomic<net::Transfer> headers{}, reading{};
     Read mode{};
     unsigned httpStatus{};
@@ -264,7 +267,7 @@ struct Receiver {
                     if (mode == Read::Updated && type == "session.updated") {
                         if (!updateStarted)
                             receipt.failure = WaitReason::Network;
-                        else if (!accepted(field(receipt.json, "session"), config))
+                        else if (!accepted(field(receipt.json, "session"), model, language))
                             receipt.failure = WaitReason::Configuration;
                     }
                 }
@@ -422,6 +425,8 @@ struct RealtimeTranscriber::Impl {
         if (!net::validToken(config.cloudKey))
             return fail(WaitReason::Credentials);
         receiver->config = update(*spec, config.language);
+        receiver->model = config.model;
+        receiver->language = config.language;
         bool allowed = inbox.initiatePreparation(config.run, [&] {
             std::lock_guard lock(mail->mutex);
             id = wire.start(net::RealtimeRequest{config.cloudKey, admission()},

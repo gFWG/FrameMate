@@ -34,6 +34,7 @@ struct CaptionSnapshot {
     bool canPrevious{};
     bool canNext{};
     bool canReturnToLive{};
+    bool processing{};
 };
 
 // The controller owns the run lifecycle and calls all caption operations on one thread.
@@ -89,7 +90,7 @@ private:
     CaptionResult handle(Gap event);
     CaptionResult handle(StreamGap event);
     CaptionResult failRun(CaptionStatus status, GapReason reason);
-    CaptionResult release(std::optional<GapReason> reason = std::nullopt);
+    CaptionResult release(std::optional<GapReason> reason = {}, std::optional<SourceSpan> source = {});
     std::optional<CaptionLine> liveLine() const;
 
     HistoryStore& history_;

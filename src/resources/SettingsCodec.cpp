@@ -1,5 +1,6 @@
 #include "resources/SettingsCodec.h"
 #include "resources/ModelCatalog.h"
+#include "net/WinHttpTransport.h"
 #include <QDir>
 #include <QJsonArray>
 #include <QRegularExpression>
@@ -43,12 +44,20 @@ QVariantMap fields(const SettingsView& s) {
         {"recognition.localModelId",QString::fromStdString(s.localModel)},
         {"recognition.fileModelId",QString::fromStdString(s.fileModel)},
         {"recognition.realtimeModelId",QString::fromStdString(s.realtimeModel)},
-        {"segmentation.vadEnabled",s.vadEnabled},{"segmentation.endSilenceMs",s.endSilenceMs},
-        {"segmentation.fixedWindowMs",s.fixedWindowMs},{"dictionary.csvPath",QVariant{}},
+        {"dictionary.csvPath",QVariant{}},
         {"display.historyLimit",int(d.historyLimit)},{"display.fontFamilies",fonts},
         {"display.fontSizePt",d.fontSizePt},{"display.foreground",QString::fromStdString(d.foreground)},
         {"display.background",QString::fromStdString(d.background)},
-        {"display.backgroundOpacity",d.backgroundOpacity},{"display.geometry",QVariant{}}};
+        {"display.backgroundOpacity",d.backgroundOpacity},{"display.theme",QString::fromStdString(d.theme)}, {"display.geometry",QVariant{}}};
+    const auto addSegmentation=[&](const QString& route,const SegmentationSettings& value) {
+        const auto prefix="segmentation."+route+".";
+        out[prefix+"vadEnabled"]=value.vadEnabled;
+        out[prefix+"endSilenceMs"]=value.endSilenceMs;
+        out[prefix+"fixedWindowMs"]=value.fixedWindowMs;
+    };
+    addSegmentation("local",s.localSegmentation);
+    addSegmentation("cloudFile",s.cloudFileSegmentation);
+    addSegmentation("cloudRealtime",s.cloudRealtimeSegmentation);
     if(s.dictionaryPath) out["dictionary.csvPath"]=QString::fromStdString(*s.dictionaryPath);
     if(d.geometry) {
         const auto& g=*d.geometry;
@@ -58,22 +67,31 @@ QVariantMap fields(const SettingsView& s) {
     return out;
 }
 QJsonValue field(const QJsonObject& root,const QString& path) {
-    return root.value(path.section('.',0,0)).toObject().value(path.section('.',1));
+    QJsonValue value(root);
+    for(const auto& part:path.split('.')) value=value.toObject().value(part);
+    return value;
 }
 void assign(QJsonObject& root,const QString& path,const QJsonValue& value) {
-    const auto group=path.section('.',0,0);
-    auto object=root[group].toObject();
-    const auto name=path.section('.',1);
-    if(path=="display.geometry" && value.isObject()) {
-        auto geom=object[name].toObject();
-        const auto update=value.toObject();
-        for(auto it=update.begin();it!=update.end();++it) geom[it.key()]=it.value();
-        object[name]=geom;
-    } else object[name]=value;
-    root[group]=object;
+    const auto parts=path.split('.');
+    const auto set=[&](auto&& self,QJsonObject& object,int index)->void {
+        const auto& name=parts[index];
+        if(index+1==parts.size()) {
+            if(path=="display.geometry" && value.isObject()) {
+                auto geom=object[name].toObject();
+                const auto update=value.toObject();
+                for(auto it=update.begin();it!=update.end();++it) geom[it.key()]=it.value();
+                object[name]=geom;
+            } else object[name]=value;
+        } else {
+            auto child=object[name].toObject();
+            self(self,child,index+1);
+            object[name]=child;
+        }
+    };
+    set(set,root,0);
 }
 QJsonObject defaults() {
-    QJsonObject obj{{"schemaVersion",1}};
+    QJsonObject obj{{"schemaVersion",2}};
     const auto values=fields({});
     for(auto it=values.begin();it!=values.end();++it) assign(obj,it.key(),QJsonValue::fromVariant(it.value()));
     assign(obj,"cloud.apiKey","");
@@ -86,12 +104,16 @@ bool valid(const QString& name,const QJsonValue& v) {
     if(name.startsWith("recognition.") && choices.contains(name)) return v.isString() && choices[name].toStringList().contains(v.toString());
     if(name=="cloud.apiKey") {
         if(!v.isString()) return false;
-        for(auto c:v.toString()) if(c.category()==QChar::Other_Control) return false;
-        return true;
+        const auto key=v.toString().toUtf8().toStdString();
+        return key.empty() || net::validToken(key);
     }
-    if(name=="segmentation.vadEnabled") return v.isBool();
-    if(name=="segmentation.endSilenceMs") return range(v,100,2000,true);
-    if(name=="segmentation.fixedWindowMs") return range(v,1000,10000,true);
+    for(const auto& route:routes) {
+        const auto prefix="segmentation."+route+".";
+        if(name==prefix+"vadEnabled") return v.isBool();
+        if(name==prefix+"endSilenceMs") return range(v,100,2000,true);
+        if(name==prefix+"fixedWindowMs") return range(v,1000,10000,true);
+    }
+    if(name=="display.theme") return v.isString() && QStringList{"system","light","dark"}.contains(v.toString());
     if(name=="display.historyLimit") return range(v,1,50,true);
     if(name=="display.fontSizePt") return range(v,8,72);
     if(name=="display.backgroundOpacity") return range(v,0,1);
@@ -131,9 +153,15 @@ SessionSettings decode(const QJsonObject& root) {
     s.localModel=str("recognition.localModelId");
     s.fileModel=str("recognition.fileModelId");
     s.realtimeModel=str("recognition.realtimeModelId");
-    s.vadEnabled=get("segmentation.vadEnabled").toBool();
-    s.endSilenceMs=get("segmentation.endSilenceMs").toInt();
-    s.fixedWindowMs=get("segmentation.fixedWindowMs").toInt();
+    const auto decodeSegmentation=[&](const QString& route,SegmentationSettings& value) {
+        const auto prefix="segmentation."+route+".";
+        value.vadEnabled=field(root,prefix+"vadEnabled").toBool();
+        value.endSilenceMs=field(root,prefix+"endSilenceMs").toInt();
+        value.fixedWindowMs=field(root,prefix+"fixedWindowMs").toInt();
+    };
+    decodeSegmentation("local",s.localSegmentation);
+    decodeSegmentation("cloudFile",s.cloudFileSegmentation);
+    decodeSegmentation("cloudRealtime",s.cloudRealtimeSegmentation);
     s.cloudKey=str("cloud.apiKey");
     if(!get("dictionary.csvPath").isNull()) s.dictionaryPath=str("dictionary.csvPath");
     auto& d=s.display;
@@ -144,6 +172,7 @@ SessionSettings decode(const QJsonObject& root) {
     d.foreground=str("display.foreground");
     d.background=str("display.background");
     d.backgroundOpacity=get("display.backgroundOpacity").toDouble();
+    d.theme=str("display.theme");
     auto g=get("display.geometry").toObject();
     if(!g.isEmpty()) d.geometry=Geometry{g["screenName"].toString().toStdString(),g["leftDip"].toDouble(),
         g["bottomGapDip"].toDouble(),g["widthDip"].toDouble()};

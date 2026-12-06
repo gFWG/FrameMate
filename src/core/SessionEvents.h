@@ -40,15 +40,19 @@ struct DisplaySettings {
     double fontSizePt = 16;
     std::string foreground = "#FFFFFF", background = "#000000";
     double backgroundOpacity = 0.78;
+    std::string theme = "system";
     std::optional<Geometry> geometry;
+};
+struct SegmentationSettings {
+    bool vadEnabled = true;
+    int endSilenceMs = 300, fixedWindowMs = 6000;
 };
 struct SettingsView {
     Route route = Route::Local;
     std::string language = "ja", localModel = "base-q5_1";
     std::string fileModel{cloud::defaultModel(Route::CloudFile)}, realtimeModel{cloud::defaultModel(Route::CloudRealtime)};
 
-    bool vadEnabled = true;
-    int endSilenceMs = 300, fixedWindowMs = 6000;
+    SegmentationSettings localSegmentation, cloudFileSegmentation, cloudRealtimeSegmentation;
     DisplaySettings display;
     std::optional<std::string> dictionaryPath;
 };
@@ -75,7 +79,7 @@ struct DesktopAvailable { bool available; };
 struct Sleep {};
 struct Resume {};
 struct Exit {};
-struct EndpointReady { RunKey run; EndpointFormat format; };
+struct EndpointReady { RunKey run; EndpointFormat format; std::string friendlyName{}; };
 struct ProcessorReady { RunKey run; };
 struct RouteReady { RunKey run; std::optional<TimePoint> received{}; };
 struct Started { RunKey run; };
@@ -88,10 +92,11 @@ struct Failed { RunKey run; WaitReason reason; std::optional<TimePoint> retryAft
 struct RetryDue { std::uint64_t session, token; };
 struct ConditionChanged { WaitReason reason; std::string model{}; };
 struct Navigate { HistoryDirection direction; };
+struct SelectHistory { HistoryId id; };
 struct ReturnToLive {};
 using SessionInput = std::variant<SettingsLoaded,SettingsCommitted,SettingsFailed,ClearCredential,
     Visibility,DesktopAvailable,Sleep,Resume,Exit,EndpointReady,ProcessorReady,RouteReady,Started,
-    Released,Failed,UnassignedInput,RetryDue,ConditionChanged,Navigate,ReturnToLive,Annotated,DictionaryPublished>;
+    Released,Failed,UnassignedInput,RetryDue,ConditionChanged,Navigate,SelectHistory,ReturnToLive,Annotated,DictionaryPublished>;
 
 struct PrepareEndpoint { RunKey run; };
 struct PrepareProcessor { RunKey run; EndpointFormat format; Segmentation segmentation; Route route; std::string language; };

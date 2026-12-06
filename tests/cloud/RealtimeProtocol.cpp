@@ -280,6 +280,46 @@ void handshake() {
         Fixture f(model);
         f.ready();
     }
+    struct EchoCase {
+        Json transcription;
+        Json inputOverrides;
+        bool accepted;
+    };
+    const std::vector<EchoCase> cases{
+        {{{"language", "ja"}}, {}, true},
+        {{{"languages", QJsonArray{"ja"}}}, {}, true},
+        {{{"language", "ja"}, {"languages", QJsonArray{"ja"}}}, {}, true},
+        {{{"language", "en"}}, {}, false},
+        {{{"languages", QJsonArray{"ja", "en"}}}, {}, false},
+        {{{"language", "ja"}, {"languages", QJsonArray{"en"}}}, {}, false},
+        {{{"language", "ja"}, {"model", "wrong"}}, {}, false},
+        {{{"language", "ja"}}, {{"format", Json{{"type", "audio/pcm"}, {"rate", 16000}}}}, false},
+        {{{"language", "ja"}}, {{"turn_detection", Json{{"type", "server_vad"}}}}, false},
+        {{}, {}, false},
+        {{{"languages", QJsonArray{}}}, {}, false},
+        {{{"languages", "ja"}}, {}, false},
+    };
+    for (auto model : {"gpt-live-transcribe", "gpt-realtime-whisper"}) {
+        for (const auto &test : cases) {
+            Fixture f(model);
+            auto s = f.configure();
+            auto audio = s["audio"].toObject();
+            auto input = audio["input"].toObject();
+            Json transcription{{"model", model}};
+            for (auto it = test.transcription.begin(); it != test.transcription.end(); ++it)
+                transcription[it.key()] = it.value();
+            for (auto it = test.inputOverrides.begin(); it != test.inputOverrides.end(); ++it)
+                input[it.key()] = it.value();
+            input["transcription"] = transcription;
+            audio["input"] = input;
+            s["audio"] = audio;
+            f.message({{"type", "session.updated"}, {"session", s}});
+            if (test.accepted)
+                f.until([&] { return f.app.snapshot().phase == Phase::Starting; });
+            else
+                f.until([&] { return f.app.snapshot().wait == WaitReason::Configuration; });
+        }
+    }
     {
         Fixture defaults;
         auto s = defaults.configure();

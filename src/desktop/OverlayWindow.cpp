@@ -8,7 +8,6 @@
 #include <QScreen>
 #include <QGuiApplication>
 #include <QPlatformSurfaceEvent>
-#include <QCloseEvent>
 #include <windows.h>
 #include <algorithm>
 #include <map>
@@ -195,10 +194,12 @@ void OverlayWindow::layout() {
     if (inSizeMove_ || !rootObject() || !screen()) return;
     const auto work = screen()->availableGeometry();
     const int w = std::clamp(width(), std::min(260,work.width()),work.width());
+    const int top = std::clamp(y(),work.top(),work.bottom()-std::min(120,work.height())+1);
+    const int available = work.bottom()-top+1;
     const int h = std::clamp(qCeil(rootObject()->property("desiredHeight").toDouble()),
-                             std::min(120,work.height()),work.height());
+                             std::min(120,available),available);
     const QRect next(std::clamp(x(),work.left(),work.right()-w+1),
-                     std::clamp(y()+height()-h,work.top(),work.bottom()-h+1),w,h);
+                     top,w,h);
     if (geometry()!=next) setGeometry(next);
 }
 myasr::core::Geometry OverlayWindow::placement() const {
@@ -212,6 +213,8 @@ void OverlayWindow::restoreGeometry(const core::Geometry& g) {
     for (auto* candidate : QGuiApplication::screens())
         if (candidate->name().toStdString()==g.screenName) target = candidate;
     setScreen(target);
+    // Resolve the current content height before applying the legacy bottom gap.
+    layout();
     auto work = target->availableGeometry();
     const int w = int(std::clamp(g.widthDip,double(std::min(260,work.width())),double(work.width())));
     const int left = int(std::clamp(g.leftDip,0.,double(work.width()-w)));
@@ -220,11 +223,6 @@ void OverlayWindow::restoreGeometry(const core::Geometry& g) {
     layoutLater();
 }
 bool OverlayWindow::event(QEvent* e) {
-    if (e->type()==QEvent::Close) {
-        static_cast<QCloseEvent*>(e)->ignore();
-        if (isVisible()) model_.command(DesktopViewModel::ToggleVisible);
-        return true;
-    }
     if (e->type() == QEvent::Wheel && scrollWordTip(*static_cast<QWheelEvent*>(e))) return true;
     const bool handled = QQuickView::event(e);
     switch (e->type()) {

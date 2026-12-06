@@ -4,6 +4,9 @@ foreach(required IN ITEMS MyASR.exe qt.conf whisper.dll ggml.dll ggml-base.dll
         Qt6Core.dll Qt6Gui.dll Qt6Qml.dll Qt6Quick.dll Qt6Network.dll Qt6QuickControls2Basic.dll D3Dcompiler_47.dll
         platforms/qwindows.dll networkinformation/qnetworklistmanager.dll
         qml/QtQuick/Controls/Basic/qmldir qml/QtQuick/Controls/Basic/qtquickcontrols2basicstyleplugin.dll
+        Qt6QuickControls2FluentWinUI3StyleImpl.dll
+        qml/QtQuick/Controls/FluentWinUI3/qmldir
+        qml/QtQuick/Controls/FluentWinUI3/qtquickcontrols2fluentwinui3styleplugin.dll
         resources/THIRD_PARTY.md resources/licenses/qtbase-LGPL-3.0-only.txt
         resources/licenses/qtbase-GPL-3.0-only.txt resources/licenses/MeCab-BSD.txt
         resources/licenses/UniDic-BSD.txt resources/licenses/UniDic-AUTHORS.txt

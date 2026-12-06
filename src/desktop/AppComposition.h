@@ -9,6 +9,7 @@
 namespace myasr::resources { class ModelStore; }
 namespace myasr::desktop {
 using namespace myasr::core;
+class DesktopViewModel;
 // Executed on the GUI thread. Real owners enqueue short asynchronous requests;
 // their completions go through the shared, thread-safe inbox.
 using WorkerDispatch = std::function<void(const Effect&, ResultInbox&)>;
@@ -25,6 +26,7 @@ public:
     // T04 may defer SettingsLoaded until its file worker returns.
     bool start(bool loadDefaults = true);
     QQuickView& overlay();
+    DesktopViewModel& desktop();
     SessionSnapshot snapshot() const;
     void dispatch(SessionInput);
     void installRoutes(net::Transport&, CaptureFactory = {}, local::EngineFactory = local::whisperEngine);
@@ -42,10 +44,12 @@ public:
 signals:
     void geometryEdited();
     void exiting();
+    void shutdownFinished();
     void saveSucceeded(quint64 id);
     void saveFailed(quint64 id,QString message,bool revoked);
     void sessionChanged();
 private:
+    bool eventFilter(QObject*, QEvent*) override;
     friend class AppRuntime;
     void finishBeforeDestruction();
     struct Impl;

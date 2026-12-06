@@ -75,6 +75,15 @@ void HistoryStore::returnToLive()
     selected_.reset();
 }
 
+bool HistoryStore::select(HistoryId id)
+{
+    if (!indexOf(id)) {
+        return false;
+    }
+    selected_ = id;
+    return true;
+}
+
 bool HistoryStore::setDictVersion(DictVersion version)
 {
     if (dictVersion_ && version <= *dictVersion_) {

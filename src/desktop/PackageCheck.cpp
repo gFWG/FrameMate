@@ -57,19 +57,25 @@ int checkPackage(AppRuntime& runtime, bool software) {
     const auto expected = software ? QSGRendererInterface::Software : QSGRendererInterface::Direct3D11;
     if (overlay.rendererInterface()->graphicsApi() != expected || !overlay.rootObject() ||
         !overlay.rootObject()->findChild<QQuickItem*>("mainPane")) return 12;
-    if (!waitUntil(trayRegistered)) return 13;
     auto* desktop = overlay.rootContext()->contextProperty("desktop").value<DesktopViewModel*>();
     if (!desktop) return 14;
     QQuickView* settings = nullptr;
     for (auto* window : QGuiApplication::allWindows()) {
-        if (window->title() == QStringLiteral("MyASR 设置")) settings = qobject_cast<QQuickView*>(window);
+        auto* candidate = qobject_cast<QQuickView*>(window);
+        if (candidate && candidate->rootObject() &&
+            candidate->rootObject()->objectName() == QStringLiteral("workbench")) {
+            settings = candidate;
+            break;
+        }
     }
-    if (!settings || !settings->rootObject()) return 15;
+    if (!settings || settings->isVisible()) return 15;
     bool settingsRendered = false;
     QObject::connect(settings, &QQuickWindow::frameSwapped, &connections,
                      [&] { settingsRendered = true; }, Qt::QueuedConnection);
     desktop->command(DesktopViewModel::Settings);
     if (!waitUntil([&] { return settingsRendered && settings->isExposed(); })) return 21;
+    auto* recognition = settings->rootObject()->findChild<QQuickItem*>("recognitionPage");
+    if (!recognition || !QMetaObject::invokeMethod(recognition, "click")) return 25;
     const auto* download = settings->rootObject()->findChild<QQuickItem*>("downloadModel");
     if (!download) return 22;
     if (!download->isVisible()) return 23;
@@ -88,6 +94,9 @@ int checkPackage(AppRuntime& runtime, bool software) {
         auto vad = audio::makeSileroVad(app.filePath("resources/vad/ggml-silero-v6.2.0.bin").toStdWString());
         if (vad->detect(std::array<float, 512>{}).size() != 1) return 20;
     } catch (const std::exception&) { return 20; }
+    if (!waitUntil(trayRegistered)) return 13;
+    // Finish through the same menu command and outer event loop as a regular launch.
+    QTimer::singleShot(0, desktop, [desktop]{ desktop->command(DesktopViewModel::Quit); });
     return 0;
 }
 }

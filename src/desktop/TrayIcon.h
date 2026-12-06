@@ -8,6 +8,7 @@ public:
     TrayIcon(DesktopViewModel&,std::function<void(core::SessionInput)>,DesktopQuery);
     ~TrayIcon();
     bool initialize();
+    void shutdown();
     void refresh();
     void checkDesktop() { desktop_.refresh(); }
 private:

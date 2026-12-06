@@ -256,15 +256,36 @@ private slots:
         interrupted.start(QCoreApplication::applicationFilePath(),{"--interrupt-install",user.path()});
         QVERIFY(interrupted.waitForFinished(10000));
         QCOMPARE(interrupted.exitCode(),17);
+        QDir family(user.filePath("models/"+spec.id));
+        auto generations=family.entryList(QDir::Dirs|QDir::NoDotAndDotDot);
+        QCOMPARE(generations.size(),2);
+        QString interruptedDir;
+        for(const auto& generation:generations)
+            if(QFile::exists(family.filePath(generation+"/download.part"))) interruptedDir=family.filePath(generation);
+        QVERIFY(!interruptedDir.isEmpty());
         {
             ModelStore recovered(user.path(),stream,{spec});
             QTRY_VERIFY(recovered.ready());
+            QVERIFY(!QFile::exists(interruptedDir));
             QVERIFY(recovered.installed(spec.id));
             std::shared_ptr<ModelLease> lease;
             recovered.acquire({1,1},spec.id,[]{return true;},[&](AcquireResult r){lease=r.lease;});
             QTRY_VERIFY(lease);
             lease.reset();
             QTRY_VERIFY(!recovered.pending());
+        }
+        interrupted.start(QCoreApplication::applicationFilePath(),{"--interrupt-install",user.path()});
+        QVERIFY(interrupted.waitForFinished(10000));
+        QCOMPARE(interrupted.exitCode(),17);
+        generations=family.entryList(QDir::Dirs|QDir::NoDotAndDotDot);
+        for(const auto& generation:generations)
+            if(QFile::exists(family.filePath(generation+"/download.part"))) interruptedDir=family.filePath(generation);
+        QVERIFY(QFile::rename(QDir(interruptedDir).filePath("download.part"),QDir(interruptedDir).filePath(spec.filename)));
+        {
+            ModelStore recovered(user.path(),stream,{spec});
+            QTRY_VERIFY(recovered.ready());
+            QVERIFY(recovered.installed(spec.id));
+            QVERIFY(!QFile::exists(interruptedDir));
         }
         // A crash after rename and before index replacement also leaves a complete unreferenced weight.
         const QString orphan=user.filePath("models/"+spec.id+"/a461640d-ea0d-45e1-a6c0-a687cc3db533");
@@ -304,9 +325,143 @@ private slots:
         index.write(QJsonDocument(entries).toJson()); index.close();
         ModelStore corrupt(user.path(),stream,{spec});
         QTRY_VERIFY(!corrupt.pending());
-        QVERIFY(!corrupt.ready());
-        QVERIFY(!corrupt.state()["message"].toString().isEmpty());
+        QVERIFY(corrupt.ready());
+        QVERIFY(!corrupt.installed(spec.id));
         QVERIFY(manual.exists());
+    }
+    void isolatesInvalidIndexRows() {
+        QTemporaryDir user;
+        Stream stream;
+        auto specs=modelCatalog();
+        for(auto& spec:specs) {
+            spec.bytes=3;
+            spec.sha256=QCryptographicHash::hash("abc",QCryptographicHash::Sha256).toHex();
+        }
+        {
+            ModelStore store(user.path(),stream,specs);
+            QTRY_VERIFY(store.ready());
+            store.install(specs[0].id);
+            QTRY_VERIFY(!store.pending());
+            QVERIFY(store.installed(specs[0].id));
+        }
+        QFile index(user.filePath("models/installed.json"));
+        QVERIFY(index.open(QIODevice::ReadOnly));
+        auto rows=QJsonDocument::fromJson(index.readAll()).object();
+        index.close();
+        rows[specs[1].id]=QJsonObject{{"installation","../outside"}};
+        rows["future-model"]=QJsonObject{{"revision","future"}};
+        QVERIFY(index.open(QIODevice::WriteOnly|QIODevice::Truncate));
+        QCOMPARE(index.write(QJsonDocument(rows).toJson()),qint64(QJsonDocument(rows).toJson().size()));
+        index.close();
+        {
+            ModelStore store(user.path(),stream,specs);
+            QTRY_VERIFY(store.ready());
+            QVERIFY(store.installed(specs[0].id));
+            QVERIFY(!store.installed(specs[1].id));
+            store.install(specs[1].id);
+            QTRY_VERIFY(!store.pending());
+            QVERIFY(store.installed(specs[1].id));
+            QVERIFY(store.installed(specs[0].id));
+        }
+        QVERIFY(index.open(QIODevice::ReadOnly));
+        const auto updated=QJsonDocument::fromJson(index.readAll()).object();
+        QCOMPARE(updated.value("future-model"),rows.value("future-model"));
+    }
+    void recoveryPreservesReplacedPayload() {
+        QTemporaryDir user;
+        Stream stream;
+        auto spec=modelCatalog().front();
+        spec.bytes=3;
+        spec.sha256=QCryptographicHash::hash("abc",QCryptographicHash::Sha256).toHex();
+        QProcess interrupted;
+        interrupted.start(QCoreApplication::applicationFilePath(),{"--interrupt-install",user.path()});
+        QVERIFY(interrupted.waitForFinished(10000));
+        QCOMPARE(interrupted.exitCode(),17);
+        QDir family(user.filePath("models/"+spec.id));
+        const auto generations=family.entryList(QDir::Dirs|QDir::NoDotAndDotDot);
+        QCOMPARE(generations.size(),1);
+        const auto payload=family.filePath(generations.first()+"/download.part");
+        QVERIFY(QFile::rename(payload,user.filePath("saved-original")));
+        QFile replacement(payload);
+        QVERIFY(replacement.open(QIODevice::WriteOnly|QIODevice::NewOnly));
+        QCOMPARE(replacement.write("foreign"),7);
+        replacement.close();
+        ModelStore recovered(user.path(),stream,{spec});
+        QTRY_VERIFY(recovered.ready());
+        QVERIFY(replacement.open(QIODevice::ReadOnly));
+        QCOMPARE(replacement.readAll(),QByteArray("foreign"));
+    }
+    void indexedReplacementIsPreserved() {
+        for(const bool reinstall:{false,true}) {
+            QTemporaryDir user;
+            Stream stream;
+            auto spec=modelCatalog().front();
+            spec.bytes=3;
+            spec.sha256=QCryptographicHash::hash("abc",QCryptographicHash::Sha256).toHex();
+            ModelStore store(user.path(),stream,{spec});
+            QTRY_VERIFY(store.ready());
+            store.install(spec.id);
+            QTRY_VERIFY(!store.pending());
+            QVERIFY(store.installed(spec.id));
+            QFile index(user.filePath("models/installed.json"));
+            QVERIFY(index.open(QIODevice::ReadOnly));
+            const auto generation=QJsonDocument::fromJson(index.readAll()).object().value(spec.id)
+                .toObject().value("installation").toString();
+            index.close();
+            const auto path=user.filePath("models/"+spec.id+"/"+generation+"/"+spec.filename);
+            QVERIFY(QFile::rename(path,user.filePath("saved-original")));
+            QFile replacement(path);
+            QVERIFY(replacement.open(QIODevice::NewOnly|QIODevice::WriteOnly));
+            QCOMPARE(replacement.write("foreign"),7);
+            replacement.close();
+            if(reinstall) store.install(spec.id); else store.remove(spec.id);
+            QTRY_VERIFY(!store.pending());
+            QVERIFY(replacement.open(QIODevice::ReadOnly));
+            QCOMPARE(replacement.readAll(),QByteArray("foreign"));
+        }
+    }
+    void oversizedCommitKeepsReadableIndex() {
+        QTemporaryDir user;
+        Stream stream;
+        auto specs=modelCatalog();
+        for(auto& spec:specs) {
+            spec.bytes=3;
+            spec.sha256=QCryptographicHash::hash("abc",QCryptographicHash::Sha256).toHex();
+        }
+        {
+            ModelStore store(user.path(),stream,specs);
+            QTRY_VERIFY(store.ready());
+            store.install(specs[0].id);
+            QTRY_VERIFY(!store.pending());
+            QVERIFY(store.installed(specs[0].id));
+        }
+        QFile index(user.filePath("models/installed.json"));
+        QVERIFY(index.open(QIODevice::ReadOnly));
+        auto rows=QJsonDocument::fromJson(index.readAll()).object();
+        index.close();
+        rows["future-model"]=QString();
+        const auto base=QJsonDocument(rows).toJson(QJsonDocument::Compact).size();
+        QVERIFY(base<16370);
+        rows["future-model"]=QString(16370-base,QLatin1Char('x'));
+        const auto before=QJsonDocument(rows).toJson(QJsonDocument::Compact);
+        QCOMPARE(before.size(),16370);
+        QVERIFY(index.open(QIODevice::WriteOnly|QIODevice::Truncate));
+        QCOMPARE(index.write(before),before.size());
+        index.close();
+        {
+            ModelStore store(user.path(),stream,specs);
+            QTRY_VERIFY(store.ready());
+            QVERIFY(store.installed(specs[0].id));
+            store.install(specs[1].id);
+            QTRY_VERIFY(!store.pending());
+            QVERIFY(!store.installed(specs[1].id));
+        }
+        QVERIFY(index.open(QIODevice::ReadOnly));
+        QCOMPARE(index.readAll(),before);
+        index.close();
+        ModelStore restart(user.path(),stream,specs);
+        QTRY_VERIFY(restart.ready());
+        QVERIFY(restart.installed(specs[0].id));
     }
     void rejectsDirectoryJunction() {
         QTemporaryDir temp;
@@ -462,11 +617,18 @@ private slots:
         settings.load();
         QTRY_VERIFY(settings.ready() && models.ready());
         QQuickView* form=nullptr;
-        for(auto window:QGuiApplication::allWindows())
-            if(window->title()==QStringLiteral("MyASR 设置")) form=qobject_cast<QQuickView*>(window);
+        for(auto* window:QGuiApplication::allWindows()) {
+            auto* candidate=qobject_cast<QQuickView*>(window);
+            if(candidate && candidate->rootObject() && candidate->rootObject()->objectName()=="workbench") {
+                form=candidate;
+                break;
+            }
+        }
         QVERIFY(form);
         form->show();
         QTRY_VERIFY(form->isExposed());
+        auto recognition=form->rootObject()->findChild<QQuickItem*>("recognitionPage");
+        QVERIFY(recognition && QMetaObject::invokeMethod(recognition,"click"));
         auto download=form->rootObject()->findChild<QQuickItem*>("downloadModel");
         QVERIFY(download && download->isEnabled());
         QTest::mouseClick(form,Qt::LeftButton,{},download->mapToScene(download->boundingRect().center()).toPoint());
@@ -553,12 +715,18 @@ private slots:
         settings.load();
         QTRY_VERIFY(settings.ready() && models.ready());
         QQuickView* form=nullptr;
-        for(auto window:QGuiApplication::allWindows())
-            if(window->title()==QStringLiteral("MyASR 设置")) form=qobject_cast<QQuickView*>(window);
+        for(auto* window:QGuiApplication::allWindows()) {
+            auto* candidate=qobject_cast<QQuickView*>(window);
+            if(candidate && candidate->rootObject() && candidate->rootObject()->objectName()=="workbench") {
+                form=candidate;
+                break;
+            }
+        }
         QVERIFY(form);
         form->show();
         QTRY_VERIFY(form->isExposed());
         auto button=[&](const char* name){return form->rootObject()->findChild<QQuickItem*>(name);};
+        QVERIFY(button("recognitionPage") && QMetaObject::invokeMethod(button("recognitionPage"),"click"));
         auto download=button("downloadModel"), cancel=button("cancelModel"), remove=button("deleteModel");
         QVERIFY(download && cancel && remove);
         auto click=[&](QQuickItem* item){

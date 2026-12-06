@@ -148,14 +148,6 @@ bool ResultInbox::acceptingCapture(RunKey run)
     return run_ == run && tail_ == Tail::Capturing;
 }
 
-bool ResultInbox::readCapture(RunKey run, const std::function<void()>& read)
-{
-    std::lock_guard lock(mutex_);
-    if (run_ != run || tail_ != Tail::Capturing) return false;
-    read();
-    return true;
-}
-
 bool ResultInbox::publishCaptureGap(StreamGap gap)
 {
     std::unique_lock lock(mutex_);
@@ -219,9 +211,13 @@ bool ResultInbox::initiatePreparation(RunKey run, const std::function<void()>& i
 
 bool ResultInbox::initiateCaptureStart(RunKey run, const std::function<void()>& initiate)
 {
-    std::lock_guard lock(mutex_);
-    if (run_ != run || tail_ != Tail::Capturing || startClaimed_) return false;
-    startClaimed_ = true;
+    {
+        std::lock_guard lock(mutex_);
+        if (run_ != run || tail_ != Tail::Capturing || startClaimed_) return false;
+        // Claiming is the initiation boundary. A subsequent revoke can close
+        // admission without waiting for a driver call already in flight.
+        startClaimed_ = true;
+    }
     initiate();
     return true;
 }

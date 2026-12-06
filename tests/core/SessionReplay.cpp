@@ -89,6 +89,44 @@ void linkReceiptClock()
     }
 }
 
+void captionLoss()
+{
+    Fixture f;
+    const auto run = f.start();
+    f.send(Started{run});
+    auto& inbox = f.app.inbox();
+    const SourceSpan first{1,48000,0,10};
+    auto open = [&](unsigned seq) {
+        check(inbox.publish(Open{{run,seq},{1,48000,(seq-1)*10u},"ja"}), "caption open");
+    };
+    open(1);
+    open(2);
+    check(inbox.publish(Final{{run,2},{1,48000,10,20},"next"}), "out-of-order final");
+    check(inbox.publish(Gap{{run,1},first,GapReason::Timeout}), "timed out turn");
+    check(inbox.publish(Gap{{run,1},first,GapReason::Timeout}), "duplicate terminal");
+    open(3);
+    check(inbox.publish(Gap{{run,3},{},GapReason::Cancelled}), "intentional cancellation");
+    open(4);
+    const SourceSpan invalid{1,48000,30,40};
+    check(inbox.publish(Final{{run,4},invalid,"\xff"}), "invalid final");
+    f.pump();
+    check(f.app.history().entries().size()==1 && f.app.history().entries()[0].originalUtf8=="next",
+          "loss releases later final in source order");
+    check(f.app.snapshot().droppedSegments==2, "count only involuntary lost turns, once");
+    const auto* gap = std::get_if<ReportGap>(&f.effects.back());
+    check(gap && gap->reason==GapReason::InvalidText && gap->sourceSpan==invalid, "keep rejected final provenance");
+    f.send(UnassignedInput{run,{GapReason::QueueDropped,{}}});
+    check(f.app.snapshot().droppedSegments==2, "unknown input length is diagnostic only");
+    f.send(UnassignedInput{run,{GapReason::InputDiscontinuity,{{1,48000,40,50},{1,48000,60,70}}}});
+    f.send(Failed{run,WaitReason::Stream});
+    check(f.app.snapshot().droppedSegments==4, "waiting preserves the lost turns and observed input spans");
+    f.release(run);
+    f.send(ConditionChanged{WaitReason::Stream});
+    check(f.app.snapshot().run && f.app.snapshot().droppedSegments==4, "automatic retry preserves the notice");
+    f.send(Visibility{false});
+    check(!f.app.snapshot().droppedSegments, "explicit pause resets the notice");
+}
+
 void readiness()
 {
     for (bool desktopFirst : {false,true}) {
@@ -190,13 +228,27 @@ void pauseAndDrain()
 
 void settingsAndRecovery()
 {
+    for (const auto route : {Route::Local,Route::CloudFile,Route::CloudRealtime}) {
+        Fixture active;
+        active.settings.route=route;
+        active.settings.cloudKey="fixture";
+        active.start();
+        auto& segmentation=route==Route::Local ? active.settings.localSegmentation :
+                           route==Route::CloudFile ? active.settings.cloudFileSegmentation : active.settings.cloudRealtimeSegmentation;
+        segmentation.endSilenceMs=750;
+        active.send(SettingsCommitted{1,1,active.settings});
+        check(active.count<CutAndDrain>() == 1, "active route's VAD interval switches session");
+    }
     Fixture f;
     f.settings.route = Route::CloudFile;
     f.settings.cloudKey = "fixture";
     auto r = f.start();
     f.settings.realtimeModel = "inactive";
+    f.settings.localSegmentation.endSilenceMs = 800;
+    f.settings.cloudRealtimeSegmentation.vadEnabled = false;
+    f.settings.cloudFileSegmentation.fixedWindowMs = 4000;
     f.send(SettingsCommitted{1,1,f.settings});
-    check(f.count<CutAndDrain>() == 0, "inactive configuration does not switch");
+    check(f.count<CutAndDrain>() == 0, "inactive route and inactive parameter do not switch");
     f.send(Failed{r,WaitReason::Credentials, f.now + 4s});
     f.release(r);
     f.send(SettingsCommitted{2,2,f.settings,KeyEdit::Keep,false});
@@ -358,20 +410,48 @@ void captureStartRace()
         return starts.load();
     });
     hiding.wait();
-    const bool hideReturnedEarly = ui.wait_for(100ms) == std::future_status::ready;
+    const bool hideReturnedEarly = ui.wait_for(2s) == std::future_status::ready;
+    bool readRejected = false, waitingForRelease = false;
+    if (hideReturnedEarly) {
+        readRejected = !b.acceptingCapture(r) && !b.publishCapture(r,{1,48000,1},[]{});
+        f.send(Visibility{true});
+        waitingForRelease = f.app.snapshot().wait == WaitReason::Releases && !f.app.snapshot().run;
+    }
     enterDriver.count_down();
     const bool uiReturned = ui.wait_for(2s) == std::future_status::ready;
     completeLater.count_down();
     const auto whenHidden = ui.get();
-    check(endpoint.get() && !hideReturnedEarly && whenHidden == 1, "hide cannot precede an admitted driver initiation");
-    check(uiReturned, "hide does not wait for later completion");
+    check(endpoint.get() && hideReturnedEarly && whenHidden == 0, "hide does not wait for an in-flight driver start");
+    check(uiReturned && readRejected && waitingForRelease, "revoke closes admission and holds ownership until release");
     check(!b.initiateCaptureStart(r,[&]{ ++starts; }) && starts == 1, "hidden endpoint cannot initiate");
+    f.release(r);
+    check(f.app.snapshot().run && f.app.snapshot().run != r, "new generation waits for endpoint release");
+    check(!b.initiateCaptureStart(r,[&]{ ++starts; }), "old start stays rejected after replacement");
 
     Fixture other;
     auto old = other.start();
     other.send(Visibility{false});
     check(!other.app.inbox().initiateCaptureStart(old,[&]{ ++starts; }) && starts == 1,
           "revoke winning before start prevents actual driver entry");
+}
+
+void endpointNameLifecycle()
+{
+    Fixture f;
+    auto old = f.prepare();
+    f.send(EndpointReady{old,{1,48000,2,SampleEncoding::Float,32,32,3,8},"Speaker A"});
+    check(f.app.snapshot().endpointName == "Speaker A", "ready exposes the current endpoint name");
+    f.send(Failed{old,WaitReason::Endpoint});
+    check(f.app.snapshot().endpointName.empty(), "endpoint failure clears the old name");
+    f.release(old);
+    f.send(ConditionChanged{WaitReason::Endpoint});
+    auto current = *f.app.snapshot().run;
+    f.send(EndpointReady{old,{1,48000,2,SampleEncoding::Float,32,32,3,8},"Stale"});
+    check(f.app.snapshot().endpointName.empty(), "old ready cannot restore a stale name");
+    f.send(EndpointReady{current,{2,48000,2,SampleEncoding::Float,32,32,3,8},"Speaker B"});
+    check(f.app.snapshot().endpointName == "Speaker B", "replacement endpoint supplies its own name");
+    f.send(Visibility{false});
+    check(f.app.snapshot().endpointName.empty(), "pause clears the endpoint name");
 }
 
 void drainCooldown()
@@ -512,8 +592,9 @@ int main(int argc,char** argv)
 {
     try {
         const std::string name = argc > 1 ? argv[1] : "";
-        if (name == "readiness") readiness();
+        if (name == "readiness") { readiness(); endpointNameLifecycle(); }
         else if (name == "link_clock") linkReceiptClock();
+        else if (name == "caption_loss") captionLoss();
         else if (name == "deadline") deadline();
         else if (name == "pause_drain") pauseAndDrain();
         else if (name == "settings_recovery") settingsAndRecovery();

@@ -1,6 +1,7 @@
 #pragma once
 #include "core/SessionController.h"
 #include <QObject>
+#include <QVariantList>
 #include <QVariantMap>
 #include <memory>
 
@@ -15,17 +16,23 @@ public:
     using QObject::QObject;
     QVariantMap view() const { return view_; }
     void refresh(const core::SessionSnapshot&,bool settingsRepairRequired=false);
+    void refreshHistory(const core::HistoryStore&);
     void setDictionary(core::DictVersion, std::shared_ptr<const lexicon::VocabularyIndex>);
-    QVariantMap wordAt(bool preview, const QString& original, int position) const;
+    Q_INVOKABLE QVariantMap wordAt(bool preview, const QString& original, int position) const;
     enum Command { Previous = 1, Next, Live, ToggleVisible, Settings, Quit };
     Q_ENUM(Command)
     Q_INVOKABLE void command(int action) { emit requested(static_cast<Command>(action)); }
+    Q_INVOKABLE void selectHistory(const QString& id);
+    Q_INVOKABLE void previewTheme(const QString& theme) { emit themePreviewRequested(theme); }
 signals:
     void requested(Command);
+    void historyRequested(quint64 id);
+    void themePreviewRequested(const QString& theme);
     void changed();
     void wordContextChanged();
 private:
     QVariantMap view_;
+    QVariantList history_;
     core::DictVersion dictionaryVersion_;
     std::shared_ptr<const lexicon::VocabularyIndex> dictionary_;
     std::optional<core::CaptionLine> main_, preview_;

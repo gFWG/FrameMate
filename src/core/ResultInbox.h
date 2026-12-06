@@ -13,8 +13,8 @@ struct Drained { RunKey run; };
 struct DrainExpired { RunKey run; };
 using Delivery = std::variant<CaptionEvent, Drained, DrainExpired, InferenceStarted, SessionInput>;
 
-// Shared by producers and the single UI consumer. Callbacks inside admission operations
-// only enqueue or initiate asynchronous work. They must not block or re-enter this object.
+// Shared by producers and the single UI consumer. Except for capture start,
+// admission callbacks run under the lock and must not block or re-enter this object.
 class ResultInbox {
 public:
     static constexpr std::size_t eventLimit = 256, batchLimit = 32;
@@ -22,14 +22,16 @@ public:
     // Install before starting any producer. The sink outlives this inbox.
     void setMetrics(Metrics& sink) { metrics_ = &sink; }
     Metrics& metrics() const { return *metrics_; }
-    // Capture-only lanes close at freeze. Already-admitted DSP data uses initiateAudio.
+    // Capture-only lanes close at freeze. A successful check claims one driver
+    // operation; revoke may occur while it runs. Only publishCapture commits data.
+    // Already-admitted DSP data uses initiateAudio.
     bool acceptingCapture(RunKey);
-    // One nonblocking driver read, bounded copy and release, serialized with freeze/revoke.
-    bool readCapture(RunKey, const std::function<void()>& read);
     bool publishCaptureGap(StreamGap);
     bool publishCapture(RunKey, SourcePosition cutoff, const std::function<void()>& enqueue);
     bool initiatePreparation(RunKey, const std::function<void()>& initiate);
-    // Invoke the actual driver-start initiation here, then return without awaiting completion.
+    // Claim once under the lock, then invoke the driver start outside it. Revoke can
+    // win after the claim; the caller must retain ownership until the call returns
+    // and stop/release the endpoint if capture is no longer accepted.
     bool initiateCaptureStart(RunKey, const std::function<void()>& initiate);
     bool initiateAudio(RunKey, const std::function<void()>& initiate);
     bool beginInference(TurnKey, SourceSpan, std::chrono::nanoseconds audioDuration);

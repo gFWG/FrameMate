@@ -44,6 +44,7 @@ if(BUILD_TESTING)
         versioned_annotations
         retained_annotation_candidates
         default_history_limit
+        workbench_selection
     )
         add_test(NAME core.caption.${replay_case} COMMAND caption_replay ${replay_case})
         set_tests_properties(core.caption.${replay_case} PROPERTIES LABELS core)
@@ -54,7 +55,7 @@ if(BUILD_TESTING)
     target_compile_options(session_replay PRIVATE /W4 /permissive- /utf-8)
     foreach(replay_case IN ITEMS readiness deadline pause_drain settings_recovery capacity
             event_limit tail_history wake_exit concurrent_stop partial_prepare ordered_drafts
-            capture_start_race capture_gap_freeze worker_fault drain_cooldown link_clock)
+            capture_start_race capture_gap_freeze worker_fault drain_cooldown link_clock caption_loss)
         add_test(NAME core.session.${replay_case} COMMAND session_replay ${replay_case})
         set_tests_properties(core.session.${replay_case} PROPERTIES LABELS session)
     endforeach()
@@ -66,6 +67,7 @@ add_library(myasr_desktop STATIC
     src/resources/ThreadReturn.cpp
     src/desktop/AppComposition.cpp
     src/desktop/DesktopViewModel.cpp
+    src/desktop/HistoryView.cpp
     src/desktop/OverlayWindow.cpp
     src/desktop/TrayIcon.cpp
     src/desktop/DesktopAvailability.cpp
@@ -73,7 +75,8 @@ add_library(myasr_desktop STATIC
 qt_add_resources(myasr_desktop desktop_qml
     PREFIX "/desktop"
     BASE src/desktop/qml
-    FILES src/desktop/qml/Overlay.qml src/desktop/qml/SettingsEntry.qml src/desktop/qml/Settings.qml
+    FILES src/desktop/qml/Overlay.qml src/desktop/qml/CaptionSurface.qml
+          src/desktop/qml/SettingsEntry.qml src/desktop/qml/Settings.qml
 )
 qt_add_executable(MyASR WIN32 src/desktop/main.cpp src/desktop/PackageCheck.cpp)
 add_library(myasr_runtime STATIC src/desktop/AppRuntime.cpp src/resources/Diagnostics.cpp)
@@ -92,7 +95,7 @@ if(BUILD_TESTING)
     set_target_properties(desktop_replay PROPERTIES AUTOMOC ON)
     target_link_libraries(desktop_replay PRIVATE myasr_desktop Qt6::Test)
     target_compile_options(desktop_replay PRIVATE /utf-8)
-    foreach(replay_case IN ITEMS nonactivation review savedPlacement foregroundClick mediaRepair)
+    foreach(replay_case IN ITEMS nonactivation review savedPlacement foregroundClick mediaRepair menuExit)
         add_test(NAME desktop.${replay_case} COMMAND desktop_replay ${replay_case} -o -,txt)
         set_tests_properties(desktop.${replay_case} PROPERTIES LABELS desktop RUN_SERIAL TRUE)
     endforeach()
@@ -181,9 +184,10 @@ if(BUILD_TESTING)
     target_link_libraries(model_transaction PRIVATE myasr_desktop Qt6::Test winmm)
     target_compile_options(model_transaction PRIVATE /utf-8)
     add_test(NAME models.transaction COMMAND model_transaction transactions pinsDirectories preservesForeignFile independentRemoval restartAndIntegrity resumeModelProtection settingsButtons -o -,txt)
+    add_test(NAME models.recovery COMMAND model_transaction isolatesInvalidIndexRows recoveryPreservesReplacedPayload indexedReplacementIsPreserved oversizedCommitKeepsReadableIndex -o -,txt)
     add_test(NAME models.junction COMMAND model_transaction rejectsDirectoryJunction literalIndexEntry -o -,txt)
     add_test(NAME models.base_lease COMMAND model_transaction realLease -o -,txt)
-    set_tests_properties(models.transaction models.junction models.base_lease PROPERTIES LABELS models)
+    set_tests_properties(models.transaction models.recovery models.junction models.base_lease PROPERTIES LABELS models)
     set_tests_properties(models.base_lease PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 

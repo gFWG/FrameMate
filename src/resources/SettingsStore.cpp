@@ -28,7 +28,7 @@ struct SettingsEdit {
     QString key;
     bool explicitSave;
 };
-// Normalize only owned fields, keeping extensions in recognized v1 objects.
+// Normalize owned fields and retain extensions in recognized settings objects.
 QString readSettings(const QString& path,QJsonObject& disk) {
     QFile file(path);
     const auto nativePath=QDir::toNativeSeparators(path).toStdWString();
@@ -41,10 +41,27 @@ QString readSettings(const QString& path,QJsonObject& disk) {
     const auto doc=QJsonDocument::fromJson(bytes,&error);
     if(error.error!=QJsonParseError::NoError || !doc.isObject()) return QStringLiteral("设置文件损坏，根节点须为 JSON 对象");
     auto root=doc.object();
-    if(root.contains("schemaVersion") && root["schemaVersion"]!=QJsonValue(1))
+    if(root.contains("schemaVersion") && root["schemaVersion"]!=QJsonValue(1) && root["schemaVersion"]!=QJsonValue(2))
         return QStringLiteral("设置文件版本不受支持");
     const auto defaults=codec::defaults();
     QString issue;
+    if(!root.contains("schemaVersion") || root["schemaVersion"]==QJsonValue(1)) {
+        if(root.contains("segmentation") && !root["segmentation"].isObject())
+            issue=QStringLiteral("无效设置组：segmentation");
+        auto segmentation=root["segmentation"].toObject();
+        for(const auto& key:QStringList{"vadEnabled","endSilenceMs","fixedWindowMs"}) {
+            const auto value=segmentation.value(key);
+            for(const auto& route:QStringList{"local","cloudFile","cloudRealtime"}) {
+                const auto path="segmentation."+route+"."+key;
+                if(!value.isUndefined()) codec::assign(root,path,value);
+            }
+        }
+        segmentation=root["segmentation"].toObject();
+        segmentation.remove("vadEnabled");
+        segmentation.remove("endSilenceMs");
+        segmentation.remove("fixedWindowMs");
+        root["segmentation"]=segmentation;
+    }
     for(auto group=defaults.begin();group!=defaults.end();++group) {
         if(!group.value().isObject()) continue;
         auto fields=group.value().toObject();
@@ -52,6 +69,20 @@ QString readSettings(const QString& path,QJsonObject& disk) {
             issue=QStringLiteral("无效设置组：")+group.key();
         for(auto it=fields.begin();it!=fields.end();++it) {
             const auto name=group.key()+"."+it.key();
+            if(group.key()=="segmentation") {
+                const auto route=codec::field(root,name);
+                if(!route.isUndefined() && !route.isObject()) issue=QStringLiteral("无效设置组：")+name;
+                const auto routeDefaults=it.value().toObject();
+                for(auto item=routeDefaults.begin();item!=routeDefaults.end();++item) {
+                    const auto path=name+"."+item.key();
+                    const auto value=codec::field(root,path);
+                    if(!codec::valid(path,value)) {
+                        if(!value.isUndefined()) issue=QStringLiteral("无效字段：")+path;
+                        codec::assign(root,path,item.value());
+                    }
+                }
+                continue;
+            }
             const auto value=codec::field(root,name);
             if(!codec::valid(name,value)) {
                 if(!value.isUndefined() && group.key()!="display") {
@@ -71,7 +102,7 @@ QString readSettings(const QString& path,QJsonObject& disk) {
         // Offer the standard repair draft. Only an explicit confirmed save commits it.
         codec::assign(root,"recognition.language",codec::field(defaults,"recognition.language"));
     }
-    root["schemaVersion"]=1;
+    root["schemaVersion"]=2;
     disk=root;
     return issue;
 }
@@ -173,7 +204,7 @@ struct SettingsStore::Impl {
         const auto cloudProblem=codec::cloudIssue(next);
         if(!cloudProblem.isEmpty()) { fail(cloudProblem); return; }
         if(edit.intent==KeyEdit::Set && (edit.key.isEmpty() || !codec::valid("cloud.apiKey",edit.key))) {
-            fail(QStringLiteral("密钥为空或含有控制字符"));
+            fail(QStringLiteral("密钥须由不含空格的可见 ASCII 字符组成"));
             return;
         }
         std::optional<DictionaryCandidate> candidate;
@@ -266,7 +297,7 @@ void SettingsStore::load() {
     d->readingDictionary=true;
     QMetaObject::invokeMethod(d->worker,[this]{
         auto error=readSettings(d->path,d->disk);
-        // readSettings preserves validated v1 fields and leaves unknown roots at defaults.
+        // readSettings preserves validated fields and leaves unsupported roots at defaults.
         auto saved=codec::decode(d->disk);
         const auto source=codec::field(d->disk,"dictionary.csvPath").toString();
         auto values=codec::fields(saved);
@@ -305,15 +336,16 @@ void SettingsStore::load() {
 }
 bool SettingsStore::installForm(ModelStore* models) {
     auto window=std::make_unique<QQuickView>();
-    window->setTitle(QStringLiteral("MyASR 设置"));
+    window->setTitle(QStringLiteral("MyASR"));
     window->setResizeMode(QQuickView::SizeRootObjectToView);
+    window->rootContext()->setContextProperty("desktop",&d->app.desktop());
     window->rootContext()->setContextProperty("settingsStore",this);
     window->rootContext()->setContextProperty("modelStore",static_cast<QObject*>(models));
     window->setSource(QUrl("qrc:/desktop/Settings.qml"));
     if(window->status()!=QQuickView::Ready) return false;
     d->formInstalled=true;
-    window->resize(590,710);
-    window->setMinimumSize({420,360});
+    window->resize(980,680);
+    window->setMinimumSize({480,400});
     d->app.setSettingsWindow(std::move(window));
     return true;
 }

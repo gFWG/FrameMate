@@ -30,8 +30,10 @@ SessionController::Config SessionController::effective() const
     const auto& s = *saved_;
     const auto& model = s.route == Route::Local ? s.localModel :
                         s.route == Route::CloudFile ? s.fileModel : s.realtimeModel;
+    const auto& segmentation = s.route == Route::Local ? s.localSegmentation :
+                               s.route == Route::CloudFile ? s.cloudFileSegmentation : s.cloudRealtimeSegmentation;
     return {s.route, s.language, model, s.route == Route::Local || masked_ ? std::string{} : s.cloudKey,
-            {s.vadEnabled, s.vadEnabled ? s.endSilenceMs : s.fixedWindowMs}};
+            {segmentation.vadEnabled, segmentation.vadEnabled ? segmentation.endSilenceMs : segmentation.fixedWindowMs}};
 }
 
 void SessionController::cancelRetry()
@@ -55,6 +57,7 @@ void SessionController::promote(Config target)
     cancelRetry();
     active_ = std::move(target);
     cloudFailures_ = 0;
+    droppedSegments_ = 0;
     ++session_;
     wait_ = WaitReason::None;
 }
@@ -100,7 +103,6 @@ void SessionController::reconcile()
     endpointReady_ = processorReady_ = routeReady_ = false;
     realtimeReadyAt_.reset();
     phase_ = Phase::Preparing;
-    droppedSegments_ = 0;
     fileSizeIssue_.reset();
     inbox_.prepare(*run_);
     preparedAt_=clock_();
@@ -116,8 +118,11 @@ void SessionController::captions(CaptionResult result)
     if (!result.annotationCandidates.empty())
         effects_.push_back(AnnotateEntries{std::move(result.annotationCandidates)});
     if (!run_) return;
-    if (result.gapReason == GapReason::QueueDropped) ++droppedSegments_;
     if (result.gapReason) {
+        // A turn that settled without a caption is visible loss, regardless of its cause.
+        // Stream faults have their own waiting state; intentional cancellation is silent.
+        if (result.status == CaptionStatus::Accepted && *result.gapReason != GapReason::Cancelled)
+            ++droppedSegments_;
         fileSizeIssue_ = result.fileSize;
         effects_.push_back(ReportGap{*run_, *result.gapReason, result.fileSize, result.sourceSpan});
     }
@@ -138,12 +143,14 @@ void SessionController::stop(bool settle)
     reducer_.retireRun(run);
     effects_.push_back(CancelRun{run});
     run_.reset();
+    endpointName_.clear();
 }
 
 void SessionController::pause()
 {
     cancelRetry();
     stop(false);
+    droppedSegments_ = 0;
     promotePending();
     if (!active_ || active_->route == Route::Local || !requiresCloudRepair(wait_)) wait_ = WaitReason::None;
     phase_ = Phase::Paused;
@@ -160,7 +167,8 @@ void SessionController::finishDrain(RunKey run)
 void SessionController::reportInputLoss(RunKey run, const InputLoss& loss)
 {
     if (run != run_) return;
-    if (loss.reason == GapReason::QueueDropped) ++droppedSegments_;
+    // Unassigned audio has no turn ID. Its spans are the disjoint, observed losses.
+    droppedSegments_ += loss.observed.size();
     if (loss.observed.empty()) effects_.push_back(ReportGap{run, loss.reason});
     for (const auto& span : loss.observed)
         effects_.push_back(ReportGap{run, loss.reason, {}, span});
@@ -295,10 +303,11 @@ void SessionController::handle(SessionInput input)
         },
         [&](Sleep){ sleeping_ = true; desktop_ = false; pause(); },
         [&](Resume){ sleeping_ = false; desktop_ = false; pause(); effects_.push_back(CheckDesktop{}); },
-        [&](Exit){ cancelRetry(); stop(false); pending_.reset(); phase_ = Phase::Exiting; },
+        [&](Exit){ cancelRetry(); stop(false); pending_.reset(); visible_ = false; phase_ = Phase::Exiting; },
         [&](EndpointReady e){
             if (phase_ != Phase::Preparing || run_ != e.run || endpointReady_) return;
             endpointReady_ = true;
+            endpointName_ = std::move(e.friendlyName);
             owners_.insert({e.run,Owner::Processor});
             effects_.push_back(PrepareProcessor{e.run,e.format,active_->segmentation,active_->route,active_->language});
             reconcile();
@@ -334,6 +343,7 @@ void SessionController::handle(SessionInput input)
             reconcile();
         },
         [&](Navigate e){ history_.navigate(e.direction); },
+        [&](SelectHistory e){ history_.select(e.id); },
         [&](ReturnToLive){ history_.returnToLive(); },
         [&](Annotated e){ history_.attach(std::move(e)); },
         [&](DictionaryPublished e){ publishDictionary(e.version); },
@@ -404,6 +414,7 @@ SessionSnapshot SessionController::snapshot() const
     }
     if (saved_) view.saved = static_cast<const SettingsView&>(*saved_);
     view.run = run_;
+    view.endpointName = endpointName_;
     if (active_) {
         view.route = active_->route;
         view.language = active_->language;
@@ -411,7 +422,7 @@ SessionSnapshot SessionController::snapshot() const
     }
     view.outstandingOwners = owners_.size();
     view.fileSizeIssue = fileSizeIssue_;
-    view.droppedSegments = run_ ? droppedSegments_ : 0;
+    view.droppedSegments = droppedSegments_;
     view.captions = reducer_.snapshot();
     if (saved_) view.display = saved_->display;
     return view;

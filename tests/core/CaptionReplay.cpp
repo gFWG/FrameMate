@@ -413,6 +413,27 @@ void defaultHistoryRetainsTen()
           "default history applies a ten-entry limit on valid appends");
 }
 
+void workbenchSelection()
+{
+    Replay replay;
+    replay.add(1, "one");
+    replay.add(2, "two");
+    check(replay.history.select({2}), "the workbench may select the newest final for lookup");
+    auto snapshot = replay.captions.snapshot();
+    check(snapshot.selected == HistoryId{2} && !snapshot.preview && !snapshot.processing,
+          "selecting the live final does not duplicate it");
+    check(!replay.history.select({9}), "ignore a stale or unknown workbench ID");
+    replay.openTurn(3);
+    check(replay.captions.snapshot().processing, "an open turn reports active processing");
+    replay.finish(3, "three");
+    snapshot = replay.captions.snapshot();
+    check(snapshot.main && snapshot.main->text == "two" && snapshot.preview &&
+              snapshot.preview->text == "three" && !snapshot.processing,
+          "a final appears below the selected entry and clears processing");
+    check(replay.history.navigate(HistoryDirection::Next) && !replay.captions.snapshot().selected,
+          "advancing to the most recent final returns to automatic following");
+}
+
 struct Case {
     std::string_view name;
     void (*run)();
@@ -433,6 +454,7 @@ constexpr Case cases[] = {
     {"versioned_annotations", versionedAnnotations},
     {"retained_annotation_candidates", releaseSchedulesOnlyRetainedEntries},
     {"default_history_limit", defaultHistoryRetainsTen},
+    {"workbench_selection", workbenchSelection},
 };
 
 }  // namespace

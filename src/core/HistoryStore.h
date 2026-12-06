@@ -31,6 +31,7 @@ public:
 
     bool setLimit(std::size_t limit);
     bool navigate(HistoryDirection direction);
+    bool select(HistoryId id);
     void returnToLive();
 
     bool setDictVersion(DictVersion version);

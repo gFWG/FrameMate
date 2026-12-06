@@ -12,13 +12,18 @@ TrayIcon::TrayIcon(DesktopViewModel& model,std::function<void(SessionInput)> sen
     QObject::connect(&retry_,&QTimer::timeout,&retry_,[this]{ addIcon(); });
 }
 TrayIcon::~TrayIcon() {
+    shutdown();
+    if (icon_) DestroyIcon(icon_);
+}
+void TrayIcon::shutdown() {
+    retry_.stop();
     if (hwnd_) {
         Shell_NotifyIconW(NIM_DELETE,&data_);
         // The WTS subscription must be released before destroying its window.
         desktop_.attach(nullptr);
         DestroyWindow(hwnd_);
+        hwnd_ = nullptr;
     }
-    if (icon_) DestroyIcon(icon_);
 }
 bool TrayIcon::initialize() {
     WNDCLASSW wc{};
@@ -69,7 +74,7 @@ void TrayIcon::menu(std::optional<POINT> anchor) {
     entry(DesktopViewModel::Live,L"回到实时",view.value("live").toBool());
     AppendMenuW(popup,MF_SEPARATOR,0,nullptr);
     entry(DesktopViewModel::ToggleVisible,view.value("visible").toBool()?L"隐藏浮窗":L"显示浮窗");
-    entry(DesktopViewModel::Settings,L"设置");
+    entry(DesktopViewModel::Settings,L"打开工作台");
     entry(DesktopViewModel::Quit,L"退出");
     POINT point = anchor.value_or(POINT{});
     if (!anchor) {

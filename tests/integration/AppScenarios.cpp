@@ -142,7 +142,8 @@ struct Fixture {
         until([&]{return app().snapshot().revision>rev && !runtime->settings().saving();},"actual settings receipt");
     }
     void select(Route route,bool vad=false) {
-        save({{"recognition.route",name(route)},{"segmentation.vadEnabled",vad},{"segmentation.fixedWindowMs",1000}});
+        const auto prefix=QStringLiteral("segmentation.")+name(route)+".";
+        save({{"recognition.route",name(route)},{prefix+"vadEnabled",vad},{prefix+"fixedWindowMs",1000}});
     }
     void install() {
         runtime->models()->install("base-q5_1");
@@ -319,7 +320,7 @@ private slots:
         QByteArray previous;
         for(bool vad:{false,true}) {
             Fixture f;f.select(Route::CloudRealtime,vad);
-            f.save({{"segmentation.fixedWindowMs",2000}});f.app().dispatch(Visibility{true});f.running();
+            f.save({{"segmentation.cloudRealtime.fixedWindowMs",2000}});f.app().dispatch(Visibility{true});f.running();
             PrepareProcessor config{f.device.run,f.device.format,{vad,vad?300:2000},Route::CloudRealtime,"ja"};
             struct Packet {SourceSpan source;std::vector<audio::Processed> output;};
             // The actual MFT belongs to an MTA. Build the same immutable processor outputs
@@ -808,6 +809,7 @@ private slots:
             }
         }
         f.device.holdReturn=f.wire->holdRelease=true;f.app().dispatch(Exit{});
+        QVERIFY(!f.app().overlay().isVisible());
         QTest::qWait(20);QVERIFY(!f.app().finished());QVERIFY(f.wire->active());
         f.wire->releaseAll();
         QTRY_VERIFY(f.device.retiring.load());QVERIFY(!f.app().finished());

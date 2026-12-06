@@ -2,6 +2,7 @@
 #include "resources/ModelStore.h"
 #include <QCryptographicHash>
 #include <QDir>
+#include <QDirIterator>
 #include <QElapsedTimer>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -95,6 +96,18 @@ struct Gate {
 };
 using Records=QMap<QString,QString>;
 const QString indexName="installed.json";
+constexpr int maxIndexBytes=16*1024;
+const QString markerName=".myasr-install";
+const QRegularExpression generationPattern("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\z");
+QByteArray markerData(const QString& id,const QString& generation) {
+    return QByteArray("MyASR installation v1\n")+id.toUtf8()+"\n"+generation.toLatin1()+"\n";
+}
+QByteArray fileIdentity(HANDLE h) {
+    BY_HANDLE_FILE_INFORMATION info{};
+    if(!GetFileInformationByHandle(h,&info)) return {};
+    return QByteArray::number(info.dwVolumeSerialNumber)+":"+QByteArray::number(info.nFileIndexHigh)
+        +":"+QByteArray::number(info.nFileIndexLow)+"\n";
+}
 const QString repair=QStringLiteral("模型索引不可用，请检查用户目录并修复索引");
 }
 ModelLease::ModelLease(core::RunKey key,void* handle,std::function<void()> returned)
@@ -132,6 +145,7 @@ struct ModelStore::Impl {
 
     // File thread state.
     Records records;
+    QJsonObject indexEntries;
     struct Candidate {
         QString id, generation, error;
         Directories dirs;
@@ -169,25 +183,25 @@ struct ModelStore::Impl {
             auto h=pinFile(QDir(dirs.path).filePath(indexName));
             if(!h) ok=missing();
             else {
-                char buffer[16385];
+                char buffer[maxIndexBytes+1];
                 DWORD n{};
                 ok=regular(h.get(),false) && ReadFile(h.get(),buffer,sizeof(buffer),&n,nullptr) && n<sizeof(buffer);
                 const auto json=ok ? QJsonDocument::fromJson(QByteArray(buffer,n)) : QJsonDocument{};
                 ok=json.isObject();
-                auto entries=json.object();
-                static const QRegularExpression uuid("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\z");
-                for(auto it=entries.begin();ok && it!=entries.end();++it) {
+                indexEntries=json.object();
+                for(auto it=indexEntries.begin();ok && it!=indexEntries.end();++it) {
                     const auto spec=specs.constFind(it.key());
                     const auto row=it.value().toObject();
                     const auto generation=row.value("installation").toString();
-                    ok=spec!=specs.cend() && uuid.match(generation).hasMatch()
+                    const bool valid=spec!=specs.cend() && generationPattern.match(generation).hasMatch()
                         && row.value("revision")==spec->revision && row.value("id")==spec->id
                         && row.value("sha256").toString().toLatin1()==spec->sha256;
-                    if(ok) records.insert(spec->id,generation);
+                    if(valid) records.insert(spec->id,generation);
                 }
             }
         }
         if(!ok) records.clear();
+        if(ok) recover();
         QStringList found;
         for(auto it=records.cbegin();it!=records.cend();++it) {
             Directories pin;
@@ -205,38 +219,96 @@ struct ModelStore::Impl {
     bool commit(const Records& next) {
         Directories dirs;
         if(!root(dirs)) return false;
-        QJsonObject entries;
+        QJsonObject entries=indexEntries;
+        for(auto it=records.cbegin();it!=records.cend();++it)
+            if(!next.contains(it.key())) entries.remove(it.key());
         for(auto it=next.begin();it!=next.end();++it) {
             const auto& spec=specs.value(it.key());
             entries.insert(it.key(),QJsonObject{{"id",it.key()},{"installation",it.value()},
                 {"revision",spec.revision},{"sha256",QString::fromLatin1(spec.sha256)}});
         }
+        const auto data=QJsonDocument(entries).toJson(QJsonDocument::Compact);
+        // load() accepts at most 16 KiB, including preserved rows from newer catalogs.
+        if(data.size()>maxIndexBytes) return false;
         const auto candidate=QUuid::createUuid().toString(QUuid::WithoutBraces)+".tmp";
         auto file=openHandle(QDir(dirs.path).filePath(candidate),GENERIC_WRITE|DELETE,0,CREATE_NEW,
                              FILE_FLAG_OPEN_REPARSE_POINT);
         if(!file) return false;
-        const auto data=QJsonDocument(entries).toJson(QJsonDocument::Compact);
         if(!writeAll(file.get(),data) || !FlushFileBuffers(file.get())
             || !renameLeaf(file.get(),indexName,true)) {
             dispose(file.get());
             return false;
         }
         records=next;
+        indexEntries=entries;
         return true;
     }
     enum class Cleanup { Done, Leased, Residue };
+    bool matchesMarker(HANDLE h,const QString& id,const QString& generation,HANDLE payload) {
+        const auto identity=fileIdentity(payload);
+        if(identity.isEmpty()) return false;
+        const auto expected=markerData(id,generation)+identity;
+        QByteArray bytes(expected.size()+1,Qt::Uninitialized);
+        DWORD count{};
+        if(!regular(h,false) || !ReadFile(h,bytes.data(),DWORD(bytes.size()),&count,nullptr)) return false;
+        bytes.resize(count);
+        return bytes==expected;
+    }
+    Handle openMarker(const QString& path) {
+        return openHandle(QDir(path).filePath(markerName),GENERIC_READ|DELETE,0,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    void recover() {
+        for(auto it=specs.cbegin();it!=specs.cend();++it) {
+            Directories family;
+            if(!root(family) || !family.enter(it.key())) continue;
+            QDirIterator generations(family.path,QDir::Dirs|QDir::NoDotAndDotDot|QDir::Hidden|QDir::System);
+            while(generations.hasNext()) {
+                generations.next();
+                const auto generation=generations.fileName();
+                if(!generationPattern.match(generation).hasMatch()
+                    || indexEntries.value(it.key()).toObject().value("installation").toString()==generation) continue;
+                Directories dirs;
+                if(!root(dirs) || !dirs.enter(it.key()) || !dirs.enter(generation,false,DELETE)) continue;
+                auto owned=openMarker(dirs.path);
+                if(!owned) continue;
+                QDirIterator leaves(dirs.path,QDir::AllEntries|QDir::NoDotAndDotDot|QDir::Hidden|QDir::System);
+                bool safe=true;
+                QString payload;
+                while(leaves.hasNext()) {
+                    leaves.next();
+                    const auto leaf=leaves.fileName();
+                    if(leaf==markerName) continue;
+                    if((leaf!="download.part" && leaf!=it->filename) || !payload.isEmpty()) { safe=false; break; }
+                    payload=leaf;
+                }
+                if(!safe || payload.isEmpty()) continue;
+                auto file=openHandle(QDir(dirs.path).filePath(payload),DELETE|FILE_READ_ATTRIBUTES,0,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT);
+                if(!file || !regular(file.get(),false) || !matchesMarker(owned.get(),it.key(),generation,file.get())
+                    || !dispose(file.get())) continue;
+                file.reset();
+                if(!dispose(owned.get())) continue;
+                owned.reset();
+                dispose(dirs.pins.back().get());
+            }
+        }
+    }
     Cleanup cleanInstalled(const QString& id,const QString& generation) {
         Directories dirs;
         if(!root(dirs) || !dirs.enter(id) || !dirs.enter(generation,false,DELETE))
             return missing() ? Cleanup::Done : Cleanup::Residue;
+        auto owned=openMarker(dirs.path);
+        if(!owned && !missing()) return Cleanup::Residue;
         const auto path=QDir(dirs.path).filePath(specs.value(id).filename);
         auto weight=openHandle(path,DELETE|FILE_READ_ATTRIBUTES,FILE_SHARE_READ,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT);
         if(weight) {
-            if(!regular(weight.get(),false) || !dispose(weight.get())) return Cleanup::Residue;
+            if(!regular(weight.get(),false) || (owned && !matchesMarker(owned.get(),id,generation,weight.get()))
+                || !dispose(weight.get())) return Cleanup::Residue;
             weight.reset();
         } else if(GetLastError()==ERROR_SHARING_VIOLATION) {
             return Cleanup::Leased;
-        } else if(!missing()) return Cleanup::Residue;
+        } else if(!missing() || owned) return Cleanup::Residue;
+        if(owned && !dispose(owned.get())) return Cleanup::Residue;
+        owned.reset();
         // A nonempty directory has independent contents. Leave it intact.
         return dispose(dirs.pins.back().get()) ? Cleanup::Done : Cleanup::Residue;
     }
@@ -248,8 +320,12 @@ struct ModelStore::Impl {
         if(!j.committed && j.ownsDir) {
             // CREATE_NEW is the ownership boundary. The same open handle
             // identifies our staging leaf even if publication already renamed it.
+            auto owned=j.pinnedDir ? openMarker(j.dirs.path) : Handle{};
+            bool markerMatches=owned && j.file && matchesMarker(owned.get(),j.id,j.generation,j.file.get());
             bool clean=!j.file || dispose(j.file.get());
             j.file.reset();
+            if(owned && (!markerMatches || !dispose(owned.get()))) clean=false;
+            owned.reset();
             if(!j.pinnedDir || !dispose(j.dirs.pins.back().get()) || !clean)
                 j.error+=QStringLiteral("；临时文件有残留");
         }
@@ -287,8 +363,16 @@ struct ModelStore::Impl {
         ULARGE_INTEGER free{};
         if(!GetDiskFreeSpaceExW(wide(path),&free,nullptr,nullptr) || free.QuadPart<specs.value(id).bytes)
             return stop(QStringLiteral("可用磁盘空间不足"));
-        j.file=openHandle(QDir(path).filePath("download.part"),GENERIC_WRITE|DELETE,0,CREATE_NEW,FILE_FLAG_OPEN_REPARSE_POINT);
+        j.file=openHandle(QDir(path).filePath("download.part"),GENERIC_WRITE|FILE_READ_ATTRIBUTES|DELETE,0,CREATE_NEW,FILE_FLAG_OPEN_REPARSE_POINT);
         if(!j.file) return stop(QStringLiteral("无法创建下载文件"));
+        const auto identity=fileIdentity(j.file.get());
+        auto ownership=openHandle(QDir(path).filePath(markerName),GENERIC_WRITE|DELETE,0,CREATE_NEW,FILE_FLAG_OPEN_REPARSE_POINT);
+        if(identity.isEmpty() || !ownership || !writeAll(ownership.get(),markerData(id,j.generation)+identity)
+            || !FlushFileBuffers(ownership.get())) {
+            if(ownership) dispose(ownership.get());
+            return stop(QStringLiteral("无法创建安装标记"));
+        }
+        ownership.reset();
         if(*j.cancelled) return stop(QStringLiteral("已取消下载"));
         j.progress.start();
         j.transfer=net.start(net::Download{specs.value(id).url().toStdString()},
