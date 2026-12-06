@@ -1,5 +1,5 @@
 #include "local/CpuBackend.h"
-#include <ggml-backend.h>
+#include <ggml-backend-impl.h>
 #include <windows.h>
 #include <array>
 #include <filesystem>
@@ -16,10 +16,11 @@ bool registerLocalCpu() {
         auto module = LoadLibraryExW(candidate.c_str(), nullptr,
                                      LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
         if (!module) continue;
-        const auto score = reinterpret_cast<int (*)()>(GetProcAddress(module, "ggml_backend_score"));
-        const auto init = reinterpret_cast<ggml_backend_reg_t (*)()>(GetProcAddress(module, "ggml_backend_init"));
+        const auto score = reinterpret_cast<ggml_backend_score_t>(GetProcAddress(module, "ggml_backend_score"));
+        const auto init = reinterpret_cast<ggml_backend_init_t>(GetProcAddress(module, "ggml_backend_init"));
         if (score && init && score() > 0) {
-            if (auto registration = init()) {
+            const auto registration = init();
+            if (registration && registration->api_version == GGML_BACKEND_API_VERSION) {
                 ggml_backend_register(registration);
                 // The registry retains function pointers until process teardown.
                 return true;

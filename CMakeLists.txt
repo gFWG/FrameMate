@@ -136,6 +136,7 @@ if(BUILD_TESTING)
 endif()
 include(cmake/Whisper.cmake)
 target_sources(myasr_desktop PRIVATE src/audio/Segmenter.cpp src/audio/SileroVad.cpp src/local/CpuBackend.cpp)
+set_property(SOURCE src/local/CpuBackend.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${whisper_SOURCE_DIR}/ggml/src")
 target_link_libraries(myasr_desktop PRIVATE whisper)
 if(BUILD_TESTING)
     add_executable(segment_replay tests/audio/SegmentReplay.cpp)
@@ -203,6 +204,24 @@ if(BUILD_TESTING)
     add_test(NAME local.contract COMMAND whisper_queue contract)
     add_test(NAME local.drain COMMAND whisper_queue drain)
     add_test(NAME local.cpu COMMAND whisper_queue real)
+    # Never replace either production DLL. The test process and its deliberately
+    # incompatible first candidate live together in a private executable directory.
+    set(cpu_fixture_dir "${CMAKE_CURRENT_BINARY_DIR}/cpu-abi/$<CONFIG>")
+    add_library(stale_cpu_backend MODULE tests/local/StaleBackend.cpp)
+    target_include_directories(stale_cpu_backend PRIVATE "${whisper_SOURCE_DIR}/ggml/src" "${whisper_SOURCE_DIR}/ggml/include")
+    set_target_properties(stale_cpu_backend PROPERTIES OUTPUT_NAME ggml-cpu-haswell LIBRARY_OUTPUT_DIRECTORY "${cpu_fixture_dir}")
+    add_executable(cpu_backend_fallback tests/local/CpuBackendFallback.cpp)
+    set_target_properties(cpu_backend_fallback PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${cpu_fixture_dir}")
+    target_include_directories(cpu_backend_fallback PRIVATE "${whisper_SOURCE_DIR}/ggml/src")
+    target_link_libraries(cpu_backend_fallback PRIVATE myasr_desktop ggml)
+    add_custom_target(cpu_fallback_libraries
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${cpu_fixture_dir}"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:ggml>" "$<TARGET_FILE:ggml-base>" "$<TARGET_FILE:ggml-cpu-sse42>" "${cpu_fixture_dir}"
+        DEPENDS ggml ggml-base ggml-cpu-sse42 VERBATIM)
+    add_dependencies(cpu_backend_fallback stale_cpu_backend cpu_fallback_libraries)
+    add_test(NAME local.cpu_abi COMMAND cpu_backend_fallback "$<TARGET_FILE:stale_cpu_backend>")
+    set_tests_properties(local.cpu_abi PROPERTIES LABELS local)
     set_tests_properties(local.queue local.watchdog local.contract local.drain local.cpu PROPERTIES LABELS local TIMEOUT 150)
     set_tests_properties(local.cpu PROPERTIES SKIP_RETURN_CODE 77)
 endif()
