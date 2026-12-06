@@ -5,6 +5,7 @@
 #include <QLocale>
 #include <QUuid>
 #include <algorithm>
+#include <atomic>
 #include <charconv>
 #include <thread>
 #include <windows.h>
@@ -134,7 +135,24 @@ std::optional<TimePoint> retryAfter(std::string_view header, TimePoint now,
         return TimePoint::max();
     return now + std::chrono::seconds(seconds);
 }
+std::optional<TimePoint> observeHttpHeaders(ResultInbox &inbox, RunKey run, unsigned status,
+                                            std::string_view header, TimePoint received,
+                                            std::chrono::system_clock::time_point wall) {
+    if (auto reason = httpAccessFailure(status))
+        inbox.observeCloudRepair(run, *reason);
+    if (!transientHttpStatus(status))
+        return {};
+    auto deadline = retryAfter(header, received, wall);
+    if (deadline)
+        inbox.observeRetryAfter(run, *deadline);
+    return deadline;
+}
 namespace {
+struct Receipt {
+    net::Transfer transfer;
+    net::Event event;
+    std::optional<TimePoint> retryAfter;
+};
 struct Pending {
     audio::Segment segment;
     TimePoint expires;
@@ -144,7 +162,7 @@ struct Mail {
     std::condition_variable changed;
     std::deque<Pending> waiting;
     std::deque<Gap> discarded;
-    std::deque<std::pair<net::Transfer, net::Event>> events;
+    std::deque<Receipt> events;
     size_t samples{};
     uint64_t lastSeq{};
     bool cancel{}, end{};
@@ -166,6 +184,7 @@ struct FileTranscriber::Impl {
     std::shared_ptr<Mail> mail = std::make_shared<Mail>();
     const CloudModelSpec *spec;
     net::Transfer id{};
+    std::shared_ptr<std::atomic<net::Transfer>> awaitingHeaders;
     enum class Phase { Send, Write, Headers, Read, Closing } phase = Phase::Closing;
     TurnKey turn{};
     SourceSpan source{};
@@ -185,6 +204,7 @@ struct FileTranscriber::Impl {
         if (phase == Phase::Closing)
             return;
         phase = Phase::Closing;
+        awaitingHeaders->store(0);
         parts.clear();
         response.clear();
         if (id)
@@ -211,14 +231,25 @@ struct FileTranscriber::Impl {
         response.clear();
         phase = Phase::Send;
         std::weak_ptr<Mail> weak = mail;
+        awaitingHeaders = std::make_shared<std::atomic<net::Transfer>>(0);
         expires = clock() + requestLimit;
         bool allowed = inbox.initiateAudio(config.run, [&] {
             id = wire.start(net::FileRequest{config.cloudKey, std::move(payload.boundary), payload.length,
                                              net::admission(inbox, config.run)},
-                            [weak](net::Transfer id, net::Event event) {
+                            [weak, expected = awaitingHeaders, &inbox = inbox, run = config.run,
+                             steady = clock, wall = wall](net::Transfer transfer, net::Event event) {
                                 if (auto m = weak.lock()) {
+                                    std::optional<TimePoint> due;
+                                    if (event.stage == net::Stage::Headers) {
+                                        auto matching = transfer;
+                                        if (!transfer || !expected->compare_exchange_strong(matching, 0))
+                                            return;
+                                        // Audio producers may enter Mail under the inbox lock. Observe first.
+                                        due = observeHttpHeaders(inbox, run, event.status, event.retryAfter,
+                                                                 steady(), wall());
+                                    }
                                     std::lock_guard lock(m->mutex);
-                                    m->events.emplace_back(id, std::move(event));
+                                    m->events.push_back({transfer, std::move(event), due});
                                     m->changed.notify_one();
                                 }
                             });
@@ -232,6 +263,7 @@ struct FileTranscriber::Impl {
     void writeNext() {
         if (parts.empty()) {
             phase = Phase::Headers;
+            awaitingHeaders->store(id);
             wire.headers(id);
             return;
         }
@@ -261,7 +293,8 @@ struct FileTranscriber::Impl {
             classifyHttpFailure(status, oversized ? std::string_view{} : std::string_view(response));
         fault(why, status >= 500 && attemptedWrite ? GapReason::ResultUnknown : GapReason::RecognitionFailed);
     }
-    void event(net::Transfer transfer, net::Event e) {
+    void event(Receipt receipt) {
+        auto &[transfer, e, due] = receipt;
         if (!id || id != transfer)
             return;
         if (e.stage == net::Stage::Released) {
@@ -297,11 +330,7 @@ struct FileTranscriber::Impl {
                 }
                 return;
             }
-            if (transientHttpStatus(status)) {
-                retry = retryAfter(e.retryAfter, clock(), wall());
-                if (retry)
-                    inbox.observeRetryAfter(config.run, *retry);
-            }
+            retry = due;
             phase = Phase::Read;
             wire.read(id);
         } else if (phase == Phase::Read && e.stage == net::Stage::Data) {
@@ -362,7 +391,7 @@ struct FileTranscriber::Impl {
                 auto item = std::move(m.events.front());
                 m.events.pop_front();
                 lock.unlock();
-                event(item.first, std::move(item.second));
+                event(std::move(item));
                 lock.lock();
                 continue;
             }

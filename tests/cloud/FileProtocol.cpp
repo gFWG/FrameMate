@@ -19,6 +19,7 @@ struct Wire : net::Transport {
     net::FileRequest request;
     QByteArray sent;
     std::atomic_uint starts{}, writes{}, reads{}, headersCount{}, closes{};
+    std::atomic_bool holdHeaders{};
     net::Transfer start(net::Request r, net::Sink s) override {
         std::lock_guard lock(mutex);
         request = std::get<net::FileRequest>(std::move(r));
@@ -35,7 +36,14 @@ struct Wire : net::Transport {
         sent.append(reinterpret_cast<const char *>(b->data()), b->size());
         ++writes;
     }
-    void headers(net::Transfer) override { ++headersCount; }
+    void headers(net::Transfer) override {
+        ++headersCount;
+        holdHeaders.wait(true);
+    }
+    void resumeHeaders() {
+        holdHeaders = false;
+        holdHeaders.notify_all();
+    }
     void read(net::Transfer) override { ++reads; }
     void cancel(net::Transfer) override { ++closes; }
     void event(net::Stage stage, QByteArray data = {}, unsigned status = 0, std::string retry = {}) {
@@ -74,6 +82,7 @@ struct Fixture {
     }
     ~Fixture() {
         worker->cancel(run);
+        wire.resumeHeaders();
         if (wire.starts)
             wire.event(net::Stage::Released);
     }
@@ -335,6 +344,85 @@ void repairAcrossWake() {
               "explicit repair did not prepare once");
     }
 }
+void headerIngress(unsigned status) {
+    Fixture f;
+    f.wire.holdHeaders = true;
+    f.feed(1);
+    f.upload();
+    f.feed(2);
+    // The serial owner is still inside headers(). event() returns after the transport sink returns.
+    f.wire.event(net::Stage::Headers, {}, status, "180");
+    check(!f.wire.reads && !f.wire.closes, "owner crossed the header barrier");
+    f.apply(f.app.dispatch(DesktopAvailable{false}));
+    f.wire.resumeHeaders();
+    f.until([&] { return f.wire.closes.load() > 0; });
+    check(!f.wire.reads && f.app.snapshot().outstandingOwners == 3,
+          "late response changed cancellation or release");
+    f.wire.event(net::Stage::Data, R"({"text":"late"})");
+    f.wire.event(net::Stage::Released);
+    for (auto owner : {Owner::Endpoint, Owner::Processor})
+        f.app.dispatch(Released{f.run, owner});
+    f.until([&] { return f.app.snapshot().outstandingOwners == 0; });
+    f.apply(f.app.dispatch(DesktopAvailable{true}));
+    if (status == 403) {
+        check(!f.app.snapshot().run && f.app.snapshot().wait == WaitReason::Credentials && !f.retry,
+              "403 queued before desktop lock lost repair");
+    } else {
+        check(!f.app.snapshot().run && f.retry && f.retry->due == TimePoint{} + 180s,
+              "502 queued before desktop lock lost Retry-After");
+        f.ticks = 179999;
+        f.apply(f.app.dispatch(RetryDue{f.retry->session, f.retry->token}));
+        check(!f.app.snapshot().run, "early prepare");
+        f.ticks = 180000;
+        f.apply(f.app.dispatch(RetryDue{f.retry->session, f.retry->token}));
+        check(f.app.snapshot().run && f.app.snapshot().run != f.run, "new generation missing at deadline");
+    }
+    check(f.app.history().entries().empty() && f.wire.starts == 1, "old result or replay");
+}
+
+void staleHeaderIngress() {
+    Fixture f;
+    f.feed(1);
+    f.upload();
+    auto old = f.wire.sink;
+    f.response(R"({"text":"ok"})");
+    f.until([&] { return f.wire.closes && f.app.history().entries().size() == 1; });
+    f.wire.event(net::Stage::Released);
+    f.wire.holdHeaders = true;
+    f.feed(2);
+    f.until([&] { return f.wire.starts == 2; });
+    f.upload();
+    net::Event stale{net::Stage::Headers};
+    stale.status = 403;
+    old(2, stale);         // stale sink, newer transfer ID
+    f.wire.sink(1, stale); // current sink, stale ID
+    f.wire.event(net::Stage::Headers, {}, 200);
+    f.wire.event(net::Stage::Headers, {}, 502, "180"); // duplicate after the one valid response
+    f.apply(f.app.dispatch(DesktopAvailable{false}));
+    f.wire.resumeHeaders();
+    f.until([&] { return f.wire.closes.load()>0; });
+    f.wire.event(net::Stage::Released);
+    for (auto owner : {Owner::Endpoint, Owner::Processor})
+        f.app.dispatch(Released{f.run, owner});
+    f.until([&] { return f.app.snapshot().outstandingOwners == 0; });
+    f.apply(f.app.dispatch(DesktopAvailable{true}));
+    check(f.app.snapshot().run && f.app.snapshot().run != f.run && !f.retry &&
+              f.app.history().entries().size() == 1 && f.wire.starts == 2,
+          "stale or duplicate header affected recovery");
+}
+void delayedHeaderDispatch() {
+    Fixture f;
+    f.wire.holdHeaders = true;
+    f.feed(1);
+    f.upload();
+    f.wire.event(net::Stage::Headers, {}, 502, "180");
+    f.ticks = 10000;
+    f.wire.resumeHeaders();
+    f.until([&] { return f.wire.reads.load()>0; });
+    f.wire.event(net::Stage::Failed);
+    f.until([&] { return f.retry.has_value(); });
+    check(f.retry->due == TimePoint{} + 180s, "owner delay extended ingress deadline");
+}
 void interruptedRepair() {
     for (unsigned status : {401u, 403u, 407u}) {
         for (auto stop : {net::Stage::Failed, net::Stage::Released, net::Stage::Data}) {
@@ -562,6 +650,14 @@ int main(int argc, char **argv) {
             invalid();
         else if (test == "limits")
             limits();
+        else if (test == "ingress_identity")
+            staleHeaderIngress();
+        else if (test == "ingress_delay")
+            delayedHeaderDispatch();
+        else if (test == "ingress_auth")
+            headerIngress(403);
+        else if (test == "ingress_cooldown")
+            headerIngress(502);
         else if (test == "repair_wake")
             repairAcrossWake();
         else if (test == "interrupted_repair")
