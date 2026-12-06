@@ -34,7 +34,11 @@ struct Event {
 };
 using Sink = std::function<void(Transfer, Event)>;
 
-// All calls enqueue work. One HTTP command, or one read and one write on an
+// start returns 0 immediately for an empty Sink, before any I/O. An exception
+// from Admit reports Failed (ERROR_UNHANDLED_EXCEPTION). An exception from Sink
+// retires that transfer. Released is attempted once after cleanup, even if an
+// earlier delivery threw. Exceptions during Released are contained.
+// All accepted calls enqueue work. One HTTP command, or one read and one write on an
 // upgraded socket, may be outstanding. Observers run on the serial executor.
 // After Sent, issue writes (file) then headers(). After Headers/Upgraded, pull
 // reads explicitly for backpressure. Cancel after EOF or when finished.

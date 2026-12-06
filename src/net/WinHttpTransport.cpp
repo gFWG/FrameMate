@@ -24,6 +24,14 @@ struct Exchange {
     enum Phase { New, Upload, ResponseBody, Socket } phase{New};
     bool closing{}, retire{};
 };
+bool notify(const Sink &sink, Transfer id, Event event) noexcept {
+    try {
+        sink(id, std::move(event));
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
 bool validToken(const std::string &s) {
     return !s.empty() && std::all_of(s.begin(), s.end(), [](unsigned char c) { return c >= 33 && c <= 126; });
 }
@@ -121,7 +129,7 @@ class Executor final : public Transport {
             std::lock_guard lock(mutex);
             cancellation.erase(id);
         }
-        sink(id, Event{Stage::Released});
+        notify(sink, id, Event{Stage::Released});
     }
     void close(Transfer id, bool retire = true) {
         auto &x = exchanges.at(id);
@@ -137,7 +145,7 @@ class Executor final : public Transport {
     void fail(Transfer id, std::uint32_t code) {
         auto &x = exchanges.at(id);
         if (!x.closing)
-            x.sink(id, Event{Stage::Failed, code});
+            notify(x.sink, id, Event{Stage::Failed, code});
         close(id);
     }
     void open(Transfer id) {
@@ -229,7 +237,8 @@ class Executor final : public Transport {
             e.frame = result.frame;
             break;
         }
-        x.sink(id, std::move(e));
+        if (!notify(x.sink, id, std::move(e)))
+            close(id);
     }
     void initiate(Transfer id, Kind kind, Lane lane, Buffer buffer) {
         auto it = exchanges.find(id);
@@ -257,12 +266,20 @@ class Executor final : public Transport {
         std::uint32_t error{};
         auto start = [&] { error = x.channel->initiate(op, std::move(done)); };
         if (kind == Kind::Send || kind == Kind::Write || kind == Kind::WsWrite) {
-            if (auto f = std::get_if<FileRequest>(&x.request)) {
-                if (!f->admit(Lane::Audio, start))
-                    error = ERROR_OPERATION_ABORTED;
-            } else if (auto r = std::get_if<RealtimeRequest>(&x.request)) {
-                if (!r->admit(lane, start))
-                    error = ERROR_OPERATION_ABORTED;
+            const Admit *gate = nullptr;
+            if (auto file = std::get_if<FileRequest>(&x.request)) {
+                gate = &file->admit;
+                lane = Lane::Audio;
+            }
+            if (auto realtime = std::get_if<RealtimeRequest>(&x.request))
+                gate = &realtime->admit;
+            if (gate) {
+                try {
+                    if (!(*gate)(lane, start))
+                        error = ERROR_OPERATION_ABORTED;
+                } catch (...) {
+                    error = ERROR_UNHANDLED_EXCEPTION;
+                }
             } else
                 start();
         } else
@@ -285,6 +302,8 @@ public:
         worker.join();
     }
     Transfer start(Request r, Sink sink) override {
+        if (!sink)
+            return 0;
         const auto id = next++;
         std::lock_guard lock(mutex);
         cancellation.emplace(id, false);

@@ -21,6 +21,61 @@ struct Fixture {
         require(events.get().stage == Stage::Released, "invalid request released");
     }
 };
+void callbackErrors(std::string scenario) {
+    Fixture f;
+    if (scenario == "empty_sink") {
+        require(f.t->start(Download{"https://invalid.example/unused"}, {}) == 0,
+                "missing sink must synchronously reject transfer before opening a handle");
+    }
+    auto other = f.begin(Download{"https://example.com/unrelated"});
+    require(f.s.opened.get().path == L"/unrelated", "empty sink opened a native channel");
+    auto ongoing = f.s.pending.get();
+    if (scenario == "throw_admit") {
+        for (bool afterStart : {false, true}) {
+            f.begin(RealtimeRequest{"token", [afterStart](Lane, const Task &start) -> bool {
+                                        if (afterStart)
+                                            start();
+                                        throw 42;
+                                    }});
+            f.s.opened.get();
+            auto error = f.events.get();
+            require(error.stage == Stage::Failed && error.error == 574, "admission exception reported");
+            if (afterStart)
+                f.s.pending.get().finish({});
+            f.s.closed.get()();
+            require(f.events.get().stage == Stage::Released, "admission failure releases child");
+        }
+    }
+    if (scenario == "throw_sink") {
+        for (bool failFirst : {false, true}) {
+            bool threw = false;
+            f.t->start(Download{"https://example.com/throws"}, [&](Transfer id, Event e) {
+                if (e.stage == Stage::Released) {
+                    require(threw, "final notification follows observer error");
+                    f.t->headers(id);
+                    f.t->cancel(id);
+                    f.events.put(std::move(e));
+                    throw 42;
+                }
+                require(e.stage == (failFirst ? Stage::Failed : Stage::Sent), "expected notification");
+                threw = true;
+                throw std::runtime_error("observer threw");
+            });
+            f.s.opened.get();
+            f.s.pending.get().finish({failFirst ? 12030u : 0u});
+            f.s.closed.get()();
+            require(f.events.get().stage == Stage::Released, "retire child after throwing observer");
+        }
+    }
+    ongoing.finish({});
+    require(f.events.get().stage == Stage::Sent, "unrelated transfer survived callback exception");
+    f.t->headers(other);
+    f.s.pending.get().finish({});
+    require(f.events.get().status == 200, "unrelated transfer still completes");
+    f.t->cancel(other);
+    f.s.closed.get()();
+    f.events.get();
+}
 void policy() {
     Fixture f;
     Admit gate = [](Lane, const Task &start) {
@@ -135,6 +190,7 @@ void duplex() {
     require(result.frame == Frame::TextFragment && result.data == Bytes{'b'}, "read finishes ahead of write");
     f.t->read(id);
     auto read2 = f.s.pending.get();
+    std::weak_ptr<Operation> pendingWrite = write.op, pendingRead = read2.op;
     // Native side delays both callbacks across explicit cancel, including fake final close.
     f.t->cancel(id);
     auto closed = f.s.closed.get();
@@ -143,10 +199,22 @@ void duplex() {
     require(!buffer.expired(), "cancel keeps in-flight buffer alive");
     write = {};
     read2 = {};
+    // A separate exchange fences the queued late callbacks on the executor.
+    // The old exchange still owns both operations until its fake OS final.
+    f.invalid(Download{"http://fixture.invalid/fence"});
+    require(!buffer.expired() && !pendingWrite.expired() && !pendingRead.expired(),
+            "both operations survive late callbacks before final close");
     closed();
-    require(f.events.get().stage == Stage::Released && buffer.expired(), "buffer released after final close");
+    require(f.events.get().stage == Stage::Released && buffer.expired() && pendingWrite.expired() &&
+                pendingRead.expired(),
+            "read and write operations released after final close");
 }
 int main(int argc, char **argv) try {
+    if (argc == 2 && (std::string(argv[1]) == "empty_sink" || std::string(argv[1]) == "throw_admit" ||
+                      std::string(argv[1]) == "throw_sink")) {
+        callbackErrors(argv[1]);
+        return 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "policy") {
         policy();
         return 0;

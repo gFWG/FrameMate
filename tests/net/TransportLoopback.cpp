@@ -4,12 +4,63 @@
 #include <QList>
 #include "../support/FakeTransport.h"
 #include <iostream>
+#include <algorithm>
+#include <string_view>
 
 namespace myasr::net::detail {
 std::unique_ptr<Driver> loopbackDriver(Post, std::uint16_t);
 }
 using namespace myasr::test;
 namespace {
+// One fixture per executable. All samples are weak references to the real
+// objects. Only the deliberately delayed OS callback retains strong ownership.
+struct Ownership {
+    std::mutex mutex;
+    std::vector<std::weak_ptr<void>> requests, sockets, operations, callbacks;
+    Mailbox<bool> finalHandle;
+    Mailbox<Task> delayed;
+    std::atomic_bool deferNext{};
+    std::weak_ptr<Task> heldCallback;
+    void sample(std::vector<std::weak_ptr<void>> &set, std::weak_ptr<void> value) {
+        std::lock_guard lock(mutex);
+        set.push_back(std::move(value));
+    }
+    Post observe(Post post) {
+        return [this, post](Task task) {
+            auto callback = std::make_shared<Task>(std::move(task));
+            sample(callbacks, callback);
+            Task deliver = [post, callback] { post([callback] { (*callback)(); }); };
+            if (deferNext.exchange(false)) {
+                {
+                    std::lock_guard lock(mutex);
+                    heldCallback = callback;
+                }
+                delayed.put(std::move(deliver));
+            } else
+                deliver();
+        };
+    }
+    static bool allExpired(const std::vector<std::weak_ptr<void>> &refs) {
+        return std::all_of(refs.begin(), refs.end(), [](const auto &v) { return v.expired(); });
+    }
+    void checkRelease(bool ws) {
+        std::lock_guard lock(mutex);
+        if (requests.size() != 1 || sockets.size() != unsigned(ws) || operations.size() != (ws ? 5u : 4u) ||
+            callbacks.size() < 4 || !allExpired(requests) || !allExpired(sockets) ||
+            !allExpired(operations) || !allExpired(callbacks)) {
+            std::cerr << "Released without complete, expired native context/operation/callback evidence\n";
+            std::exit(1);
+        }
+    }
+    void checkHeld(bool ws) {
+        std::lock_guard lock(mutex);
+        if (allExpired(ws ? sockets : requests) || operations.empty() || operations.back().expired() ||
+            heldCallback.expired()) {
+            std::cerr << "delayed callback lost its context, operation, or queue ownership\n";
+            std::exit(1);
+        }
+    }
+} ownership;
 class ObserveChannel final : public Channel {
     std::unique_ptr<Channel> inner;
     Mailbox<Kind> &initiated;
@@ -17,6 +68,7 @@ class ObserveChannel final : public Channel {
 public:
     ObserveChannel(std::unique_ptr<Channel> c, Mailbox<Kind> &q) : inner(std::move(c)), initiated(q) {}
     std::uint32_t initiate(std::shared_ptr<Operation> op, Finish done) override {
+        ownership.sample(ownership.operations, op);
         auto error = inner->initiate(op, std::move(done));
         if (!error && (op->kind == Kind::Read || op->kind == Kind::WsRead))
             initiated.put(op->kind);
@@ -80,8 +132,15 @@ void expect(Event e, Stage stage) {
                                  std::to_string(e.error));
 }
 } // namespace
-int main(int argc, char **) try {
-    const bool ws = argc > 1;
+namespace myasr::net::detail {
+void observeNativeContext(bool ws, std::weak_ptr<void> ctx) {
+    ownership.sample(ws ? ownership.sockets : ownership.requests, std::move(ctx));
+}
+void observeFinalHandle(bool ws) { ownership.finalHandle.put(ws); }
+} // namespace myasr::net::detail
+int main(int argc, char **argv) try {
+    const bool ws = argc > 1 && std::string_view(argv[1]) == "websocket";
+    const bool delay = argc > 2;
     Winsock winsock;
     Socket listener{socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)};
     sockaddr_in local{};
@@ -94,7 +153,8 @@ int main(int argc, char **) try {
     Mailbox<Event> events;
     Mailbox<Kind> initiated;
     auto t = makeTransport([&, port = ntohs(local.sin_port)](Post p) {
-        return std::make_unique<ObserveDriver>(loopbackDriver(std::move(p), port), initiated);
+        return std::make_unique<ObserveDriver>(loopbackDriver(ownership.observe(std::move(p)), port),
+                                               initiated);
     });
     Request target = Download{"https://fixture.invalid/file"};
     if (ws)
@@ -102,7 +162,11 @@ int main(int argc, char **) try {
                                      start();
                                      return true;
                                  }};
-    auto id = t->start(std::move(target), [&](Transfer, Event e) { events.put(std::move(e)); });
+    auto id = t->start(std::move(target), [&](Transfer, Event e) {
+        if (e.stage == Stage::Released)
+            ownership.checkRelease(ws);
+        events.put(std::move(e));
+    });
     fd_set readable;
     FD_ZERO(&readable);
     FD_SET(listener.value, &readable);
@@ -147,10 +211,25 @@ int main(int argc, char **) try {
             throw std::runtime_error("WebSocket text read");
     } else if (events.get().data != Bytes(65536, 'x'))
         throw std::runtime_error("streamed body mismatch");
+    if (delay && ws && ownership.finalHandle.get() != false)
+        throw std::runtime_error("upgrade request did not retire");
+    ownership.deferNext = delay;
     t->read(id);
     initiated.get();
+    Task resume;
+    if (delay) {
+        sendAll(peer.value, ws ? QByteArray::fromHex("810161") : QByteArray(65536, 'b'));
+        resume = ownership.delayed.get();
+    }
     t->cancel(id);
     t->cancel(id);
+    if (delay) {
+        if (ownership.finalHandle.get() != ws)
+            throw std::runtime_error("unexpected final native handle");
+        ownership.checkHeld(ws);
+        resume();
+        resume = {};
+    }
     expect(events.get(), Stage::Released);
     t.reset();
     return 0;

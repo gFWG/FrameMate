@@ -5,6 +5,10 @@
 #include <utility>
 
 namespace myasr::net::detail {
+#ifdef MYASR_TEST_LOOPBACK_ONLY
+void observeNativeContext(bool socket, std::weak_ptr<void> context);
+void observeFinalHandle(bool socket);
+#endif
 namespace {
 struct Handle {
     HINTERNET value{};
@@ -75,7 +79,12 @@ void CALLBACK statusCallback(HINTERNET, DWORD_PTR raw, DWORD status, void *info,
         return;
     auto ctx = reinterpret_cast<Context *>(raw)->shared_from_this();
     if (status == WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING) {
-        ctx->post([ctx] { ctx->osReference.reset(); });
+        ctx->post([ctx] {
+            ctx->osReference.reset();
+#ifdef MYASR_TEST_LOOPBACK_ONLY
+            observeFinalHandle(ctx->socket);
+#endif
+        });
         return;
     }
     std::optional<Kind> kind;
@@ -193,6 +202,9 @@ public:
         if (!request.value)
             return GetLastError();
         http = std::make_shared<Context>(post, retirement, false);
+#ifdef MYASR_TEST_LOOPBACK_ONLY
+        observeNativeContext(false, http);
+#endif
         auto ptr = reinterpret_cast<DWORD_PTR>(http.get());
         if (!WinHttpSetOption(request.value, WINHTTP_OPTION_CONTEXT_VALUE, &ptr, sizeof(ptr)))
             return GetLastError();
@@ -256,6 +268,9 @@ public:
     }
     std::uint32_t upgrade() override {
         ws = std::make_shared<Context>(post, retirement, true);
+#ifdef MYASR_TEST_LOOPBACK_ONLY
+        observeNativeContext(true, ws);
+#endif
         socket.value = WinHttpWebSocketCompleteUpgrade(request.value, reinterpret_cast<DWORD_PTR>(ws.get()));
         if (!socket.value)
             return GetLastError();
