@@ -5,11 +5,14 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
-#include <QSaveFile>
 #include <QSet>
 #include <QThread>
 #include <QUuid>
 #include <windows.h>
+#include <winternl.h>
+
+// The user-mode Windows SDK omits this declaration and the native rename enum.
+extern "C" NTSYSAPI NTSTATUS NTAPI NtSetInformationFile(HANDLE,PIO_STATUS_BLOCK,PVOID,ULONG,ULONG);
 #include <algorithm>
 #include <atomic>
 #include <cstring>
@@ -34,26 +37,30 @@ bool regular(HANDLE h,bool directory) {
 struct Directories {
     QString path;
     std::vector<Handle> pins;
-    bool enter(QString child,bool create=false) {
+    bool enter(QString child,bool create=false,DWORD extraAccess=0) {
         path=path.isEmpty()?child:QDir(path).filePath(child);
         if(create && !CreateDirectoryW(wide(path),nullptr) && GetLastError()!=ERROR_ALREADY_EXISTS) return false;
-        auto h=openHandle(path,FILE_READ_ATTRIBUTES,FILE_SHARE_READ,OPEN_EXISTING,
+        auto h=openHandle(path,FILE_LIST_DIRECTORY|FILE_READ_ATTRIBUTES|extraAccess,FILE_SHARE_READ,OPEN_EXISTING,
             FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT);
         if(!h || !regular(h.get(),true)) return false;
         pins.push_back(std::move(h));
         return true;
     }
 };
-bool renameWeight(HANDLE handle,const QString& destination) {
-    const auto path=QDir::toNativeSeparators(destination).toStdWString();
+// A simple leaf with null RootDirectory is resolved in the open source's
+// original directory by NT. No second lookup of the parent or link target.
+bool renameLeaf(HANDLE handle,const QString& leaf,bool replace=false) {
+    const auto path=leaf.toStdWString();
     const DWORD nameBytes=DWORD(path.size()*sizeof(wchar_t));
     std::vector<std::byte> buffer(sizeof(FILE_RENAME_INFO)+nameBytes);
     auto* info=reinterpret_cast<FILE_RENAME_INFO*>(buffer.data());
-    info->ReplaceIfExists=FALSE;
+    info->ReplaceIfExists=replace;
     info->RootDirectory=nullptr;
     info->FileNameLength=nameBytes;
     std::memcpy(info->FileName,path.data(),nameBytes);
-    return SetFileInformationByHandle(handle,FileRenameInfo,info,DWORD(buffer.size()));
+    constexpr ULONG fileRenameInformation=10;
+    IO_STATUS_BLOCK result{};
+    return NtSetInformationFile(handle,&result,info,ULONG(buffer.size()),fileRenameInformation)>=0;
 }
 bool lengthIs(HANDLE h,qint64 bytes) {
     LARGE_INTEGER length{};
@@ -66,13 +73,13 @@ bool missing() {
 Handle pinFile(const QString& path) {
     return openHandle(path,GENERIC_READ,FILE_SHARE_READ,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT);
 }
-bool safeLeaf(const QString& path) {
-    DWORD attr=GetFileAttributesW(wide(path));
-    return attr==INVALID_FILE_ATTRIBUTES ? missing() :
-        !(attr&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY));
+bool dispose(HANDLE handle) {
+    FILE_DISPOSITION_INFO disposition{TRUE};
+    return SetFileInformationByHandle(handle,FileDispositionInfo,&disposition,sizeof(disposition));
 }
-bool eraseLeaf(const QString& path) {
-    return safeLeaf(path) && (DeleteFileW(wide(path)) || missing());
+bool writeAll(HANDLE handle,QByteArrayView bytes) {
+    DWORD written{};
+    return WriteFile(handle,bytes.data(),DWORD(bytes.size()),&written,nullptr) && written==bytes.size();
 }
 // Late transport callbacks and returned leases can outlive a store. Disconnect
 // posting under the same lock used to enqueue onto its worker or GUI object.
@@ -130,7 +137,7 @@ struct ModelStore::Impl {
         qint64 bytes{};
         QElapsedTimer progress;
         net::Transfer transfer{};
-        bool committed{}, finishing{}, ownsDir{};
+        bool committed{}, finishing{}, ownsDir{}, pinnedDir{};
         std::shared_ptr<std::atomic_bool> cancelled;
     };
     std::unique_ptr<Candidate> job;
@@ -138,10 +145,7 @@ struct ModelStore::Impl {
 
     Impl(ModelStore& host,QString path,net::Transport& transport,const QList<ModelSpec>& catalog,WriteChunk writer)
         :owner(host),user(QDir(path).absolutePath()),net(transport),write(std::move(writer)) {
-        if(!write) write=[](void* handle,QByteArrayView bytes){
-            DWORD written{};
-            return WriteFile(handle,bytes.data(),DWORD(bytes.size()),&written,nullptr) && written==bytes.size();
-        };
+        if(!write) write=writeAll;
         for(const auto& spec:catalog) specs.insert(spec.id,spec);
         work->target=worker;
         gui->target=&owner;
@@ -198,37 +202,55 @@ struct ModelStore::Impl {
     bool commit(const Records& next) {
         Directories dirs;
         if(!root(dirs)) return false;
-        const auto path=QDir(dirs.path).filePath(indexName);
-        if(!safeLeaf(path)) return false;
         QJsonObject entries;
         for(auto it=next.begin();it!=next.end();++it) {
             const auto& spec=specs.value(it.key());
             entries.insert(it.key(),QJsonObject{{"id",it.key()},{"installation",it.value()},
                 {"revision",spec.revision},{"sha256",QString::fromLatin1(spec.sha256)}});
         }
-        QSaveFile file(path);
-        file.setDirectWriteFallback(false);
+        const auto candidate=QUuid::createUuid().toString(QUuid::WithoutBraces)+".tmp";
+        auto file=openHandle(QDir(dirs.path).filePath(candidate),GENERIC_WRITE|DELETE,0,CREATE_NEW,
+                             FILE_FLAG_OPEN_REPARSE_POINT);
+        if(!file) return false;
         const auto data=QJsonDocument(entries).toJson(QJsonDocument::Compact);
-        if(!file.open(QIODevice::WriteOnly) || file.write(data)!=data.size() || !file.commit()) return false;
+        if(!writeAll(file.get(),data) || !FlushFileBuffers(file.get())
+            || !renameLeaf(file.get(),indexName,true)) {
+            dispose(file.get());
+            return false;
+        }
         records=next;
         return true;
     }
-    bool clean(const QString& id,const QString& generation) {
+    enum class Cleanup { Done, Leased, Residue };
+    Cleanup cleanInstalled(const QString& id,const QString& generation) {
         Directories dirs;
-        if(!installation(dirs,id,generation)) return missing();
-        const auto dir=QDir(dirs.path);
-        if(!eraseLeaf(dir.filePath(specs.value(id).filename)) || !eraseLeaf(dir.filePath("download.part"))) return false;
-        dirs.pins.pop_back();
-        return RemoveDirectoryW(wide(dirs.path))!=0;
+        if(!root(dirs) || !dirs.enter(id) || !dirs.enter(generation,false,DELETE))
+            return missing() ? Cleanup::Done : Cleanup::Residue;
+        const auto path=QDir(dirs.path).filePath(specs.value(id).filename);
+        auto weight=openHandle(path,DELETE|FILE_READ_ATTRIBUTES,FILE_SHARE_READ,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT);
+        if(weight) {
+            if(!regular(weight.get(),false) || !dispose(weight.get())) return Cleanup::Residue;
+            weight.reset();
+        } else if(GetLastError()==ERROR_SHARING_VIOLATION) {
+            return Cleanup::Leased;
+        } else if(!missing()) return Cleanup::Residue;
+        // A nonempty directory has independent contents. Leave it intact.
+        return dispose(dirs.pins.back().get()) ? Cleanup::Done : Cleanup::Residue;
     }
     void collect() {
-        retired.removeIf([&](const auto& old){return clean(old.first,old.second);});
+        retired.removeIf([&](const auto& old){return cleanInstalled(old.first,old.second)!=Cleanup::Leased;});
     }
     void finish() {
         auto& j=*job;
-        j.file.reset(); j.dirs.pins.clear();
-        if(!j.committed && j.ownsDir && !clean(j.id,j.generation))
-            j.error+=QStringLiteral("；临时文件有残留");
+        if(!j.committed && j.ownsDir) {
+            // CREATE_NEW is the ownership boundary. The same open handle
+            // identifies our staging leaf even if publication already renamed it.
+            bool clean=!j.file || dispose(j.file.get());
+            j.file.reset();
+            if(!j.pinnedDir || !dispose(j.dirs.pins.back().get()) || !clean)
+                j.error+=QStringLiteral("；临时文件有残留");
+        }
+        j.dirs.pins.clear();
         gui->post([this,id=j.id,ok=j.committed,error=j.error]{
             downloading.clear(); cancellation.reset();
             message=ok ? QStringLiteral("安装完成") : error;
@@ -257,7 +279,8 @@ struct ModelStore::Impl {
         const QString path=QDir(j.dirs.path).filePath(j.generation);
         if(!CreateDirectoryW(wide(path),nullptr)) return stop(QStringLiteral("无法新建安装目录"));
         j.ownsDir=true;
-        if(!j.dirs.enter(j.generation)) return stop(QStringLiteral("无法锁定安装目录"));
+        if(!j.dirs.enter(j.generation,false,DELETE)) return stop(QStringLiteral("无法锁定安装目录"));
+        j.pinnedDir=true;
         ULARGE_INTEGER free{};
         if(!GetDiskFreeSpaceExW(wide(path),&free,nullptr,nullptr) || free.QuadPart<specs.value(id).bytes)
             return stop(QStringLiteral("可用磁盘空间不足"));
@@ -279,9 +302,7 @@ struct ModelStore::Impl {
         if(!FlushFileBuffers(j.file.get())) return stop(QStringLiteral("写入模型文件失败"));
         // The final cancellation observation starts the indivisible publish phase.
         if(*j.cancelled) return stop(QStringLiteral("已取消下载"));
-        const QDir dir(j.dirs.path);
-        const auto path=dir.filePath(spec.filename);
-        if(!renameWeight(j.file.get(),path))
+        if(!renameLeaf(j.file.get(),spec.filename))
             return stop(QStringLiteral("无法发布模型文件"));
         auto next=records;
         const auto old=next.value(j.id);
@@ -289,6 +310,7 @@ struct ModelStore::Impl {
         if(!commit(next)) return stop(QStringLiteral("模型索引写入失败"));
         j.committed=true;
         j.file.reset();
+        j.dirs.pins.clear();
         if(!old.isEmpty()) retired.append({j.id,old});
         collect();
         stop({});
@@ -409,7 +431,7 @@ void ModelStore::remove(QString id) {
         auto next=d->records;
         const auto generation=next.take(id);
         bool ok=!generation.isEmpty() && d->commit(next);
-        bool cleaned=ok && d->clean(id,generation);
+        bool cleaned=ok && d->cleanInstalled(id,generation)==Impl::Cleanup::Done;
         d->gui->post([this,id,ok,cleaned]{
             if(ok) { d->available.removeAll(id); d->recorded.removeAll(id); }
             d->message=!ok ? QStringLiteral("移除索引失败") :

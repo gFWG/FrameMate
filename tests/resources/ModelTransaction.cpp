@@ -69,7 +69,7 @@ private slots:
         QTRY_VERIFY(store.ready());
         store.install(spec.id);
         QTRY_VERIFY(!store.pending());
-        QVERIFY(store.installed(spec.id));
+        QVERIFY2(store.installed(spec.id),qPrintable(store.state()["message"].toString()));
         const QString index=user.filePath("models/installed.json");
         QFile record(index);
         QVERIFY(record.open(QIODevice::ReadOnly));
@@ -144,6 +144,76 @@ private slots:
         store.remove(spec.id);
         QTRY_VERIFY(!store.pending());
         QVERIFY(!store.installed(spec.id));
+    }
+    void pinsDirectories() {
+        QTemporaryDir temp;
+        auto user=temp.filePath("user");
+        QVERIFY(QDir().mkpath(user));
+        Stream stream;
+        stream.holdEof=true;
+        ModelStore store(user,stream);
+        QTRY_VERIFY(store.ready());
+        store.install(modelCatalog().front().id);
+        QTRY_VERIFY(stream.waitingAtEof.load());
+        const auto root=QDir(user).filePath("models");
+        const auto family=QDir(root).filePath(modelCatalog().front().id);
+        const auto generations=QDir(family).entryList(QDir::Dirs|QDir::NoDotAndDotDot);
+        QCOMPARE(generations.size(),1);
+        for(const auto& path:QStringList{user,root,family,QDir(family).filePath(generations.first())}) {
+            const auto from=reinterpret_cast<LPCWSTR>(path.utf16());
+            auto h=CreateFileW(from,DELETE,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,
+                               OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+            const auto error=GetLastError();
+            if(h!=INVALID_HANDLE_VALUE) CloseHandle(h);
+            QVERIFY(h==INVALID_HANDLE_VALUE);
+            QCOMPARE(error,DWORD(ERROR_SHARING_VIOLATION));
+            const QString dest=path+"-moved";
+            QVERIFY(!MoveFileExW(from,reinterpret_cast<LPCWSTR>(dest.utf16()),0));
+        }
+        store.cancel();
+        QTRY_VERIFY(!store.pending());
+        QVERIFY(QDir().rename(user,temp.filePath("released")));
+    }
+    void preservesForeignFile() {
+        QTemporaryDir user;
+        Stream stream;
+        auto spec=modelCatalog().front();
+        spec.bytes=3;
+        spec.sha256=QCryptographicHash::hash("abc",QCryptographicHash::Sha256).toHex();
+        ModelStore store(user.path(),stream,{spec});
+        QTRY_VERIFY(store.ready());
+        store.install(spec.id);
+        QTRY_VERIFY(!store.pending());
+        QVERIFY2(store.installed(spec.id),qPrintable(store.state()["message"].toString()));
+        QDir family(user.filePath("models/"+spec.id));
+        const auto generations=family.entryList(QDir::Dirs|QDir::NoDotAndDotDot);
+        QCOMPARE(generations.size(),1);
+        QFile foreign(family.filePath(generations.first()+"/download.part"));
+        QVERIFY(foreign.open(QIODevice::NewOnly|QIODevice::WriteOnly));
+        QCOMPARE(foreign.write("independent"),11);
+        foreign.close();
+        store.remove(spec.id);
+        QTRY_VERIFY(!store.pending());
+        QVERIFY(!store.installed(spec.id));
+        QVERIFY(foreign.open(QIODevice::ReadOnly));
+        QCOMPARE(foreign.readAll(),"independent");
+        QVERIFY(store.state()["message"].toString().contains(QStringLiteral("残留")));
+        foreign.close();
+        stream.holdEof=true;
+        store.install(spec.id);
+        QTRY_VERIFY(stream.waitingAtEof.load());
+        auto current=family.entryList(QDir::Dirs|QDir::NoDotAndDotDot);
+        current.removeAll(generations.first());
+        QCOMPARE(current.size(),1);
+        QFile conflict(family.filePath(current.first()+"/"+spec.filename));
+        QVERIFY(conflict.open(QIODevice::NewOnly|QIODevice::WriteOnly));
+        QCOMPARE(conflict.write("external"),8);
+        conflict.close();
+        stream.sink(stream.serial,{net::Stage::Data});
+        QTRY_VERIFY(!store.pending());
+        QVERIFY(!store.installed(spec.id));
+        QVERIFY(conflict.open(QIODevice::ReadOnly));
+        QCOMPARE(conflict.readAll(),"external");
     }
     void independentRemoval() {
         QTemporaryDir user;
@@ -252,6 +322,60 @@ private slots:
         QVERIFY(QDir(outside).isEmpty());
         QVERIFY(RemoveDirectoryW(reinterpret_cast<LPCWSTR>(junction.utf16())));
     }
+    void literalIndexEntry() {
+        QTemporaryDir temp;
+        const auto user=temp.filePath("user");
+        QVERIFY(QDir().mkpath(user));
+        QFile sentinel(temp.filePath("outside.txt"));
+        QVERIFY(sentinel.open(QIODevice::NewOnly|QIODevice::WriteOnly));
+        QCOMPARE(sentinel.write("{}"),2);
+        sentinel.close();
+        auto spec=modelCatalog().front();
+        spec.bytes=3;
+        spec.sha256=QCryptographicHash::hash("abc",QCryptographicHash::Sha256).toHex();
+        Stream stream;
+        ModelStore store(user,stream,{spec});
+        QTRY_VERIFY(store.ready());
+        const auto index=QDir(user).filePath("models/installed.json");
+        const auto linkPath=QDir::toNativeSeparators(index).toStdWString();
+        const auto target=QDir::toNativeSeparators(sentinel.fileName()).toStdWString();
+        const bool symbolic=CreateSymbolicLinkW(linkPath.c_str(),target.c_str(),SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE);
+        const auto outside=temp.filePath("outside");
+        if(!symbolic) {
+            QCOMPARE(GetLastError(),DWORD(ERROR_PRIVILEGE_NOT_HELD));
+            // This account may create directory junctions without file-symlink privileges.
+            QVERIFY(QDir().mkpath(outside));
+            QVERIFY(QFile::copy(sentinel.fileName(),QDir(outside).filePath("keep")));
+            QCOMPARE(QProcess::execute("cmd.exe",{"/d","/c","mklink","/J",QDir::toNativeSeparators(index),
+                                                  QDir::toNativeSeparators(outside)}),0);
+        }
+        {
+            ModelStore startup(user,stream,{spec});
+            QTRY_VERIFY(!startup.pending());
+            QVERIFY(!startup.ready());
+        }
+        store.install(spec.id);
+        QTRY_VERIFY(!store.pending());
+        if(!symbolic) {
+            QVERIFY(!store.installed(spec.id));
+            QFile keep(QDir(outside).filePath("keep"));
+            QVERIFY(keep.open(QIODevice::ReadOnly));
+            QCOMPARE(keep.readAll(),"{}");
+            QVERIFY(RemoveDirectoryW(linkPath.c_str()));
+            // Also verify successful literal replacement of a shared file entry.
+            QVERIFY(CreateHardLinkW(linkPath.c_str(),target.c_str(),nullptr));
+            store.install(spec.id);
+            QTRY_VERIFY(!store.pending());
+        }
+        QVERIFY(sentinel.open(QIODevice::ReadOnly));
+        QCOMPARE(sentinel.readAll(),"{}");
+        QVERIFY2(store.installed(spec.id),qPrintable(store.state()["message"].toString()));
+        auto attributes=GetFileAttributesW(linkPath.c_str());
+        QVERIFY(attributes!=INVALID_FILE_ATTRIBUTES && !(attributes&FILE_ATTRIBUTE_REPARSE_POINT));
+        QFile record(index);
+        QVERIFY(record.open(QIODevice::ReadOnly));
+        QVERIFY(QJsonDocument::fromJson(record.readAll()).object().contains(spec.id));
+    }
     void realLease() {
         const QString weight=qEnvironmentVariable("MYASR_BASE_MODEL");
         if(weight.isEmpty()) QSKIP("Provide MYASR_BASE_MODEL to verify the pinned production weight");
@@ -267,7 +391,7 @@ private slots:
         QTRY_VERIFY(store.ready());
         store.install(spec.id);
         QTRY_VERIFY_WITH_TIMEOUT(!store.pending(),30000);
-        QVERIFY(store.installed(spec.id));
+        QVERIFY2(store.installed(spec.id),qPrintable(store.state()["message"].toString()));
         QFile index(QDir(user).filePath("models/installed.json"));
         QVERIFY(index.open(QIODevice::ReadOnly));
         auto row=QJsonDocument::fromJson(index.readAll()).object()[spec.id].toObject();
