@@ -177,6 +177,13 @@ Pane {
                     Layout.fillWidth: true
                     visible: tabs.currentIndex === 1
                     Label { text: "日语词表" }
+                    Label {
+                        Layout.fillWidth: true
+                        visible: text.length > 0
+                        wrapMode: Text.WrapAnywhere
+                        textFormat: Text.PlainText
+                        text: settingsStore.dictionaryMessage
+                    }
                     Label { Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; text: root.value("dictionary.csvPath") || "随包词表" }
                     RowLayout {
                         Button { text: "选择 CSV…"; onClicked: chooser.open() }

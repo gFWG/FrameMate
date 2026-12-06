@@ -27,17 +27,24 @@ struct AppComposition::Impl {
     OverlayWindow overlay{model};
     TrayIcon tray;
     std::unique_ptr<QWindow> settings;
+    lexicon::LexiconAnalyze analyzeWords;
+    std::unique_ptr<lexicon::LexiconWorker> wordWorker;
+    std::shared_ptr<const lexicon::VocabularyIndex> dictionary;
+    DictVersion dictionaryVersion;
+    QString tokenizerIssue;
     QTimer retry, inferenceTimer;
     std::optional<TurnKey> timedTurn;
     QTimer geometryTimer;
     std::optional<ScheduleRetry> scheduled;
     std::function<bool()> canFinish = []{ return true; };
     bool initialized{}, closing{}, placementRestored{}, settingsRepairRequired{};
-    Impl(AppComposition& host, WorkerDispatch work, Clock time, DesktopQuery query)
+    Impl(AppComposition& host, WorkerDispatch work, Clock time, DesktopQuery query,
+         lexicon::LexiconAnalyze analyze)
         : app(host), workers(std::move(work)), clock(std::move(time)),
           controller(clock,[this]{
               QMetaObject::invokeMethod(&app,[this]{ apply(controller.consumeBatch()); },Qt::QueuedConnection);
-          }), tray(model,[this](SessionInput input){ app.dispatch(std::move(input)); },std::move(query)) {
+          }), tray(model,[this](SessionInput input){ app.dispatch(std::move(input)); },std::move(query)),
+          analyzeWords(std::move(analyze)) {
         inferenceTimer.setSingleShot(true);
         inferenceTimer.setTimerType(Qt::PreciseTimer);
         QObject::connect(&inferenceTimer,&QTimer::timeout,&app,[this]{
@@ -87,6 +94,37 @@ struct AppComposition::Impl {
             break;
         }
     }
+    void pumpLexicon() {
+        const auto& history = controller.history();
+        if (!dictionary || history.dictVersion() != dictionaryVersion || !tokenizerIssue.isEmpty() ||
+            (wordWorker && wordWorker->busy())) return;
+        const auto eligible = [](const HistoryEntry& entry) {
+            return entry.language == "ja" && !entry.annotation;
+        };
+        const HistoryEntry* candidate = nullptr;
+        if (const auto selected = history.selected()) {
+            const auto* entry = history.find(*selected);
+            if (entry && eligible(*entry)) candidate = entry;
+        }
+        if (!candidate) {
+            const auto& entries = history.entries();
+            const auto newest = std::find_if(entries.rbegin(), entries.rend(), eligible);
+            if (newest != entries.rend()) candidate = &*newest;
+        }
+        if (!candidate) return;
+        if (!wordWorker) {
+            const auto directory = QDir(QCoreApplication::applicationDirPath()).filePath("resources/unidic");
+            wordWorker = std::make_unique<lexicon::LexiconWorker>(directory, std::move(analyzeWords),
+                [this](Annotated result, QString resourceError) {
+                    if (closing) { app.checkFinished(); return; }
+                    if (!resourceError.isEmpty()) tokenizerIssue = std::move(resourceError);
+                    // Other analysis results can cross settings or history changes.
+                    // The worker has already released the slot at this point.
+                    app.dispatch(std::move(result));
+                });
+        }
+        wordWorker->analyze(candidate->id, dictionaryVersion, candidate->originalUtf8, dictionary);
+    }
     void apply(Effects effects) {
         for (auto& effect : effects) {
             if (auto p = std::get_if<SaveSettled>(&effect)) {
@@ -105,7 +143,7 @@ struct AppComposition::Impl {
                 retry.stop();
             } else if (std::holds_alternative<CheckDesktop>(effect)) {
                 tray.checkDesktop();
-            } else {
+            } else if (!std::holds_alternative<AnnotateEntries>(effect)) {
                 if (auto p=std::get_if<CancelRun>(&effect); p && timedTurn && timedTurn->run==p->run) {
                     inferenceTimer.stop();
                     timedTurn.reset();
@@ -123,6 +161,7 @@ struct AppComposition::Impl {
         if (state.phase == Phase::Exiting) {
             if (!closing) {
                 closing = true;
+                overlay.clearWordHover();
                 if (geometryTimer.isActive()) {
                     geometryTimer.stop();
                     emit app.geometryEdited();
@@ -140,6 +179,7 @@ struct AppComposition::Impl {
         model.refresh(state,settingsRepairRequired);
         if (initialized) overlay.setVisible(state.visible);
         tray.refresh();
+        pumpLexicon();
     }
     void returnUnused(RunKey run, Owner owner) {
         QMetaObject::invokeMethod(&app,[this,run,owner]{ app.dispatch(Released{run,owner}); },
@@ -184,7 +224,8 @@ struct AppComposition::Impl {
             [this](EndOfInput marker){local->end(marker);}));
     }
 };
-AppComposition::AppComposition(WorkerDispatch workers,Clock clock,DesktopQuery query) {
+AppComposition::AppComposition(WorkerDispatch workers,Clock clock,DesktopQuery query,
+                               lexicon::LexiconAnalyze analyze) {
     static const bool registered = []{
         initDesktopResources();
         QQuickStyle::setStyle("Basic");
@@ -193,7 +234,7 @@ AppComposition::AppComposition(WorkerDispatch workers,Clock clock,DesktopQuery q
     }();
     Q_UNUSED(registered);
     QGuiApplication::setQuitOnLastWindowClosed(false);
-    impl_ = std::make_unique<Impl>(*this,std::move(workers),std::move(clock),std::move(query));
+    impl_ = std::make_unique<Impl>(*this,std::move(workers),std::move(clock),std::move(query),std::move(analyze));
 }
 AppComposition::~AppComposition() = default;
 bool AppComposition::start(bool loadDefaults) {
@@ -236,9 +277,18 @@ void AppComposition::setModelStore(myasr::resources::ModelStore* models) {
     });
     connect(this,&AppComposition::exiting,models,&ModelStore::shutdown);
 }
+void AppComposition::setDictionaryIndex(DictVersion version,
+                                       std::shared_ptr<const lexicon::VocabularyIndex> index) {
+    if (impl_->closing || !index || version <= impl_->dictionaryVersion) return;
+    impl_->dictionaryVersion = version;
+    impl_->dictionary = std::move(index);
+    impl_->model.setDictionary(version, impl_->dictionary);
+}
+QString AppComposition::tokenizerIssue() const { return impl_->tokenizerIssue; }
 void AppComposition::setSettingsWindow(std::unique_ptr<QWindow> window) { impl_->settings = std::move(window); }
 void AppComposition::setCanFinish(std::function<bool()> predicate) { impl_->canFinish = std::move(predicate); }
 void AppComposition::checkFinished() {
-    if (impl_->closing && snapshot().outstandingOwners == 0 && impl_->canFinish() && (!impl_->models || !impl_->models->pending()))
+    if (impl_->closing && snapshot().outstandingOwners == 0 && impl_->canFinish() &&
+        (!impl_->models || !impl_->models->pending()) && (!impl_->wordWorker || !impl_->wordWorker->busy()))
         QCoreApplication::quit();
 }

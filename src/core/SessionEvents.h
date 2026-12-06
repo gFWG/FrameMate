@@ -67,6 +67,7 @@ struct SettingsCommitted {
     bool explicitSave = true;
     std::optional<DictVersion> dictionary{};
 };
+struct DictionaryPublished { DictVersion version; };
 struct SettingsFailed { std::uint64_t id; std::string fieldOrError; };
 struct ClearCredential { std::uint64_t id; };
 struct Visibility { bool visible; };
@@ -90,7 +91,7 @@ struct Navigate { HistoryDirection direction; };
 struct ReturnToLive {};
 using SessionInput = std::variant<SettingsLoaded,SettingsCommitted,SettingsFailed,ClearCredential,
     Visibility,DesktopAvailable,Sleep,Resume,Exit,EndpointReady,ProcessorReady,RouteReady,Started,
-    Released,Failed,UnassignedInput,RetryDue,ConditionChanged,Navigate,ReturnToLive,Annotated>;
+    Released,Failed,UnassignedInput,RetryDue,ConditionChanged,Navigate,ReturnToLive,Annotated,DictionaryPublished>;
 
 struct PrepareEndpoint { RunKey run; };
 struct PrepareProcessor { RunKey run; EndpointFormat format; Segmentation segmentation; Route route; std::string language; };

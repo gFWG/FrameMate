@@ -1,5 +1,6 @@
 #pragma once
 #include "core/SessionController.h"
+#include "lexicon/LexiconWorker.h"
 #include <QQuickView>
 #include <memory>
 
@@ -15,7 +16,7 @@ class AppComposition : public QObject {
     Q_OBJECT
 public:
     AppComposition(WorkerDispatch workers = {}, Clock clock = std::chrono::steady_clock::now,
-                   DesktopQuery query = {});
+                   DesktopQuery query = {}, lexicon::LexiconAnalyze analyze = {});
     ~AppComposition() override;
     // T04 may defer SettingsLoaded until its file worker returns.
     bool start(bool loadDefaults = true);
@@ -23,6 +24,8 @@ public:
     SessionSnapshot snapshot() const;
     void dispatch(SessionInput);
     void setModelStore(resources::ModelStore*);
+    void setDictionaryIndex(DictVersion, std::shared_ptr<const lexicon::VocabularyIndex>);
+    QString tokenizerIssue() const;
     void setSettingsRepairRequired(bool required);
     void setSettingsWindow(std::unique_ptr<QWindow>);
     void setCanFinish(std::function<bool()> predicate);

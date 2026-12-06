@@ -1,0 +1,216 @@
+#include "lexicon/VocabularyIndex.h"
+
+#include "core/Events.h"
+#include <QFile>
+#include <array>
+#include <charconv>
+#include <string_view>
+
+using namespace myasr::lexicon;
+
+namespace {
+constexpr qint64 maxFileBytes = 16 * 1024 * 1024;
+constexpr qsizetype maxRecords = 200'000;
+constexpr qsizetype maxRecordBytes = 64 * 1024;
+constexpr std::array fields{"id", "pronBase", "lemma", "definition", "level"};
+
+struct Record {
+    std::array<QByteArray, fields.size()> values;
+    std::size_t field{};
+    bool blank = true;
+};
+
+class CsvReader {
+public:
+    explicit CsvReader(QFile& file, QString& error) : file_(file), error_(error) {}
+
+    bool next(Record& record) {
+        record = {};
+        ++number_;
+        enum class State { Start, Unquoted, Quoted, Closed };
+        auto state = State::Start;
+        qsizetype bytes = 0;
+        for (;;) {
+            const int c = byte();
+            if (!error_.isEmpty()) return false;
+            if (c < 0) {
+                if (state == State::Quoted) return invalid(record, QStringLiteral("引号未闭合"));
+                return bytes != 0;
+            }
+            if (state != State::Quoted && (c == '\r' || c == '\n')) {
+                if (c == '\r' && byte() != '\n' && error_.isEmpty())
+                    return invalid(record, QStringLiteral("换行须使用 LF 或 CRLF"));
+                return error_.isEmpty();
+            }
+            record.blank = false;
+            if (++bytes > maxRecordBytes) return invalid(record, QStringLiteral("记录超过 64 KiB"));
+            auto& value = record.values[record.field];
+            if (state == State::Quoted) {
+                if (c == '"') state = State::Closed;
+                else value += char(c);
+            } else if (c == ',') {
+                if (record.field + 1 == fields.size())
+                    return invalid(record, QStringLiteral("须为五列"));
+                ++record.field;
+                state = State::Start;
+            } else if (c == '"' && (state == State::Start || state == State::Closed)) {
+                if (state == State::Closed) value += '"';
+                state = State::Quoted;
+            } else if (c == '"' || state == State::Closed) {
+                return invalid(record, QStringLiteral("引号格式有误"));
+            } else {
+                value += char(c);
+                state = State::Unquoted;
+            }
+        }
+    }
+
+    void issue(std::size_t field, const QString& message) {
+        error_ = QStringLiteral("词表第 %1 条记录（%2）：%3")
+            .arg(number_).arg(QString::fromLatin1(fields[field]), message);
+    }
+    void issueAt(qsizetype record, const QString& message) {
+        error_ = QStringLiteral("词表第 %1 条记录：%2").arg(record).arg(message);
+    }
+    qsizetype number() const { return number_; }
+
+private:
+    bool invalid(const Record& record, const QString& message) {
+        issue(record.field, message);
+        return false;
+    }
+    int byte() {
+        if (offset_ == available_) {
+            offset_ = 0;
+            const auto size = file_.read(buffer_.data(), qint64(buffer_.size()));
+            if (size < 0) {
+                error_ = QStringLiteral("读取词表失败：") + file_.errorString();
+                return -1;
+            }
+            if (total_ == 0 && size >= 3 && QByteArrayView(buffer_.data(), 3) == "\xef\xbb\xbf")
+                offset_ = 3;
+            total_ += size;
+            if (total_ > maxFileBytes) {
+                error_ = QStringLiteral("词表超过 16 MiB");
+                return -1;
+            }
+            available_ = size;
+            if (offset_ == available_) return -1;
+        }
+        return static_cast<unsigned char>(buffer_[offset_++]);
+    }
+
+    QFile& file_;
+    QString& error_;
+    std::array<char, 8192> buffer_;
+    qint64 total_{}, available_{}, offset_{};
+    qsizetype number_{};
+};
+
+QString decode(const QByteArray& value, CsvReader& csv, std::size_t field) {
+    if (!myasr::core::validCaptionUtf8(std::string_view(value.constData(), value.size()))) {
+        csv.issue(field, QStringLiteral("无效的 UTF-8"));
+        return {};
+    }
+    return QString::fromUtf8(value);
+}
+}
+
+std::shared_ptr<const VocabularyIndex> VocabularyIndex::load(const QString& path, QString& error) {
+    error.clear();
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        error = QStringLiteral("无法打开词表：") + file.errorString();
+        return {};
+    }
+    if (file.size() > maxFileBytes) {
+        error = QStringLiteral("词表超过 16 MiB");
+        return {};
+    }
+    CsvReader csv(file, error);
+    Record record;
+    if (!csv.next(record) || record.field != fields.size() - 1) {
+        if (error.isEmpty()) csv.issueAt(1, QStringLiteral("表头须为 id,pronBase,lemma,definition,level"));
+        return {};
+    }
+    for (std::size_t i = 0; i < fields.size(); ++i) {
+        if (record.values[i] != fields[i]) {
+            csv.issue(i, QStringLiteral("表头字段名不匹配"));
+            return {};
+        }
+    }
+
+    auto index = std::make_shared<VocabularyIndex>();
+    qsizetype firstBlank = 0;
+    while (csv.next(record)) {
+        if (record.blank) {
+            if (!firstBlank) firstBlank = csv.number();
+            continue;
+        }
+        if (firstBlank) {
+            csv.issueAt(firstBlank, QStringLiteral("仅允许文件末尾有空行"));
+            return {};
+        }
+        if (index->records() == maxRecords) {
+            csv.issueAt(csv.number(), QStringLiteral("词表超过 20 万条词条"));
+            return {};
+        }
+        if (record.field != fields.size() - 1) {
+            csv.issue(record.field + 1, QStringLiteral("缺少字段，须为五列"));
+            return {};
+        }
+        VocabularyEntry row{};
+        const auto& id = record.values[0];
+        const auto [end, status] = std::from_chars(id.constData(), id.constData() + id.size(), row.id);
+        if (status != std::errc{} || end != id.constData() + id.size() || index->byId_.contains(row.id)) {
+            csv.issue(0, QStringLiteral("须为不重复的非负整数"));
+            return {};
+        }
+        row.reading = decode(record.values[1], csv, 1);
+        if (!error.isEmpty()) return {};
+        row.lemma = decode(record.values[2], csv, 2);
+        if (!error.isEmpty()) return {};
+        if (row.lemma.isEmpty()) {
+            csv.issue(2, QStringLiteral("基本形不能为空"));
+            return {};
+        }
+        row.definition = decode(record.values[3], csv, 3);
+        if (!error.isEmpty()) return {};
+        const auto& level = record.values[4];
+        if (level.size() != 2 || level[0] != 'N' || level[1] < '1' || level[1] > '5') {
+            csv.issue(4, QStringLiteral("等级须为 N1 至 N5"));
+            return {};
+        }
+        row.level = level[1] - '0';
+        const auto position = index->records();
+        index->byId_.insert(row.id, position);
+        index->byLemma_[row.lemma].push_back(position);
+        if (row.definition.isEmpty()) ++index->emptyDefinitions_;
+        index->rows_.push_back(std::move(row));
+    }
+    if (!error.isEmpty()) return {};
+    if (index->records() == 0) {
+        error = QStringLiteral("词表没有词条");
+        return {};
+    }
+    return index;
+}
+
+const VocabularyEntry* VocabularyIndex::byId(quint64 id) const {
+    const auto it = byId_.constFind(id);
+    return it == byId_.cend() ? nullptr : &rows_[*it];
+}
+
+const VocabularyEntry* VocabularyIndex::find(const QString& lemma, const QString& reading) const {
+    const auto it = byLemma_.constFind(lemma);
+    if (it == byLemma_.cend()) return nullptr;
+    const VocabularyEntry* best = nullptr;
+    for (const auto position : *it) {
+        const auto& row = rows_[position];
+        const auto rank = [&reading](const VocabularyEntry& entry) {
+            return std::pair{!reading.isEmpty() && entry.reading == reading, entry.level};
+        };
+        if (!best || rank(row) > rank(*best)) best = &row;
+    }
+    return best;
+}

@@ -1,0 +1,59 @@
+#include "lexicon/LexiconWorker.h"
+
+#include "lexicon/VocabularyIndex.h"
+#include <QThread>
+
+using namespace myasr::lexicon;
+
+struct LexiconWorker::Impl {
+    struct Engine : QObject {
+        QString directory;
+        LexiconAnalyze analyzeOverride;
+        std::unique_ptr<Tokenizer> tokenizer;
+
+        Analysis run(std::string_view text, const VocabularyIndex& index) {
+            if (analyzeOverride) return analyzeOverride(text, index);
+            if (!tokenizer) tokenizer = std::make_unique<Tokenizer>(directory);
+            return tokenizer->analyze(text, index);
+        }
+    };
+
+    QThread thread;
+    Engine* engine = new Engine;
+    Completed completed;
+
+    Impl(QString directory, LexiconAnalyze analyze, Completed done) : completed(std::move(done)) {
+        engine->directory = std::move(directory);
+        engine->analyzeOverride = std::move(analyze);
+        engine->moveToThread(&thread);
+        QObject::connect(&thread, &QThread::finished, engine, &QObject::deleteLater);
+        thread.start();
+    }
+    ~Impl() {
+        thread.quit();
+        thread.wait();
+    }
+};
+
+LexiconWorker::LexiconWorker(QString directory, LexiconAnalyze analyze, Completed done)
+    : d(std::make_unique<Impl>(std::move(directory), std::move(analyze), std::move(done))) {}
+LexiconWorker::~LexiconWorker() = default;
+
+void LexiconWorker::analyze(core::HistoryId id, core::DictVersion version, std::string original,
+                           std::shared_ptr<const VocabularyIndex> index) {
+    if (busy_) return;
+    busy_ = true;
+    auto* engine = d->engine;
+    QMetaObject::invokeMethod(engine, [this, engine, id, version, text=std::move(original), index=std::move(index)] {
+        Analysis result;
+        try {
+            result = engine->run(text, *index);
+        } catch (...) {
+            // Settle unexpected per-sentence failures as an empty result, too.
+        }
+        QMetaObject::invokeMethod(this, [this, id, version, result=std::move(result)]() mutable {
+            busy_ = false;
+            d->completed({id, version, std::move(result.spans)}, std::move(result.resourceError));
+        }, Qt::QueuedConnection);
+    }, Qt::QueuedConnection);
+}

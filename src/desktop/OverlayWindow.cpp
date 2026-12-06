@@ -1,6 +1,8 @@
 #include "desktop/OverlayWindow.h"
 #include <QQmlContext>
 #include <QQuickItem>
+#include <QQuickTextDocument>
+#include <QMouseEvent>
 #include <QScreen>
 #include <QGuiApplication>
 #include <QPlatformSurfaceEvent>
@@ -16,6 +18,9 @@ OverlayWindow::OverlayWindow(DesktopViewModel& model) : model_(model) {
     setResizeMode(SizeRootObjectToView);
     layoutTimer_.setSingleShot(true);
     connect(&layoutTimer_, &QTimer::timeout, this, &OverlayWindow::layout);
+    hoverTimer_.setSingleShot(true);
+    connect(&hoverTimer_, &QTimer::timeout, this, &OverlayWindow::rehitWord);
+    connect(&model_, &DesktopViewModel::wordContextChanged, this, &OverlayWindow::invalidateWordHover);
     connect(this, &QWindow::widthChanged, this, &OverlayWindow::layoutLater);
     connect(this, &QWindow::screenChanged, this, &OverlayWindow::followScreen);
     followScreen(screen());
@@ -25,6 +30,7 @@ void OverlayWindow::followScreen(QScreen* screen) {
     if (screen)
         screenGeometry_ = connect(screen, &QScreen::availableGeometryChanged, this, &OverlayWindow::layoutLater);
     layoutLater();
+    invalidateWordHover();
 }
 bool OverlayWindow::initialize() {
     rootContext()->setContextProperty("desktop", &model_);
@@ -34,9 +40,51 @@ bool OverlayWindow::initialize() {
     setGeometry(work.x() + (work.width()-width)/2, work.bottom()-119, width, 120);
     setSource(QUrl("qrc:/desktop/Overlay.qml"));
     if (status() != Ready) return false;
+    captionTargets_[0].viewport = rootObject()->findChild<QQuickItem*>("mainPane");
+    captionTargets_[0].text = rootObject()->findChild<QQuickItem*>("mainText");
+    captionTargets_[1].viewport = rootObject()->findChild<QQuickItem*>("previewPane");
+    captionTargets_[1].text = rootObject()->findChild<QQuickItem*>("previewText");
     create();
     layout();
     return true;
+}
+void OverlayWindow::setWordTip(QVariantMap tip) {
+    if (wordTip_ == tip) return;
+    wordTip_ = std::move(tip);
+    emit wordTipChanged();
+}
+void OverlayWindow::clearWordHover() {
+    pointerGlobal_.reset();
+    hoverTimer_.stop();
+    setWordTip({});
+}
+void OverlayWindow::invalidateWordHover() {
+    setWordTip({});
+    if (pointerGlobal_) hoverTimer_.start(0);
+}
+void OverlayWindow::rehitWord() {
+    if (!isVisible() || !pointerGlobal_ || !rootObject()) return;
+    const auto point = mapFromGlobal(*pointerGlobal_);
+    QVariantMap tip;
+    if (rootObject()->contains(point)) {
+        for (std::size_t i = 0; i < captionTargets_.size(); ++i) {
+            auto& target = captionTargets_[i];
+            if (!target.viewport || !target.text || !target.viewport->isVisible() ||
+                !target.viewport->contains(target.viewport->mapFromScene(point))) continue;
+            auto* quickDoc = target.text->property("textDocument").value<QQuickTextDocument*>();
+            if (!quickDoc || !quickDoc->textDocument()) continue;
+            const auto original = target.viewport->property("value").toString();
+            const auto position = target.hit.at(*quickDoc->textDocument(), original,
+                                                target.text->mapFromScene(point));
+            tip = model_.wordAt(i == 1, original, position);
+            if (!tip.isEmpty()) {
+                tip.insert("x", point.x());
+                tip.insert("y", point.y());
+                break;
+            }
+        }
+    }
+    setWordTip(std::move(tip));
 }
 void OverlayWindow::layoutLater() {
     if (!inSizeMove_) layoutTimer_.start(0);
@@ -76,6 +124,27 @@ bool OverlayWindow::event(QEvent* e) {
         return true;
     }
     const bool handled = QQuickView::event(e);
+    switch (e->type()) {
+    case QEvent::MouseMove:
+        pointerGlobal_ = mapToGlobal(static_cast<QMouseEvent*>(e)->position());
+        rehitWord();
+        break;
+    case QEvent::Enter:
+        pointerGlobal_ = mapToGlobal(static_cast<QEnterEvent*>(e)->position());
+        hoverTimer_.start(0);
+        break;
+    case QEvent::Leave:
+    case QEvent::Hide:
+        clearWordHover();
+        break;
+    case QEvent::Move:
+    case QEvent::Resize:
+    case QEvent::DevicePixelRatioChange:
+        invalidateWordHover();
+        break;
+    default:
+        break;
+    }
     if (e->type()==QEvent::PlatformSurface &&
         static_cast<QPlatformSurfaceEvent*>(e)->surfaceEventType()==QPlatformSurfaceEvent::SurfaceCreated) {
         auto hwnd = reinterpret_cast<HWND>(winId());

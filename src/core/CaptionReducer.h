@@ -22,6 +22,7 @@ struct CaptionLine {
     std::string text;
     bool draft{};
     std::optional<Annotation> annotation;
+    bool operator==(const CaptionLine&) const = default;
 };
 
 struct CaptionSnapshot {

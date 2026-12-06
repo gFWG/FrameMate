@@ -53,6 +53,7 @@ private:
     void failed(Failed);
     void reportInputLoss(RunKey, const InputLoss&);
     void committed(SettingsCommitted);
+    void publishDictionary(DictVersion);
     void clear(ClearCredential);
     void captions(CaptionResult);
     void handle(SessionInput);

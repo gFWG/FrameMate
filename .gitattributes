@@ -1,0 +1,2 @@
+# The migration fixture is the original byte stream, including its line endings.
+resources/vocabulary.csv -text whitespace=cr-at-eol

@@ -221,3 +221,22 @@ if(BUILD_TESTING)
 endif()
 target_sources(myasr_desktop PRIVATE src/cloud/RealtimeTranscriber.cpp src/cloud/RealtimeTurnMap.cpp)
 set_property(SOURCE src/cloud/RealtimeTranscriber.cpp src/cloud/RealtimeTurnMap.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${whisper_SOURCE_DIR}/examples")
+
+include(cmake/MeCab.cmake)
+target_sources(myasr_desktop PRIVATE
+    src/lexicon/VocabularyIndex.cpp src/lexicon/Tokenizer.cpp src/lexicon/LexiconWorker.cpp
+    src/desktop/WordHitTest.cpp)
+target_link_libraries(myasr_desktop PRIVATE myasr_mecab delayimp)
+# Static-library consumers only use the delay import when they pull in Tokenizer.
+target_link_options(myasr_desktop INTERFACE /DELAYLOAD:libmecab.dll /IGNORE:4199)
+add_dependencies(MyASR myasr_lexicon_resources)
+
+if(BUILD_TESTING)
+    add_executable(annotation_replay tests/lexicon/AnnotationReplay.cpp)
+    set_target_properties(annotation_replay PROPERTIES AUTOMOC ON)
+    target_link_libraries(annotation_replay PRIVATE myasr_desktop Qt6::Test)
+    target_compile_options(annotation_replay PRIVATE /utf-8)
+    add_dependencies(annotation_replay myasr_lexicon_resources)
+    add_test(NAME lexicon.replay COMMAND annotation_replay -o -,txt)
+    set_tests_properties(lexicon.replay PROPERTIES LABELS lexicon RUN_SERIAL TRUE)
+endif()

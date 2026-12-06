@@ -9,6 +9,7 @@ Rectangle {
     readonly property real desiredHeight: 86 + mainPane.neededHeight
             + (previewPane.visible ? previewPane.neededHeight + 5 : 0)
     onDesiredHeightChanged: overlayHost.layoutLater()
+    HoverHandler { acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad }
 
     MouseArea {
         anchors.fill: parent
@@ -44,7 +45,16 @@ Rectangle {
         boundsBehavior: Flickable.StopAtBounds
         contentWidth: width
         contentHeight: document.height
-        onValueChanged: contentY = 0
+        onValueChanged: {
+            contentY = 0
+            overlayHost.invalidateWordHover()
+        }
+        onXChanged: overlayHost.invalidateWordHover()
+        onYChanged: overlayHost.invalidateWordHover()
+        onWidthChanged: overlayHost.invalidateWordHover()
+        onHeightChanged: overlayHost.invalidateWordHover()
+        onVisibleChanged: overlayHost.invalidateWordHover()
+        onContentYChanged: overlayHost.invalidateWordHover()
         ScrollBar.vertical: ScrollBar { }
         TextEdit {
             id: document
@@ -60,13 +70,17 @@ Rectangle {
             selectByMouse: false
             selectByKeyboard: false
             padding: 0
+            onContentHeightChanged: overlayHost.invalidateWordHover()
+            onFontChanged: overlayHost.invalidateWordHover()
         }
     }
     Item {
+        onYChanged: overlayHost.invalidateWordHover()
         anchors { top: status.bottom; topMargin: 5; left: parent.left; right: parent.right
                   leftMargin: 12; rightMargin: 12; bottom: nav.top; bottomMargin: 5 }
         CaptionPane {
             id: mainPane
+            objectName: "mainPane"
             width: parent.width
             height: parent.height - (previewPane.visible ? previewPane.height + 5 : 0)
             value: desktop.view.main
@@ -74,6 +88,7 @@ Rectangle {
         }
         CaptionPane {
             id: previewPane
+            objectName: "previewPane"
             anchors.bottom: parent.bottom
             width: parent.width
             height: Math.min(neededHeight, parent.height / 2)
@@ -133,6 +148,36 @@ Rectangle {
             text: "回到实时"; enabled: desktop.view.live
             height: 32; focusPolicy: Qt.NoFocus
             onClicked: desktop.command(Commands.Live)
+        }
+    }
+    Rectangle {
+        id: wordTip
+        objectName: "wordTip"
+        readonly property var hit: overlayHost.wordTip
+        visible: hit.reading !== undefined
+        z: 2
+        x: Math.max(4, Math.min((hit.x || 0) + 12, root.width - width - 4))
+        y: {
+            const mouseY = hit.y || 0
+            const below = mouseY + 16
+            return below + height < root.height - 4 ? below : Math.max(4, mouseY - height - 8)
+        }
+        width: Math.min(root.width - 8, 460, tipText.implicitWidth + 20)
+        height: Math.min(root.height - 8, tipText.implicitHeight + 14)
+        clip: true
+        color: "#161b22"
+        border.color: "#767e8c"
+        radius: 6
+        Text {
+            id: tipText
+            x: 10
+            y: 7
+            width: Math.max(0, parent.width - 20)
+            text: [wordTip.hit.reading, wordTip.hit.definition].filter(v => v).join("\n")
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            color: "#f5f6f7"
+            font.pointSize: 11
         }
     }
     MouseArea {

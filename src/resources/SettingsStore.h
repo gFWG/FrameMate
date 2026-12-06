@@ -8,7 +8,8 @@ using namespace myasr::core;
 class ModelStore;
 struct DictionaryCandidate {
     DictVersion version;
-    std::function<void()> publish; // GUI thread, before annotation effects are delivered
+    std::function<void()> publish; // GUI-thread completion for an injected validator
+    std::shared_ptr<const lexicon::VocabularyIndex> index;
 };
 using ValidateDictionary = std::function<std::optional<DictionaryCandidate>(
     quint64, const QString&, QString& error)>;
@@ -21,6 +22,7 @@ class SettingsStore : public QObject {
     Q_PROPERTY(bool saving READ saving NOTIFY changed)
     Q_PROPERTY(bool hasKey READ hasKey NOTIFY changed)
     Q_PROPERTY(QString message READ message NOTIFY changed)
+    Q_PROPERTY(QString dictionaryMessage READ dictionaryMessage NOTIFY changed)
     Q_PROPERTY(QVariantMap values READ values NOTIFY changed)
     Q_PROPERTY(QVariantMap options READ options CONSTANT)
 public:
@@ -35,6 +37,7 @@ public:
     bool hasKey() const;
     int pending() const;
     QString message() const;
+    QString dictionaryMessage() const;
     QVariantMap values() const;
     QVariantMap options() const;
     void saveGeometry(const Geometry&);

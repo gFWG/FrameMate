@@ -9,6 +9,7 @@ namespace myasr::core {
 struct Annotation {
     DictVersion version;
     std::vector<WordSpan> spans;
+    bool operator==(const Annotation&) const = default;
 };
 
 struct HistoryEntry {

@@ -137,12 +137,14 @@ private slots:
         const auto path=dir.filePath("settings.json");
         AppComposition app;
         SettingsStore store(app,path,true,[&](quint64 id,const QString&,QString&)->std::optional<DictionaryCandidate>{
+            if(!id) return std::nullopt;
             entered.release();
             if(!release.tryAcquire(1,5000)) return std::nullopt;
             return DictionaryCandidate{{id},[&]{++publications;}};
         });
         store.load();
         QTRY_VERIFY(store.ready());
+        QTRY_COMPARE(store.pending(),0);
         store.submit({{"dictionary.csvPath",dir.filePath("words.csv")}},KeyEdit::Set,"stale");
         QVERIFY(entered.tryAcquire(1,2000));
         store.submit({},KeyEdit::Clear,{});

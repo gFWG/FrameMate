@@ -1,4 +1,6 @@
 #include "desktop/DesktopViewModel.h"
+#include "lexicon/VocabularyIndex.h"
+#include <algorithm>
 #include <QColor>
 #include <QFont>
 using namespace myasr::desktop;
@@ -77,4 +79,36 @@ void DesktopViewModel::refresh(const SessionSnapshot& s,bool settingsRepairRequi
         view_ = std::move(next);
         emit changed();
     }
+    if (main_ != c.main || preview_ != c.preview) {
+        main_ = c.main;
+        preview_ = c.preview;
+        emit wordContextChanged();
+    }
+}
+
+void DesktopViewModel::setDictionary(DictVersion version, std::shared_ptr<const lexicon::VocabularyIndex> index) {
+    dictionaryVersion_ = version;
+    dictionary_ = std::move(index);
+    emit wordContextChanged();
+}
+
+QVariantMap DesktopViewModel::wordAt(bool preview, const QString& original, int position) const {
+    const auto& line = preview ? preview_ : main_;
+    if (!dictionary_ || position < 0 || !line || line->draft || !line->historyId ||
+        !line->annotation || line->annotation->version != dictionaryVersion_ ||
+        original != QString::fromStdString(line->text)) return {};
+    const auto offset = std::uint32_t(position);
+    const auto& spans = line->annotation->spans;
+    const auto match = std::lower_bound(spans.begin(), spans.end(), offset,
+        [](const WordSpan& span, std::uint32_t value){ return span.end16 <= value; });
+    if (match == spans.end() || match->begin16 > offset || match->end16 > original.size()) return {};
+    const auto* entry = dictionary_->byId(match->entryId);
+    if (!entry) return {};
+    const auto reading = entry->reading.trimmed();
+    const auto definition = entry->definition.trimmed();
+    if (reading.isEmpty() && definition.isEmpty()) return {};
+    return {{"reading", reading}, {"definition", definition}, {"preview", preview},
+        {"begin16", match->begin16}, {"end16", match->end16},
+        {"historyId", QVariant::fromValue(line->historyId->value)},
+        {"version", QVariant::fromValue(dictionaryVersion_.value)}};
 }

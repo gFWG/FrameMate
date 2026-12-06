@@ -2,6 +2,9 @@
 #include "resources/ModelStore.h"
 #include "resources/SettingsCodec.h"
 #include "desktop/DesktopViewModel.h"
+#include "lexicon/VocabularyIndex.h"
+#include <QCoreApplication>
+#include <algorithm>
 
 #include <QDir>
 #include <QFile>
@@ -91,7 +94,7 @@ struct SettingsStore::Impl {
     QObject* worker=new QObject;
     // Accessed only by the worker, including failed-Clear masking.
     QJsonObject disk=codec::defaults();
-    quint64 revision{},setId{};
+    quint64 revision{},setId{},dictionaryRevision{};
     bool publishInitial{};
     // Published on acceptance, before the controller cancels any cloud run.
     std::atomic<quint64> clearId{};
@@ -101,8 +104,9 @@ struct SettingsStore::Impl {
     std::mutex candidatesMutex;
     QHash<quint64,DictionaryCandidate> candidates;
     bool formInstalled{};
-    bool started{},reading{},ready{},repair{},closing{},didSave{};
-    QString problem;
+    bool started{},reading{},readingDictionary{},ready{},repair{},closing{},didSave{};
+    DictVersion publishedDictionary;
+    QString problem, dictionaryProblem;
     QVariantMap repairValues;
     bool repairHasKey{};
     Impl(SettingsStore& s,AppComposition& a,QString p,bool locked,ValidateDictionary v)
@@ -129,6 +133,29 @@ struct SettingsStore::Impl {
         });
         emit store.changed();
     }
+    std::optional<DictionaryCandidate> buildCandidate(quint64 id, QString source, QString& error) {
+        try {
+            if (validate) return validate(id, source, error);
+            if (source.isEmpty())
+                source=QDir(QCoreApplication::applicationDirPath()).filePath("resources/vocabulary.csv");
+            auto index=lexicon::VocabularyIndex::load(source, error);
+            if (index) return DictionaryCandidate{{}, {}, std::move(index)};
+        } catch (...) {
+            error=QStringLiteral("无法构建词表索引");
+        }
+        return std::nullopt;
+    }
+    void assignVersion(DictionaryCandidate& candidate) {
+        if (!candidate.version.value) candidate.version={++dictionaryRevision};
+        else dictionaryRevision=std::max(dictionaryRevision,candidate.version.value);
+    }
+    void publish(DictionaryCandidate& candidate) {
+        if (closing || candidate.version <= publishedDictionary) return;
+        publishedDictionary=candidate.version;
+        dictionaryProblem.clear();
+        if (candidate.index) app.setDictionaryIndex(candidate.version,std::move(candidate.index));
+        if (candidate.publish) candidate.publish();
+    }
     void write(const SettingsEdit& edit) {
         const auto fail=[&](QString msg){ app.inbox().post(SettingsFailed{edit.id,msg.toStdString()}); };
         auto next=disk;
@@ -149,7 +176,7 @@ struct SettingsStore::Impl {
         std::optional<DictionaryCandidate> candidate;
         if(edit.changes.contains("dictionary.csvPath")) {
             QString error;
-            if(validate) candidate=validate(edit.id,codec::field(next,"dictionary.csvPath").toString(),error);
+            candidate=buildCandidate(edit.id,codec::field(next,"dictionary.csvPath").toString(),error);
             if(!candidate) {
                 fail(error.isEmpty()?QStringLiteral("词表校验器未就绪"):error);
                 return;
@@ -163,6 +190,7 @@ struct SettingsStore::Impl {
         if(!error.isEmpty()) { fail(QStringLiteral("保存失败：")+error); return; }
         disk=next;
         if(newKey) setId=edit.id;
+        if(candidate) assignVersion(*candidate);
         const auto version=candidate?std::optional(candidate->version):std::nullopt;
         if(candidate) {
             std::lock_guard lock(candidatesMutex);
@@ -179,7 +207,7 @@ struct SettingsStore::Impl {
 
 SettingsStore::SettingsStore(AppComposition& app,QString path,bool lockHeld,ValidateDictionary validate)
     :d(std::make_unique<Impl>(*this,app,std::move(path),lockHeld,std::move(validate))) {
-    app.setCanFinish([this]{return pending()==0;});
+    app.setCanFinish([this]{return pending()==0 && !d->readingDictionary;});
     connect(&app,&AppComposition::geometryEdited,this,[this]{saveGeometry(d->app.geometry());});
     connect(&app,&AppComposition::exiting,this,[this]{d->closing=true; emit changed();});
     connect(&app,&AppComposition::sessionChanged,this,&SettingsStore::changed);
@@ -190,7 +218,7 @@ SettingsStore::SettingsStore(AppComposition& app,QString path,bool lockHeld,Vali
             std::lock_guard lock(d->candidatesMutex);
             candidate=d->candidates.take(id);
         }
-        if(candidate.publish && !d->closing) candidate.publish();
+        d->publish(candidate);
         if(id==d->formId) {
             d->formId=0;
             d->didSave=true;
@@ -225,10 +253,12 @@ void SettingsStore::load() {
         return;
     }
     d->reading=true;
+    d->readingDictionary=true;
     QMetaObject::invokeMethod(d->worker,[this]{
         auto error=readSettings(d->path,d->disk);
         // readSettings preserves validated v1 fields and leaves unknown roots at defaults.
         auto saved=codec::decode(d->disk);
+        const auto source=codec::field(d->disk,"dictionary.csvPath").toString();
         auto values=codec::fields(saved);
         const bool hasValidatedKey=!saved.cloudKey.empty();
         if(error.isEmpty()) d->app.inbox().post(SettingsLoaded{std::move(saved)});
@@ -241,6 +271,23 @@ void SettingsStore::load() {
             d->repairHasKey=d->repair && hasValidatedKey;
             d->app.setSettingsRepairRequired(d->repair);
             d->problem=error;
+            emit changed();
+            d->app.checkFinished();
+        });
+        QString issue;
+        auto candidate=d->buildCandidate(0,source,issue);
+        if(candidate) d->assignVersion(*candidate);
+        QMetaObject::invokeMethod(this,[this,candidate=std::move(candidate),issue=std::move(issue)]() mutable {
+            d->readingDictionary=false;
+            if (!d->closing && !d->publishedDictionary.value) {
+                if (candidate) {
+                    d->publish(*candidate);
+                    d->app.dispatch(DictionaryPublished{candidate->version});
+                } else {
+                    d->dictionaryProblem=issue.isEmpty() ? QStringLiteral("词表不可用")
+                        : QStringLiteral("词表不可用。%1").arg(issue);
+                }
+            }
             emit changed();
             d->app.checkFinished();
         });
@@ -265,6 +312,12 @@ bool SettingsStore::needsRepair() const {return d->repair;}
 bool SettingsStore::saving() const {return d->formId!=0;}
 bool SettingsStore::hasKey() const {return d->repair ? d->repairHasKey : d->app.snapshot().hasCredential;}
 int SettingsStore::pending() const {return int(d->accepted.size())+d->reading;}
+QString SettingsStore::dictionaryMessage() const {
+    const auto tokenizerIssue=d->app.tokenizerIssue();
+    if (!tokenizerIssue.isEmpty()) return tokenizerIssue;
+    if (d->readingDictionary && !d->publishedDictionary.value) return QStringLiteral("正在读取词表");
+    return d->dictionaryProblem;
+}
 QString SettingsStore::message() const {
     if(saving()) return QStringLiteral("正在保存");
     if(!d->problem.isEmpty()) return d->problem;

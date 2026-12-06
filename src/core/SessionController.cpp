@@ -192,6 +192,15 @@ void SessionController::failed(Failed event)
     }
 }
 
+void SessionController::publishDictionary(DictVersion version)
+{
+    if (!history_.setDictVersion(version)) return;
+    std::vector<HistoryId> ids;
+    for (const auto& entry : history_.entries())
+        if (entry.language == "ja") ids.push_back(entry.id);
+    if (!ids.empty()) effects_.push_back(AnnotateEntries{std::move(ids)});
+}
+
 void SessionController::committed(SettingsCommitted event)
 {
     if (event.revision <= revision_ || !saved_) return;
@@ -199,12 +208,7 @@ void SessionController::committed(SettingsCommitted event)
     if (event.keyEdit == KeyEdit::Set && event.id > clearId_) masked_ = false;
     saved_ = std::move(event.saved);
     history_.setLimit(saved_->display.historyLimit);
-    if (event.dictionary && history_.setDictVersion(*event.dictionary)) {
-        std::vector<HistoryId> ids;
-        for (const auto& entry : history_.entries())
-            if (entry.language == "ja") ids.push_back(entry.id);
-        if (!ids.empty()) effects_.push_back(AnnotateEntries{std::move(ids)});
-    }
+    if (event.dictionary) publishDictionary(*event.dictionary);
     auto target = effective();
     if (pending_) {
         if (target != *pending_) {
@@ -328,6 +332,7 @@ void SessionController::handle(SessionInput input)
         [&](Navigate e){ history_.navigate(e.direction); },
         [&](ReturnToLive){ history_.returnToLive(); },
         [&](Annotated e){ history_.attach(std::move(e)); },
+        [&](DictionaryPublished e){ publishDictionary(e.version); },
         [](SettingsFailed){}, [](Released){}
     },std::move(input));
 }

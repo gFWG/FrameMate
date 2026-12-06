@@ -1,0 +1,27 @@
+#pragma once
+
+#include "lexicon/Tokenizer.h"
+#include <QObject>
+#include <functional>
+
+namespace myasr::lexicon {
+
+using LexiconAnalyze = std::function<Analysis(std::string_view, const VocabularyIndex&)>;
+
+class LexiconWorker : public QObject {
+public:
+    using Completed = std::function<void(core::Annotated, QString resourceError)>;
+    LexiconWorker(QString directory, LexiconAnalyze analyze, Completed done);
+    ~LexiconWorker() override;
+
+    void analyze(core::HistoryId id, core::DictVersion version, std::string original,
+                 std::shared_ptr<const VocabularyIndex> index);
+    bool busy() const { return busy_; }
+
+private:
+    struct Impl;
+    bool busy_{};
+    std::unique_ptr<Impl> d;
+};
+
+}
