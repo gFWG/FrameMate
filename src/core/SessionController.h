@@ -18,7 +18,7 @@ struct SessionSnapshot {
     std::optional<RunKey> run;
     Route route{};
     std::string language, model;
-    std::size_t outstandingOwners{};
+    std::size_t outstandingOwners{}, droppedSegments{};
     CaptionSnapshot captions;
     DisplaySettings display;
 };
@@ -68,6 +68,7 @@ private:
     WaitReason wait_ = WaitReason::None;
     std::optional<RunKey> run_;
     std::set<std::pair<RunKey,Owner>> owners_;
+    std::size_t droppedSegments_{};
     bool endpointReady_{}, processorReady_{}, routeReady_{};
     std::optional<ScheduleRetry> retry_;
     std::optional<TimePoint> cooldown_;

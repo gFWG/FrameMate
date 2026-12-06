@@ -12,7 +12,18 @@ FetchContent_Declare(whisper
     URL https://codeload.github.com/ggml-org/whisper.cpp/tar.gz/refs/tags/v1.9.6
     URL_HASH SHA256=7ab15dc88022d2425ad94dcffd8abbf1b6d7018089b4e48d6b40780738e0b445
 )
-FetchContent_MakeAvailable(whisper)
+# Unoptimized Debug kernels can miss the real-time watchdog even on short
+# utterances. Keep symbols, Debug CRT and assertions, and optimize the pinned
+# engine only. The caller's application and tests retain their full Debug flags.
+function(myasr_add_whisper)
+    foreach(lang IN ITEMS C CXX)
+        string(REGEX REPLACE "(^| )/(RTC[^ ]*|Od|Ob0)" "" cleaned "${CMAKE_${lang}_FLAGS_DEBUG}")
+        set(CMAKE_${lang}_FLAGS_DEBUG "${cleaned} /O2 /Ob2")
+    endforeach()
+    FetchContent_MakeAvailable(whisper)
+    set(whisper_SOURCE_DIR "${whisper_SOURCE_DIR}" PARENT_SCOPE)
+endfunction()
+myasr_add_whisper()
 # Install only MyASR runtime resources. Linked static targets still build on demand.
 set_property(DIRECTORY "${whisper_SOURCE_DIR}" PROPERTY EXCLUDE_FROM_ALL TRUE)
 

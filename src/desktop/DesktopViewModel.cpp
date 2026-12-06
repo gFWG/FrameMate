@@ -9,7 +9,9 @@ QString myasr::desktop::sessionStatus(const SessionSnapshot& s) {
     case Phase::Paused: return QStringLiteral("已暂停");
     case Phase::Preparing: return QStringLiteral("正在准备");
     case Phase::Starting: return QStringLiteral("正在启动");
-    case Phase::Running: return QStringLiteral("正在转录");
+    case Phase::Running:
+        if (s.droppedSegments) return QStringLiteral("正在转录，已跳过 %1 段").arg(s.droppedSegments);
+        return QStringLiteral("正在转录");
     case Phase::Draining: return QStringLiteral("正在应用设置");
     case Phase::Exiting: return QStringLiteral("正在退出");
     case Phase::Waiting:
@@ -23,7 +25,9 @@ QString myasr::desktop::sessionStatus(const SessionSnapshot& s) {
         case WaitReason::Configuration: return QStringLiteral("请检查配置");
         case WaitReason::MediaFoundation:
             return QStringLiteral("请修复 Windows 媒体组件（N 版安装 Media Feature Pack），然后重启 MyASR");
-        case WaitReason::Stream: return QStringLiteral("等待音频恢复");
+        case WaitReason::Stream:
+            if (s.route == Route::Local && s.outstandingOwners) return QStringLiteral("等待本地识别释放资源");
+            return QStringLiteral("等待音频恢复");
         default: return QStringLiteral("等待就绪");
         }
     }

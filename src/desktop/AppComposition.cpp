@@ -2,6 +2,9 @@
 #include "desktop/OverlayWindow.h"
 #include "desktop/TrayIcon.h"
 #include "resources/ModelStore.h"
+#include "local/WhisperWorker.h"
+#include "audio/Segmenter.h"
+#include <QDir>
 #include <QPointer>
 #include <QGuiApplication>
 #include <QQuickItem>
@@ -18,6 +21,8 @@ struct AppComposition::Impl {
     Clock clock;
     QPointer<myasr::resources::ModelStore> models;
     SessionController controller;
+    std::unique_ptr<myasr::local::WhisperWorker> local;
+    std::unique_ptr<myasr::audio::WasapiCapture> capture;
     DesktopViewModel model;
     OverlayWindow overlay{model};
     TrayIcon tray;
@@ -97,7 +102,7 @@ struct AppComposition::Impl {
                     });
                 }
                 if (workers) workers(effect,controller.inbox());
-                else unavailableWorker(effect);
+                else dispatchNative(effect);
             }
         }
         auto state = controller.snapshot();
@@ -122,32 +127,47 @@ struct AppComposition::Impl {
         if (initialized) overlay.setVisible(state.visible);
         tray.refresh();
     }
-    // The placeholder owns no worker thread. Queue its local receipts on the GUI
-    // loop so it never waits on an ordinary slot in a saturated worker inbox.
     void returnUnused(RunKey run, Owner owner) {
         QMetaObject::invokeMethod(&app,[this,run,owner]{ app.dispatch(Released{run,owner}); },
                                   Qt::QueuedConnection);
     }
-    void unavailableWorker(const Effect& e) {
-        if (auto p = std::get_if<PrepareRoute>(&e)) {
-            if(p->route==Route::Local && models) {
+    void dispatchNative(const Effect& e) {
+        if (capture) capture->dispatch(e);
+        if (auto p = std::get_if<CancelRun>(&e)) {
+            if (local) local->cancel(p->run);
+        } else if (auto p = std::get_if<PrepareRoute>(&e)) {
+            if (p->route == Route::Local && models) {
                 using namespace myasr::resources;
-                const auto run=p->run;
-                models->acquire(run,QString::fromStdString(p->model),
+                const auto run = p->run;
+                models->acquire(run, QString::fromStdString(p->model),
                     [this,run]{return controller.inbox().initiatePreparation(run,[]{});},
-                    [this,run](AcquireResult result){
-                        // T09 will load this verified lease before reporting RouteReady.
-                        if(result.status!=AcquireStatus::Stale)
-                            app.dispatch(Failed{run,result.lease ? WaitReason::Configuration : WaitReason::Model});
-                        app.dispatch(Released{run,Owner::Route});
+                    [this,run,lang=p->language](AcquireResult result) {
+                        if (result.status == AcquireStatus::Verified && result.lease) {
+                            local->prepare(std::move(result.lease),lang);
+                        } else {
+                            if (result.status != AcquireStatus::Stale) app.dispatch(Failed{run,WaitReason::Model});
+                            app.dispatch(Released{run,Owner::Route});
+                        }
                     });
-                return;
+            } else {
+                QMetaObject::invokeMethod(&app,[this,run=p->run,route=p->route] {
+                    app.dispatch(Failed{run,route==Route::Local ? WaitReason::Model : WaitReason::Configuration});
+                    app.dispatch(Released{run,Owner::Route});
+                }, Qt::QueuedConnection);
             }
-            controller.inbox().post(Failed{p->run,WaitReason::Configuration});
-            returnUnused(p->run,Owner::Route);
-        } else if (auto p = std::get_if<PrepareEndpoint>(&e)) {
-            returnUnused(p->run,Owner::Endpoint);
+        } else if (!capture) {
+            if (auto p=std::get_if<PrepareEndpoint>(&e)) returnUnused(p->run,Owner::Endpoint);
         }
+    }
+    void installNative() {
+        if (workers || capture) return;
+        using namespace myasr::audio;
+        auto& inbox=controller.inbox();
+        local=std::make_unique<myasr::local::WhisperWorker>(inbox);
+        auto vad=QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral(MYASR_VAD_RELATIVE_PATH));
+        capture=std::make_unique<WasapiCapture>(inbox,segmentationCallbacks(inbox,vad.toStdWString(),
+            [this](Segment s){local->enqueue(std::move(s));}, [](Audio24){}, [](Cut){},
+            [this](EndOfInput marker){local->end(marker);}));
     }
 };
 AppComposition::AppComposition(WorkerDispatch workers,Clock clock,DesktopQuery query) {
@@ -191,6 +211,7 @@ void AppComposition::setModelStore(myasr::resources::ModelStore* models) {
     using myasr::resources::ModelStore;
     impl_->models=models;
     if(!models) return;
+    impl_->installNative();
     connect(models,&ModelStore::changed,this,&AppComposition::checkFinished);
     connect(models,&ModelStore::published,this,[this](QString id){
         dispatch(ConditionChanged{WaitReason::Model,id.toStdString()});

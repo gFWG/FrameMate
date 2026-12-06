@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(MyASR LANGUAGES CXX)
+project(MyASR LANGUAGES C CXX)
 
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "MyASR requires the Microsoft C++ toolchain on Windows x64.")
@@ -168,11 +168,31 @@ target_link_libraries(myasr_desktop PUBLIC myasr_net PRIVATE ntdll)
 if(BUILD_TESTING)
     add_executable(model_transaction tests/resources/ModelTransaction.cpp)
     set_target_properties(model_transaction PROPERTIES AUTOMOC ON)
-    target_link_libraries(model_transaction PRIVATE myasr_desktop Qt6::Test)
+    target_link_libraries(model_transaction PRIVATE myasr_desktop Qt6::Test winmm)
     target_compile_options(model_transaction PRIVATE /utf-8)
     add_test(NAME models.transaction COMMAND model_transaction transactions pinsDirectories preservesForeignFile independentRemoval restartAndIntegrity settingsButtons -o -,txt)
     add_test(NAME models.junction COMMAND model_transaction rejectsDirectoryJunction literalIndexEntry -o -,txt)
     add_test(NAME models.base_lease COMMAND model_transaction realLease -o -,txt)
     set_tests_properties(models.transaction models.junction models.base_lease PROPERTIES LABELS models)
     set_tests_properties(models.base_lease PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
+target_sources(myasr_desktop PRIVATE src/local/WhisperWorker.cpp)
+set_property(SOURCE src/desktop/AppComposition.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    MYASR_VAD_RELATIVE_PATH="resources/vad/${vad_name}")
+add_custom_command(TARGET MyASR POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:MyASR>/resources/vad"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${vad_model}" "$<TARGET_FILE_DIR:MyASR>/resources/vad/${vad_name}"
+    VERBATIM)
+
+if(BUILD_TESTING)
+    add_executable(whisper_queue tests/local/WhisperQueue.cpp)
+    target_link_libraries(whisper_queue PRIVATE myasr_desktop)
+    target_compile_options(whisper_queue PRIVATE /utf-8)
+    add_test(NAME local.queue COMMAND whisper_queue)
+    add_test(NAME local.watchdog COMMAND whisper_queue watchdog)
+    add_test(NAME local.drain COMMAND whisper_queue drain)
+    add_test(NAME local.cpu COMMAND whisper_queue real)
+    set_tests_properties(local.queue local.watchdog local.drain local.cpu PROPERTIES LABELS local TIMEOUT 150)
+    set_tests_properties(local.cpu PROPERTIES SKIP_RETURN_CODE 77)
 endif()

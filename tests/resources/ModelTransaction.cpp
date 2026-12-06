@@ -8,6 +8,9 @@
 #include <QTemporaryDir>
 #include <QtTest>
 #include <windows.h>
+#include <mmsystem.h>
+#include <QScopeGuard>
+#include <thread>
 
 using namespace myasr;
 using namespace resources;
@@ -418,6 +421,68 @@ private slots:
         lease.reset();
         QTRY_VERIFY(!store.pending());
     }
+    // Explicit manual invocation only. Play exactly one known synthetic short clip.
+    void localPlayback() {
+        if(qEnvironmentVariable("MYASR_LOCAL_PLAYBACK")!="1") QSKIP("Physical playback is opt-in");
+        const QString path=qEnvironmentVariable("MYASR_AUDIO_FIXTURES")+"/last-utterance.wav";
+        QFile wav(path);
+        QVERIFY(wav.open(QIODevice::ReadOnly));
+        const auto bytes=wav.readAll();
+        QCOMPARE(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex(),
+                 "6c7d0d3fca3822e998b9a4ca172e484ff3425208b0916e63d646821af86be6e2");
+        QTemporaryDir user;
+        Stream stream;
+        stream.sourcePath=qEnvironmentVariable("MYASR_BASE_MODEL");
+        ModelStore models(user.path(),stream);
+        desktop::AppComposition app;
+        SettingsStore settings(app,user.filePath("settings.json"));
+        app.setModelStore(&models);
+        app.dispatch(core::Visibility{false});
+        QVERIFY(app.start(false) && settings.installForm(&models));
+        auto stop=qScopeGuard([&]{
+            app.dispatch(core::Exit{});
+            QElapsedTimer t;
+            t.start();
+            while((app.snapshot().outstandingOwners || models.pending()) && t.elapsed()<20000) QTest::qWait(10);
+        });
+        settings.load();
+        QTRY_VERIFY(settings.ready() && models.ready());
+        QQuickView* form=nullptr;
+        for(auto window:QGuiApplication::allWindows())
+            if(window->title()==QStringLiteral("MyASR 设置")) form=qobject_cast<QQuickView*>(window);
+        QVERIFY(form);
+        form->show();
+        QTRY_VERIFY(form->isExposed());
+        auto download=form->rootObject()->findChild<QQuickItem*>("downloadModel");
+        QVERIFY(download && download->isEnabled());
+        QTest::mouseClick(form,Qt::LeftButton,{},download->mapToScene(download->boundingRect().center()).toPoint());
+        QTRY_VERIFY_WITH_TIMEOUT(models.installed("base-q5_1"),30000);
+        form->hide();
+        app.dispatch(core::Visibility{true});
+        QTRY_VERIFY_WITH_TIMEOUT(app.snapshot().phase==core::Phase::Running,10000);
+        QVERIFY(!models.canRemove("base-q5_1"));
+        std::atomic_bool played{};
+        QElapsedTimer timer;
+        timer.start();
+        std::atomic<qint64> playEnd{-1};
+        std::jthread player([&]{
+            played=PlaySoundW(reinterpret_cast<LPCWSTR>(bytes.constData()),nullptr,SND_MEMORY|SND_SYNC|SND_NODEFAULT);
+            playEnd=timer.elapsed();
+        });
+        qint64 frame=-1;
+        QObject frameObserver;
+        QObject::connect(&app.overlay(),&QQuickWindow::frameSwapped,&frameObserver,[&]{
+            auto line=app.snapshot().captions.main;
+            if(frame<0 && line && line->historyId && line->text.find("これで終わり")!=std::string::npos)
+                frame=timer.elapsed();
+        },Qt::QueuedConnection);
+        QTRY_VERIFY_WITH_TIMEOUT(frame>=0,10000);
+        player.join();
+        QVERIFY(played);
+        qInfo()<<"synthetic playback completion to first observed caption frame (ms)"<<frame-playEnd;
+        app.dispatch(core::Visibility{false});
+        QTRY_VERIFY(!app.snapshot().outstandingOwners && models.canRemove("base-q5_1"));
+    }
     void settingsButtons() {
         QTemporaryDir user;
         Stream stream;
@@ -456,7 +521,7 @@ private slots:
         stream.hold=false;
         click(download);
         QTRY_VERIFY(remove->isEnabled());
-        QTRY_VERIFY(app.snapshot().wait==core::WaitReason::Configuration);
+        QTRY_VERIFY(app.snapshot().wait==core::WaitReason::Model);
         models.setActiveModel(spec.id);
         QTRY_VERIFY(!remove->isEnabled());
         models.setActiveModel({});

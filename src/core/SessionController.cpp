@@ -88,6 +88,7 @@ void SessionController::reconcile()
     run_ = RunKey{session_, ++generation_};
     endpointReady_ = processorReady_ = routeReady_ = false;
     phase_ = Phase::Preparing;
+    droppedSegments_ = 0;
     inbox_.prepare(*run_);
     owners_.insert({*run_,Owner::Endpoint});
     owners_.insert({*run_,Owner::Route});
@@ -100,6 +101,7 @@ void SessionController::captions(CaptionResult result)
     if (!result.annotationCandidates.empty())
         effects_.push_back(AnnotateEntries{std::move(result.annotationCandidates)});
     if (!run_) return;
+    if (result.gapReason == GapReason::QueueDropped) ++droppedSegments_;
     if (result.gapReason) effects_.push_back(ReportGap{*run_, *result.gapReason});
     if (result.status == CaptionStatus::Overflow || result.status == CaptionStatus::ProtocolError ||
         result.status == CaptionStatus::StreamInterrupted) failed({*run_,WaitReason::Stream});
@@ -330,6 +332,7 @@ SessionSnapshot SessionController::snapshot() const
         view.model = active_->model;
     }
     view.outstandingOwners = owners_.size();
+    view.droppedSegments = run_ ? droppedSegments_ : 0;
     view.captions = reducer_.snapshot();
     if (saved_) view.display = saved_->display;
     return view;

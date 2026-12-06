@@ -191,6 +191,14 @@ private:
         QCOMPARE(app.overlay().geometry().bottom(),bottom);
         QVERIFY(main->property("height").toReal()>0);
         QVERIFY(next->mapToScene(next->boundingRect().center()).y()<app.overlay().height());
+        for (unsigned seq : {6u,7u}) {
+            QVERIFY(inbox->publish(Open{{run,seq},{1,16000,seq},"ja"}));
+            QVERIFY(inbox->publish(Gap{{run,seq},SourceSpan{1,16000,seq,seq+1},GapReason::QueueDropped}));
+        }
+        const auto labels = app.overlay().rootObject()->findChildren<QQuickItem*>();
+        QTRY_VERIFY(std::any_of(labels.begin(), labels.end(), [](const auto* item) {
+            return item->property("text").toString().contains(QStringLiteral("已跳过 2 段"));
+        }));
         SendMessageW(callback, WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, session);
         QVERIFY(!app.snapshot().desktopAvailable);
         app.overlay().close();
