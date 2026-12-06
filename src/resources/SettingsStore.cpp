@@ -1,4 +1,5 @@
 #include "resources/SettingsStore.h"
+#include "resources/ModelStore.h"
 #include "resources/SettingsCodec.h"
 #include "desktop/DesktopViewModel.h"
 
@@ -231,11 +232,12 @@ void SettingsStore::load() {
         });
     });
 }
-bool SettingsStore::installForm() {
+bool SettingsStore::installForm(ModelStore* models) {
     auto window=std::make_unique<QQuickView>();
     window->setTitle(QStringLiteral("MyASR 设置"));
     window->setResizeMode(QQuickView::SizeRootObjectToView);
     window->rootContext()->setContextProperty("settingsStore",this);
+    window->rootContext()->setContextProperty("modelStore",static_cast<QObject*>(models));
     window->setSource(QUrl("qrc:/desktop/Settings.qml"));
     if(window->status()!=QQuickView::Ready) return false;
     d->formInstalled=true;

@@ -5,6 +5,7 @@
 
 namespace myasr::resources {
 using namespace myasr::core;
+class ModelStore;
 struct DictionaryCandidate {
     DictVersion version;
     std::function<void()> publish; // GUI thread, before annotation effects are delivered
@@ -27,7 +28,7 @@ public:
                   ValidateDictionary validate={});
     ~SettingsStore() override;
     void load();
-    bool installForm();
+    bool installForm(ModelStore* models=nullptr);
     bool ready() const;
     bool needsRepair() const;
     bool saving() const;

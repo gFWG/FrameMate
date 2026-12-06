@@ -1,5 +1,6 @@
 #include "desktop/AppComposition.h"
 #include "resources/SettingsStore.h"
+#include "resources/ModelStore.h"
 #include <QDir>
 #include <QGuiApplication>
 #include <QStandardPaths>
@@ -28,8 +29,13 @@ int main(int argc,char** argv) {
         MessageBoxW(nullptr,message.c_str(),L"MyASR",MB_OK|MB_ICONWARNING);
     }
     myasr::desktop::AppComposition app;
-    myasr::resources::SettingsStore settings(app,data.filePath("settings.json"),error == ERROR_SUCCESS);
-    if (!app.start(false) || !settings.installForm()) return 1;
+    auto transport=myasr::net::makeWinHttpTransport();
+    using namespace myasr::resources;
+    std::unique_ptr<ModelStore> models;
+    if(!error) models=std::make_unique<ModelStore>(data.absolutePath(),*transport);
+    SettingsStore settings(app,data.filePath("settings.json"),error == ERROR_SUCCESS);
+    app.setModelStore(models.get());
+    if (!app.start(false) || !settings.installForm(models.get())) return 1;
     settings.load();
     return gui.exec();
 }

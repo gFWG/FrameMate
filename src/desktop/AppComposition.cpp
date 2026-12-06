@@ -1,6 +1,8 @@
 #include "desktop/AppComposition.h"
 #include "desktop/OverlayWindow.h"
 #include "desktop/TrayIcon.h"
+#include "resources/ModelStore.h"
+#include <QPointer>
 #include <QGuiApplication>
 #include <QQuickItem>
 #include <QQuickStyle>
@@ -14,6 +16,7 @@ struct AppComposition::Impl {
     AppComposition& app;
     WorkerDispatch workers;
     Clock clock;
+    QPointer<myasr::resources::ModelStore> models;
     SessionController controller;
     DesktopViewModel model;
     OverlayWindow overlay{model};
@@ -127,6 +130,19 @@ struct AppComposition::Impl {
     }
     void unavailableWorker(const Effect& e) {
         if (auto p = std::get_if<PrepareRoute>(&e)) {
+            if(p->route==Route::Local && models) {
+                using namespace myasr::resources;
+                const auto run=p->run;
+                models->acquire(run,QString::fromStdString(p->model),
+                    [this,run]{return controller.inbox().initiatePreparation(run,[]{});},
+                    [this,run](AcquireResult result){
+                        // T09 will load this verified lease before reporting RouteReady.
+                        if(result.status!=AcquireStatus::Stale)
+                            app.dispatch(Failed{run,result.lease ? WaitReason::Configuration : WaitReason::Model});
+                        app.dispatch(Released{run,Owner::Route});
+                    });
+                return;
+            }
             controller.inbox().post(Failed{p->run,WaitReason::Configuration});
             returnUnused(p->run,Owner::Route);
         } else if (auto p = std::get_if<PrepareEndpoint>(&e)) {
@@ -171,9 +187,23 @@ void AppComposition::setSettingsRepairRequired(bool required) {
         impl_->tray.refresh();
     }
 }
+void AppComposition::setModelStore(myasr::resources::ModelStore* models) {
+    using myasr::resources::ModelStore;
+    impl_->models=models;
+    if(!models) return;
+    connect(models,&ModelStore::changed,this,&AppComposition::checkFinished);
+    connect(models,&ModelStore::published,this,[this](QString id){
+        dispatch(ConditionChanged{WaitReason::Model,id.toStdString()});
+    });
+    connect(this,&AppComposition::sessionChanged,models,[this,models]{
+        const auto state=snapshot();
+        models->setActiveModel(state.run && state.route==Route::Local ? QString::fromStdString(state.model) : QString{});
+    });
+    connect(this,&AppComposition::exiting,models,&ModelStore::shutdown);
+}
 void AppComposition::setSettingsWindow(std::unique_ptr<QWindow> window) { impl_->settings = std::move(window); }
 void AppComposition::setCanFinish(std::function<bool()> predicate) { impl_->canFinish = std::move(predicate); }
 void AppComposition::checkFinished() {
-    if (impl_->closing && snapshot().outstandingOwners == 0 && impl_->canFinish())
+    if (impl_->closing && snapshot().outstandingOwners == 0 && impl_->canFinish() && (!impl_->models || !impl_->models->pending()))
         QCoreApplication::quit();
 }

@@ -48,6 +48,7 @@ Pane {
         readonly property var codes: settingsStore.options[field] || []
         Label { text: title; Layout.preferredWidth: 110 }
         ComboBox {
+            Accessible.name: title
             Layout.fillWidth: true
             model: names.length ? names : codes
             currentIndex: codes.indexOf(root.value(field))
@@ -104,6 +105,41 @@ Pane {
                     visible: tabs.currentIndex === 0
                     Choice { Layout.fillWidth: true; title: "识别方式"; field: "recognition.route"; names: ["本地","云端分段","云端实时"] }
                     Choice { Layout.fillWidth: true; visible: root.value("recognition.route")==="local"; title: "本地模型"; field: "recognition.localModelId" }
+                    ColumnLayout {
+                        id: modelActions
+                        visible: !!modelStore && root.value("recognition.route")==="local"
+                        readonly property var status: modelStore ? modelStore.state : ({})
+                        readonly property string selected: root.value("recognition.localModelId") || ""
+                        Label {
+                            text: (modelActions.status.installed || []).includes(modelActions.selected) ? "已安装" :
+                                  (modelActions.status.recorded || []).includes(modelActions.selected) ? "需要重新下载" : "待下载"
+                        }
+                        RowLayout {
+                            Button {
+                                objectName: "downloadModel"
+                                text: "下载模型"
+                                enabled: !!modelActions.status.canInstall
+                                onClicked: modelStore.install(modelActions.selected)
+                            }
+                            Button {
+                                objectName: "cancelModel"
+                                text: "取消下载"
+                                enabled: !!modelActions.status.download
+                                onClicked: modelStore.cancel()
+                            }
+                            Button {
+                                objectName: "deleteModel"
+                                text: "删除模型"
+                                enabled: (modelActions.status.removable || []).includes(modelActions.selected)
+                                onClicked: modelStore.remove(modelActions.selected)
+                            }
+                        }
+                        Label {
+                            text: modelActions.status.download ? modelActions.status.download + " · " +
+                                  modelActions.status.received + " / " + modelActions.status.total + " 字节" :
+                                  (modelActions.status.message || "")
+                        }
+                    }
                     Choice { Layout.fillWidth: true; visible: root.value("recognition.route")==="cloudFile"; title: "分段模型"; field: "recognition.fileModelId" }
                     Choice { Layout.fillWidth: true; visible: root.value("recognition.route")==="cloudRealtime"; title: "实时模型"; field: "recognition.realtimeModelId" }
                     Choice { Layout.fillWidth: true; title: "识别语言"; field: "recognition.language"; names: ["日语","英语","中文"] }

@@ -3,6 +3,7 @@
 #include <QQuickView>
 #include <memory>
 
+namespace myasr::resources { class ModelStore; }
 namespace myasr::desktop {
 using namespace myasr::core;
 // Executed on the GUI thread. Real owners enqueue short asynchronous requests;
@@ -21,6 +22,7 @@ public:
     QQuickView& overlay();
     SessionSnapshot snapshot() const;
     void dispatch(SessionInput);
+    void setModelStore(resources::ModelStore*);
     void setSettingsRepairRequired(bool required);
     void setSettingsWindow(std::unique_ptr<QWindow>);
     void setCanFinish(std::function<bool()> predicate);

@@ -1,0 +1,368 @@
+#include "resources/ModelStore.h"
+#include "resources/SettingsStore.h"
+#include <QQuickItem>
+#include <QProcess>
+#include <QJsonObject>
+#include <QJsonDocument>
+#include <QCryptographicHash>
+#include <QTemporaryDir>
+#include <QtTest>
+#include <windows.h>
+
+using namespace myasr;
+using namespace resources;
+class Stream final : public net::Transport {
+public:
+    QByteArray payload = "abc";
+    std::atomic_bool hold{}, delayRelease{}, awaitingRelease{}, holdEof{}, waitingAtEof{};
+    QString sourcePath;
+    std::unique_ptr<QFile> source;
+    net::Sink sink;
+    net::Transfer serial{};
+    qsizetype offset{};
+    net::Transfer start(net::Request request, net::Sink next) override {
+        if (!std::holds_alternative<net::Download>(request)) return 0;
+        sink = std::move(next);
+        if(!sourcePath.isEmpty()) {
+            source=std::make_unique<QFile>(sourcePath);
+            if(!source->open(QIODevice::ReadOnly)) return 0;
+        }
+        offset = 0;
+        sink(++serial,{net::Stage::Sent});
+        return serial;
+    }
+    void headers(net::Transfer id) override {
+        sink(id,{net::Stage::Headers,0,200});
+    }
+    void read(net::Transfer id) override {
+        if (hold) return;
+        auto chunk = source ? source->read(65536) : payload.mid(offset, 65536);
+        if(chunk.isEmpty() && holdEof) { waitingAtEof=true; return; }
+        offset += chunk.size();
+        net::Event event{net::Stage::Data};
+        event.data.assign(chunk.begin(),chunk.end());
+        sink(id,std::move(event));
+    }
+    void cancel(net::Transfer id) override {
+        source.reset();
+        if(delayRelease) awaitingRelease=true;
+        else sink(id,{net::Stage::Released});
+    }
+    void write(net::Transfer,net::Buffer,net::Lane) override { QFAIL("unexpected upload"); }
+};
+class ModelTransaction : public QObject {
+    Q_OBJECT
+private slots:
+    void transactions() {
+        QTemporaryDir user;
+        Stream stream;
+        auto spec=modelCatalog().front();
+        spec.bytes=3;
+        spec.sha256=QCryptographicHash::hash("abc",QCryptographicHash::Sha256).toHex();
+        std::atomic_bool diskFull{};
+        auto write=[&](void* h,QByteArrayView bytes){
+            if(diskFull) { SetLastError(ERROR_DISK_FULL); return false; }
+            DWORD n{};
+            return WriteFile(h,bytes.data(),DWORD(bytes.size()),&n,nullptr) && n==bytes.size();
+        };
+        ModelStore store(user.path(),stream,{spec},write);
+        QTRY_VERIFY(store.ready());
+        store.install(spec.id);
+        QTRY_VERIFY(!store.pending());
+        QVERIFY(store.installed(spec.id));
+        const QString index=user.filePath("models/installed.json");
+        QFile record(index);
+        QVERIFY(record.open(QIODevice::ReadOnly));
+        const auto previous=record.readAll();
+        record.close();
+        auto unchanged=[&]{
+            QVERIFY(record.open(QIODevice::ReadOnly));
+            QCOMPARE(record.readAll(),previous);
+            record.close();
+        };
+        stream.payload="bad";
+        store.install(spec.id);
+        QTRY_VERIFY(!store.pending());
+        unchanged();
+        stream.payload="abc";
+        diskFull=true;
+        store.install(spec.id);
+        QTRY_VERIFY(!store.pending());
+        unchanged();
+        diskFull=false;
+        HANDLE deny=CreateFileW(reinterpret_cast<LPCWSTR>(index.utf16()),GENERIC_READ,FILE_SHARE_READ,
+                                nullptr,OPEN_EXISTING,0,nullptr);
+        QVERIFY(deny!=INVALID_HANDLE_VALUE);
+        store.install(spec.id);
+        QTRY_VERIFY(!store.pending());
+        unchanged();
+        store.remove(spec.id);
+        QTRY_VERIFY(!store.pending());
+        unchanged();
+        CloseHandle(deny);
+        stream.holdEof=true;
+        store.install(spec.id);
+        QTRY_VERIFY(stream.waitingAtEof.load());
+        store.cancel();
+        stream.holdEof=false;
+        QTRY_VERIFY(!store.pending());
+        unchanged();
+        store.cancel();
+        unchanged();
+
+        std::shared_ptr<ModelLease> lease;
+        store.acquire({1,1},spec.id,[]{return true;},[&](AcquireResult result){lease=result.lease;});
+        QVERIFY(!store.canRemove(spec.id));
+        QTRY_VERIFY(lease);
+        QVERIFY(!store.canRemove(spec.id));
+        char bytes[3]{};
+        QCOMPARE(lease->read(bytes,3),3);
+        QCOMPARE(QByteArray(bytes,3),QByteArray("abc"));
+        auto row=QJsonDocument::fromJson(previous).object().value(spec.id).toObject();
+        const auto oldFile=user.filePath("models/"+spec.id+"/"+row["installation"].toString()+"/"+spec.filename);
+        stream.hold=false;
+        stream.delayRelease=true;
+        store.install(spec.id);
+        QTRY_VERIFY(stream.awaitingRelease.load());
+        // Index already committed, transport still owns its final callback.
+        store.cancel();
+        QVERIFY(QFile::exists(oldFile));
+        stream.sink(stream.serial,{net::Stage::Released});
+        QTRY_VERIFY(store.state()["download"].toString().isEmpty());
+        stream.delayRelease=false;
+        lease.reset();
+        QTRY_VERIFY(!QFile::exists(oldFile));
+        QTRY_VERIFY(store.canRemove(spec.id));
+        store.setActiveModel(spec.id);
+        QVERIFY(!store.canRemove(spec.id));
+        store.setActiveModel({});
+        bool stale=false;
+        bool current=true;
+        store.acquire({1,2},spec.id,[&]{return std::exchange(current,false);},[&](AcquireResult r){stale=!r.lease;});
+        QTRY_VERIFY(stale);
+        QTRY_VERIFY(store.canRemove(spec.id));
+        store.remove(spec.id);
+        QTRY_VERIFY(!store.pending());
+        QVERIFY(!store.installed(spec.id));
+    }
+    void independentRemoval() {
+        QTemporaryDir user;
+        Stream stream;
+        auto specs=modelCatalog();
+        for(auto& spec:specs) {
+            spec.bytes=3;
+            spec.sha256=QCryptographicHash::hash("abc",QCryptographicHash::Sha256).toHex();
+        }
+        ModelStore store(user.path(),stream,specs);
+        QTRY_VERIFY(store.ready());
+        store.install(specs[0].id);
+        QTRY_VERIFY(!store.pending());
+        stream.hold=true;
+        store.install(specs[1].id);
+        QVERIFY(store.canRemove(specs[0].id));
+        store.remove(specs[0].id);
+        QTRY_VERIFY(!store.installed(specs[0].id));
+        QVERIFY(store.pending());
+        store.shutdown();
+        QTRY_VERIFY(!store.pending());
+    }
+    void restartAndIntegrity() {
+        QTemporaryDir user;
+        Stream stream;
+        auto spec=modelCatalog().front();
+        spec.bytes=3;
+        spec.sha256=QCryptographicHash::hash("abc",QCryptographicHash::Sha256).toHex();
+        {
+            ModelStore first(user.path(),stream,{spec});
+            QTRY_VERIFY(first.ready());
+            first.install(spec.id);
+            QTRY_VERIFY(!first.pending());
+            QVERIFY(first.installed(spec.id));
+        }
+        QProcess interrupted;
+        interrupted.start(QCoreApplication::applicationFilePath(),{"--interrupt-install",user.path()});
+        QVERIFY(interrupted.waitForFinished(10000));
+        QCOMPARE(interrupted.exitCode(),17);
+        {
+            ModelStore recovered(user.path(),stream,{spec});
+            QTRY_VERIFY(recovered.ready());
+            QVERIFY(recovered.installed(spec.id));
+            std::shared_ptr<ModelLease> lease;
+            recovered.acquire({1,1},spec.id,[]{return true;},[&](AcquireResult r){lease=r.lease;});
+            QTRY_VERIFY(lease);
+            lease.reset();
+            QTRY_VERIFY(!recovered.pending());
+        }
+        // A crash after rename and before index replacement also leaves a complete unreferenced weight.
+        const QString orphan=user.filePath("models/"+spec.id+"/a461640d-ea0d-45e1-a6c0-a687cc3db533");
+        QVERIFY(QDir().mkpath(orphan));
+        QFile manual(QDir(orphan).filePath(spec.filename));
+        QVERIFY(manual.open(QIODevice::WriteOnly));
+        manual.write("abc"); manual.close();
+        QFile index(user.filePath("models/installed.json"));
+        QVERIFY(index.open(QIODevice::ReadOnly));
+        auto entries=QJsonDocument::fromJson(index.readAll()).object();
+        index.close();
+        auto row=entries[spec.id].toObject();
+        QFile indexed(user.filePath("models/"+spec.id+"/"+row["installation"].toString()+"/"+spec.filename));
+        QVERIFY(indexed.open(QIODevice::WriteOnly));
+        indexed.write("bad"); indexed.close();
+        {
+            ModelStore restart(user.path(),stream,{spec});
+            QTRY_VERIFY(restart.ready());
+            QVERIFY(restart.installed(spec.id));
+            bool damaged=false;
+            restart.acquire({2,1},spec.id,[]{return true;},[&](AcquireResult r){damaged=r.status==AcquireStatus::Damaged;});
+            QTRY_VERIFY(damaged);
+            QVERIFY(!restart.installed(spec.id));
+            restart.remove(spec.id);
+            QTRY_VERIFY(!restart.pending());
+            QVERIFY(manual.exists());
+        }
+        {
+            ModelStore restart(user.path(),stream,{spec});
+            QTRY_VERIFY(restart.ready());
+            QVERIFY(!restart.installed(spec.id));
+            QVERIFY(!restart.canRemove(spec.id));
+        }
+        row["installation"]="../escape";
+        entries[spec.id]=row;
+        QVERIFY(index.open(QIODevice::WriteOnly));
+        index.write(QJsonDocument(entries).toJson()); index.close();
+        ModelStore corrupt(user.path(),stream,{spec});
+        QTRY_VERIFY(!corrupt.pending());
+        QVERIFY(!corrupt.ready());
+        QVERIFY(!corrupt.state()["message"].toString().isEmpty());
+        QVERIFY(manual.exists());
+    }
+    void rejectsDirectoryJunction() {
+        QTemporaryDir temp;
+        const auto user=temp.filePath("user"), outside=temp.filePath("outside");
+        QVERIFY(QDir().mkpath(user));
+        QVERIFY(QDir().mkpath(outside));
+        const auto junction=QDir(user).filePath("models");
+        QCOMPARE(QProcess::execute("cmd.exe",{"/d","/c","mklink","/J",QDir::toNativeSeparators(junction),
+                                              QDir::toNativeSeparators(outside)}),0);
+        Stream stream;
+        ModelStore store(user,stream);
+        QTRY_VERIFY(!store.pending());
+        QVERIFY(!store.ready());
+        store.install(modelCatalog().front().id);
+        QVERIFY(!store.pending());
+        QVERIFY(QDir(outside).isEmpty());
+        QVERIFY(RemoveDirectoryW(reinterpret_cast<LPCWSTR>(junction.utf16())));
+    }
+    void realLease() {
+        const QString weight=qEnvironmentVariable("MYASR_BASE_MODEL");
+        if(weight.isEmpty()) QSKIP("Provide MYASR_BASE_MODEL to verify the pinned production weight");
+        QTemporaryDir temp;
+        const QString user=temp.filePath(QStringLiteral("用户 模型"));
+        QVERIFY(QDir().mkpath(user));
+        Stream stream;
+        stream.sourcePath=weight;
+        const auto spec=modelCatalog().at(1);
+        QCOMPARE(spec.bytes,59707625);
+        QCOMPARE(spec.sha256,"422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898");
+        ModelStore store(user,stream);
+        QTRY_VERIFY(store.ready());
+        store.install(spec.id);
+        QTRY_VERIFY_WITH_TIMEOUT(!store.pending(),30000);
+        QVERIFY(store.installed(spec.id));
+        QFile index(QDir(user).filePath("models/installed.json"));
+        QVERIFY(index.open(QIODevice::ReadOnly));
+        auto row=QJsonDocument::fromJson(index.readAll()).object()[spec.id].toObject();
+        const QString path=QDir(user).filePath("models/"+spec.id+"/"+row["installation"].toString()+"/"+spec.filename);
+        std::shared_ptr<ModelLease> lease;
+        store.acquire({7,9},spec.id,[]{return true;},[&](AcquireResult r){lease=std::move(r.lease);});
+        QTRY_VERIFY_WITH_TIMEOUT(lease,30000);
+        QVERIFY((lease->run==core::RunKey{7,9}));
+        for(auto access:{DWORD(GENERIC_WRITE),DWORD(DELETE)}) {
+            HANDLE h=CreateFileW(reinterpret_cast<LPCWSTR>(path.utf16()),access,
+                FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,0,nullptr);
+            QVERIFY(h==INVALID_HANDLE_VALUE);
+            QCOMPARE(GetLastError(),DWORD(ERROR_SHARING_VIOLATION));
+        }
+        QFile source(weight);
+        QVERIFY(source.open(QIODevice::ReadOnly));
+        char header[16];
+        QCOMPARE(lease->read(header,16),16);
+        QCOMPARE(QByteArray(header,16),source.read(16));
+        QVERIFY(lease->rewind());
+        QCOMPARE(lease->read(header,16),16);
+        store.shutdown();
+        QVERIFY(store.pending());
+        lease.reset();
+        QTRY_VERIFY(!store.pending());
+    }
+    void settingsButtons() {
+        QTemporaryDir user;
+        Stream stream;
+        auto spec=modelCatalog().at(1);
+        spec.bytes=3;
+        spec.sha256=QCryptographicHash::hash("abc",QCryptographicHash::Sha256).toHex();
+        desktop::AppComposition app;
+        ModelStore models(user.path(),stream,{spec});
+        SettingsStore settings(app,user.filePath("settings.json"));
+        QTest::failOnWarning(QRegularExpression(".*"));
+        app.setModelStore(&models);
+        QVERIFY(settings.installForm(&models));
+        settings.load();
+        QTRY_VERIFY(settings.ready() && models.ready());
+        QQuickView* form=nullptr;
+        for(auto window:QGuiApplication::allWindows())
+            if(window->title()==QStringLiteral("MyASR 设置")) form=qobject_cast<QQuickView*>(window);
+        QVERIFY(form);
+        form->show();
+        QTRY_VERIFY(form->isExposed());
+        auto button=[&](const char* name){return form->rootObject()->findChild<QQuickItem*>(name);};
+        auto download=button("downloadModel"), cancel=button("cancelModel"), remove=button("deleteModel");
+        QVERIFY(download && cancel && remove);
+        auto click=[&](QQuickItem* item){
+            QTest::mouseClick(form,Qt::LeftButton,{},item->mapToScene(item->boundingRect().center()).toPoint());
+        };
+        QVERIFY(download->isEnabled() && !remove->isEnabled());
+        app.dispatch(core::DesktopAvailable{true});
+        QTRY_VERIFY(app.snapshot().wait==core::WaitReason::Model);
+        stream.hold=true;
+        click(download);
+        QTRY_VERIFY(cancel->isEnabled());
+        click(cancel);
+        QTRY_VERIFY(!models.pending());
+        QVERIFY(!models.installed(spec.id));
+        stream.hold=false;
+        click(download);
+        QTRY_VERIFY(remove->isEnabled());
+        QTRY_VERIFY(app.snapshot().wait==core::WaitReason::Configuration);
+        models.setActiveModel(spec.id);
+        QTRY_VERIFY(!remove->isEnabled());
+        models.setActiveModel({});
+        QTRY_VERIFY(remove->isEnabled());
+        click(remove);
+        QTRY_VERIFY(!models.pending());
+        QVERIFY(!models.installed(spec.id));
+    }
+};
+int main(int argc,char** argv) {
+    if(argc==3 && QByteArray(argv[1])=="--interrupt-install") {
+        QCoreApplication child(argc,argv);
+        Stream stream;
+        auto spec=modelCatalog().front();
+        spec.bytes=3;
+        spec.sha256=QCryptographicHash::hash("abc",QCryptographicHash::Sha256).toHex();
+        ModelStore store(child.arguments().at(2),stream,{spec},[](void* handle,QByteArrayView bytes) -> bool {
+            DWORD written{};
+            if(!WriteFile(handle,bytes.data(),DWORD(bytes.size()),&written,nullptr) || !FlushFileBuffers(handle))
+                std::_Exit(18);
+            std::_Exit(17); // Deliberately bypass all destructors while replacing an installed model.
+        });
+        QObject::connect(&store,&ModelStore::changed,&child,[&]{
+            if(store.ready() && !store.pending()) store.install(spec.id);
+        });
+        return child.exec();
+    }
+    if(argc>1 && QByteArray(argv[1])=="realLease" && qEnvironmentVariableIsEmpty("MYASR_BASE_MODEL")) return 77;
+    QGuiApplication gui(argc,argv);
+    ModelTransaction test;
+    return QTest::qExec(&test,argc,argv);
+}
+#include "ModelTransaction.moc"

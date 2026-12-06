@@ -1,4 +1,5 @@
 #include "resources/SettingsCodec.h"
+#include "resources/ModelCatalog.h"
 #include <QDir>
 #include <QJsonArray>
 #include <QRegularExpression>
@@ -9,7 +10,7 @@ using namespace core;
 namespace {
 const QStringList routes{"local","cloudFile","cloudRealtime"};
 const QStringList languages{"ja","en","zh"};
-const QStringList localModels{"tiny-q5_1","base-q5_1","small-q5_1"};
+const QStringList localModels=localModelIds();
 const QStringList fileModels{QString::fromStdString(SettingsView{}.fileModel)};
 const QStringList realtimeModels{QString::fromStdString(SettingsView{}.realtimeModel),"gpt-realtime-whisper"};
 bool finite(QJsonValue v) { return v.isDouble() && std::isfinite(v.toDouble()); }
