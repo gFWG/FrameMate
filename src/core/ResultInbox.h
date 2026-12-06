@@ -11,7 +11,7 @@ namespace myasr::core {
 
 struct Drained { RunKey run; };
 struct DrainExpired { RunKey run; };
-using Delivery = std::variant<CaptionEvent, Drained, DrainExpired, SessionInput>;
+using Delivery = std::variant<CaptionEvent, Drained, DrainExpired, InferenceStarted, SessionInput>;
 
 // Shared by producers and the single UI consumer. Callbacks inside admission operations
 // only enqueue or initiate asynchronous work. They must not block or re-enter this object.
@@ -29,6 +29,8 @@ public:
     // Invoke the actual driver-start initiation here, then return without awaiting completion.
     bool initiateCaptureStart(RunKey, const std::function<void()>& initiate);
     bool initiateAudio(RunKey, const std::function<void()>& initiate);
+    bool beginInference(TurnKey, SourceSpan, std::chrono::nanoseconds audioDuration);
+    void checkInferenceDeadline(TurnKey);
     bool publish(CaptionEvent);
     using EndPublisher = std::function<void(std::optional<SourcePosition>)>;
     bool captureEnd(RunKey, const EndPublisher&);
@@ -56,6 +58,12 @@ private:
     std::condition_variable space_;
     std::deque<Delivery> queue_;
     std::size_t reservedTerminals() const;
+    struct Inference { InferenceStarted timing; SourceSpan source; };
+    std::optional<Inference> inference_;
+    unsigned inferenceFailures_{};
+    std::optional<uint64_t> inferenceSession_;
+    bool expireInference(std::unique_lock<std::mutex>&);
+    void failInference(GapReason, WaitReason, std::unique_lock<std::mutex>&);
     bool startClaimed_{};
     bool wakePending_{};
     std::optional<RunKey> run_;

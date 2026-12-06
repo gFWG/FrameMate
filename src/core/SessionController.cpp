@@ -303,6 +303,7 @@ Effects SessionController::consumeBatch()
         std::visit(Overload{
             [&](SessionInput e){ handle(std::move(e)); },
             [&](CaptionEvent e){ if (run_) captions(reducer_.accept(std::move(e))); },
+            [&](InferenceStarted start){ if (run_==start.turn.run) effects_.push_back(start); },
             [&](auto marker){ finishDrain(marker.run); }
         },std::move(delivery));
     }

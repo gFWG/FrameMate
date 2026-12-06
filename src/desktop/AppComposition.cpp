@@ -27,7 +27,8 @@ struct AppComposition::Impl {
     OverlayWindow overlay{model};
     TrayIcon tray;
     std::unique_ptr<QWindow> settings;
-    QTimer retry;
+    QTimer retry, inferenceTimer;
+    std::optional<TurnKey> timedTurn;
     QTimer geometryTimer;
     std::optional<ScheduleRetry> scheduled;
     std::function<bool()> canFinish = []{ return true; };
@@ -37,6 +38,11 @@ struct AppComposition::Impl {
           controller(clock,[this]{
               QMetaObject::invokeMethod(&app,[this]{ apply(controller.consumeBatch()); },Qt::QueuedConnection);
           }), tray(model,[this](SessionInput input){ app.dispatch(std::move(input)); },std::move(query)) {
+        inferenceTimer.setSingleShot(true);
+        inferenceTimer.setTimerType(Qt::PreciseTimer);
+        QObject::connect(&inferenceTimer,&QTimer::timeout,&app,[this]{
+            if(timedTurn) controller.inbox().checkInferenceDeadline(*timedTurn);
+        });
         retry.setSingleShot(true);
         retry.setTimerType(Qt::PreciseTimer);
         QObject::connect(&retry,&QTimer::timeout,&app,[this]{
@@ -87,7 +93,10 @@ struct AppComposition::Impl {
             } else if (auto p = std::get_if<SaveError>(&effect)) {
                 emit app.saveFailed(p->id,QString::fromStdString(p->fieldOrError),p->clearMayRemainOnDisk);
             }
-            if (auto p = std::get_if<ScheduleRetry>(&effect)) {
+            if (auto p = std::get_if<InferenceStarted>(&effect)) {
+                timedTurn=p->turn;
+                inferenceTimer.start(delay(p->deadline));
+            } else if (auto p = std::get_if<ScheduleRetry>(&effect)) {
                 scheduled = *p;
                 retry.start(delay(p->due));
             } else if (std::holds_alternative<CancelRetry>(effect)) {
@@ -96,6 +105,10 @@ struct AppComposition::Impl {
             } else if (std::holds_alternative<CheckDesktop>(effect)) {
                 tray.checkDesktop();
             } else {
+                if (auto p=std::get_if<CancelRun>(&effect); p && timedTurn && timedTurn->run==p->run) {
+                    inferenceTimer.stop();
+                    timedTurn.reset();
+                }
                 if (auto p = std::get_if<CutAndDrain>(&effect)) {
                     QTimer::singleShot(delay(p->deadline),Qt::PreciseTimer,&app,[this,run=p->run]{
                         controller.inbox().checkDeadline(run);

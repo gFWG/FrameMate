@@ -1,6 +1,6 @@
 #include "local/WhisperWorker.h"
 #include "audio/Segmenter.h"
-#include <whisper.h>
+#include "local/WhisperOptions.h"
 #include <algorithm>
 #include <cstring>
 #include <thread>
@@ -47,16 +47,7 @@ Decode whisperEngine(ModelLease &lease, const std::string &language) {
     if (!ctx || reader.error || (language != "en" && !whisper_is_multilingual(ctx.get())))
         return {};
     return [ctx, language](const Segment &segment, const std::atomic_bool &abort) -> Decoded {
-        auto params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
-        const auto cores = std::thread::hardware_concurrency();
-        params.n_threads = cores > 1 ? int(std::min(4u, cores - 1)) : 1;
-        params.language = language.c_str();
-        params.translate = params.detect_language = params.vad = false;
-        params.no_context = true;
-        params.print_realtime = params.print_progress = params.print_special = params.print_timestamps =
-            false;
-        params.abort_callback = [](void *p) { return static_cast<const std::atomic_bool *>(p)->load(); };
-        params.abort_callback_user_data = const_cast<std::atomic_bool *>(&abort);
+        auto params = detail::decodeParams(language.c_str(), abort);
         std::span<const float> pcm = *segment.samples;
         std::vector<float> padded;
         if (pcm.size() < sampleRate / 10) {
@@ -87,11 +78,6 @@ struct WhisperWorker::Impl {
         Segment segment;
         TimePoint expires;
     };
-    struct Active {
-        TurnKey turn;
-        SourceSpan source;
-        TimePoint deadline;
-    };
     ResultInbox &inbox;
     EngineFactory factory;
     std::mutex mutex;
@@ -101,14 +87,11 @@ struct WhisperWorker::Impl {
     std::string language;
     std::atomic_bool abort{};
     bool cancelled{}, ended{}, busy{}, stopping{};
-    std::optional<Active> active;
     std::deque<Pending> queue;
     size_t samples{};
     // enqueue/end can hold the inbox admission lock. Neither producer nor worker
     // may publish into the inbox while holding this worker's mutex.
-    std::deque<std::variant<Gap, Failed>> notices;
-    unsigned failures{};
-    uint64_t failureSession{};
+    std::deque<Gap> notices;
     std::thread inference, monitor;
 
     Impl(ResultInbox &in, EngineFactory f) : inbox(in), factory(std::move(f)), inference([this] { work(); }) {
@@ -161,31 +144,16 @@ struct WhisperWorker::Impl {
         }
         cv.notify_all();
     }
-    // Called under the same lock that retires a completed Active. The deadline
-    // belongs to this turn even when wait_until woke for an earlier turn.
-    void timeout() {
-        notices.emplace_back(Gap{active->turn, active->source, GapReason::Timeout});
-        notices.emplace_back(Failed{*run, ++failures >= 3 ? WaitReason::Model : WaitReason::Stream});
-        abort = true;
-        active.reset();
-        clearQueue();
-        cv.notify_all();
-    }
     void watch() {
         std::unique_lock lock(mutex);
         while (!stopping) {
             const auto now = Steady::now();
             expire(now);
-            if (active && now >= active->deadline)
-                timeout();
             if (!notices.empty()) {
                 auto note = std::move(notices.front());
                 notices.pop_front();
                 lock.unlock();
-                if (auto g = std::get_if<Gap>(&note))
-                    inbox.publish(std::move(*g));
-                else
-                    inbox.post(std::get<Failed>(note));
+                inbox.publish(std::move(note));
                 lock.lock();
             } else if (ended && queue.empty() && !busy && !abort) {
                 const auto key = *run;
@@ -195,8 +163,6 @@ struct WhisperWorker::Impl {
                 lock.lock();
             } else {
                 auto due = queue.empty() ? TimePoint::max() : queue.front().expires;
-                if (active)
-                    due = std::min(due, active->deadline);
                 if (due == TimePoint::max())
                     cv.wait(lock);
                 else
@@ -237,41 +203,26 @@ struct WhisperWorker::Impl {
                 queue.pop_front();
                 auto n = s.samples->size();
                 samples -= n;
-                auto interval = std::max(std::chrono::microseconds(15s),
-                                         std::chrono::microseconds(3000000ULL * n / sampleRate));
-                active = Active{s.turn, s.source, Steady::now() + interval};
+                const auto duration = std::chrono::nanoseconds(1000000000ULL * n / sampleRate);
                 busy = true;
                 cv.notify_all();
                 lock.unlock();
                 Decoded result = GapReason::RecognitionFailed;
+                auto admitted = inbox.beginInference(s.turn, s.source, duration);
                 try {
-                    if (inbox.initiateAudio(key, [] {}) && !abort)
+                    if (admitted && !abort)
                         result = decode(s, abort);
                 } catch (const std::exception &) {
                 }
                 s.samples.reset();
                 lock.lock();
-                if (active && Steady::now() >= active->deadline)
-                    timeout();
-                active.reset();
-                if (!abort) {
+                if (admitted && !abort) {
                     const auto *error = std::get_if<GapReason>(&result);
-                    if (error)
-                        ++failures;
-                    else
-                        failures = 0;
-                    const bool failed = failures >= 3;
-                    if (failed) {
-                        abort = true;
-                        clearQueue();
-                    }
                     lock.unlock();
                     if (error)
                         inbox.publish(Gap{s.turn, s.source, *error});
                     else
                         inbox.publish(Final{s.turn, s.source, std::get<std::string>(std::move(result))});
-                    if (failed)
-                        inbox.post(Failed{key, WaitReason::Model});
                     lock.lock();
                 }
                 busy = false;
@@ -294,10 +245,6 @@ WhisperWorker::~WhisperWorker() = default;
 void WhisperWorker::prepare(std::shared_ptr<ModelLease> model, std::string lang) {
     std::lock_guard lock(d->mutex);
     d->run = model->run;
-    if (d->failureSession != model->run.session) {
-        d->failureSession = model->run.session;
-        d->failures = 0;
-    }
     d->lease = std::move(model);
     d->language = std::move(lang);
     d->ended = d->cancelled = d->abort = false;
@@ -317,7 +264,6 @@ void WhisperWorker::cancel(RunKey key) {
         return;
     d->cancelled = d->abort = true;
     d->ended = false;
-    d->active.reset();
     d->notices.clear();
     d->clearQueue();
     d->cv.notify_all();

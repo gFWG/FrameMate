@@ -29,6 +29,11 @@ void ResultInbox::prepare(RunKey run)
 {
     std::lock_guard lock(mutex_);
     run_ = run;
+    inference_.reset();
+    if(inferenceSession_ != run.session) {
+        inferenceFailures_=0;
+        inferenceSession_=run.session;
+    }
     cutoff_.reset();
     deadline_.reset();
     released_ = 0;
@@ -60,6 +65,7 @@ std::optional<TimePoint> ResultInbox::revoke(RunKey run)
     if (run_ != run) return {};
     tail_ = Tail::Closed;
     run_.reset();
+    inference_.reset();
     deadline_.reset();
     turns_.clear();
     // Worker/file receipts are independent of transcription result admission.
@@ -191,6 +197,49 @@ void ResultInbox::interrupt(RunKey run, GapReason reason, std::unique_lock<std::
     enqueue(CaptionEvent{StreamGap{run, {}, reason}}, lock);
 }
 
+bool ResultInbox::beginInference(TurnKey turn, SourceSpan source, std::chrono::nanoseconds audioDuration)
+{
+    std::unique_lock lock(mutex_);
+    if (!allow(turn.run,lock) || inference_) return false;
+    const auto row=turns_.find(turn.seq);
+    if (row==turns_.end() || row->second.terminal) return false;
+    if (queue_.size()+reservedTerminals()>=eventLimit) {
+        interrupt(turn.run,GapReason::CapacityExceeded,lock);
+        return false;
+    }
+    const auto started=clock_();
+    const auto budget = std::max(std::chrono::nanoseconds(std::chrono::seconds(15)), 3 * audioDuration);
+    InferenceStarted timing{turn,started,started+std::chrono::ceil<TimePoint::duration>(budget)};
+    inference_=Inference{timing,source};
+    enqueue(timing,lock);
+    return true;
+}
+
+void ResultInbox::failInference(GapReason gap, WaitReason reason, std::unique_lock<std::mutex>& lock)
+{
+    const auto turn=inference_->timing.turn;
+    // Settle the turn before the reserved run fault, in one admission decision.
+    queue_.emplace_back(CaptionEvent{Gap{turn,inference_->source,gap}});
+    inference_.reset();
+    tail_=Tail::Closed;
+    enqueue(SessionInput{Failed{turn.run,reason}},lock);
+}
+
+bool ResultInbox::expireInference(std::unique_lock<std::mutex>& lock)
+{
+    if (clock_() < inference_->timing.deadline) return false;
+    const auto reason = ++inferenceFailures_ >= 3 ? WaitReason::Model : WaitReason::Stream;
+    failInference(GapReason::Timeout, reason, lock);
+    return true;
+}
+
+void ResultInbox::checkInferenceDeadline(TurnKey turn)
+{
+    std::unique_lock lock(mutex_);
+    if (inference_ && inference_->timing.turn == turn && allow(turn.run,lock))
+        expireInference(lock);
+}
+
 bool ResultInbox::publish(CaptionEvent event)
 {
     // Annotations are independent of run lifetime. Use the reliable worker lane.
@@ -205,6 +254,17 @@ bool ResultInbox::publish(CaptionEvent event)
     }, event);
     std::unique_lock lock(mutex_);
     if (!allow(key.run,lock)) return false;
+    if (inference_ && inference_->timing.turn == key &&
+        (std::holds_alternative<Final>(event) || std::holds_alternative<Gap>(event))) {
+        if (expireInference(lock)) return false;
+        if (auto gap=std::get_if<Gap>(&event)) {
+            if (++inferenceFailures_>=3) {
+                failInference(gap->reason,WaitReason::Model,lock);
+                return false;
+            }
+        } else inferenceFailures_=0;
+        inference_.reset();
+    }
     if (std::holds_alternative<StreamGap>(event)) {
         tail_ = Tail::Closed;
         enqueue(std::move(event), lock);

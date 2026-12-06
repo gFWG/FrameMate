@@ -89,6 +89,7 @@ struct PrepareRoute { RunKey run; Route route; std::string model, language, clou
 struct StartCapture { RunKey run; };
 struct CutAndDrain { RunKey run; TimePoint deadline; };
 struct CancelRun { RunKey run; };
+struct InferenceStarted { TurnKey turn; TimePoint started, deadline; };
 struct ScheduleRetry { std::uint64_t session, token; TimePoint due; };
 struct CancelRetry { std::uint64_t token; };
 struct CheckDesktop {};
@@ -97,7 +98,7 @@ struct SaveSettled { std::uint64_t id, revision; };
 struct SaveError { std::uint64_t id; std::string fieldOrError; bool clearMayRemainOnDisk; };
 struct ReportGap { RunKey run; GapReason reason; };
 using Effect = std::variant<PrepareEndpoint,PrepareProcessor,PrepareRoute,StartCapture,CutAndDrain,
-    CancelRun,ScheduleRetry,CancelRetry,CheckDesktop,AnnotateEntries,SaveSettled,SaveError,ReportGap>;
+    CancelRun,InferenceStarted,ScheduleRetry,CancelRetry,CheckDesktop,AnnotateEntries,SaveSettled,SaveError,ReportGap>;
 using Effects = std::vector<Effect>;
 
 }  // namespace myasr::core
