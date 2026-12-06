@@ -2,7 +2,11 @@ cmake_minimum_required(VERSION 3.21)
 
 project(MyASR LANGUAGES C CXX)
 
-if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+install(CODE "if(NOT CMAKE_INSTALL_CONFIG_NAME STREQUAL \"Release\")
+    message(FATAL_ERROR \"Build and install MyASR with --config Release.\")
+endif()")
+
+if(NOT MSVC OR NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
     message(FATAL_ERROR "MyASR requires the Microsoft C++ toolchain on Windows x64.")
 endif()
 
@@ -55,7 +59,7 @@ if(BUILD_TESTING)
         set_tests_properties(core.session.${replay_case} PROPERTIES LABELS session)
     endforeach()
 endif()
-find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2 Network)
+find_package(Qt6 6.8.3 EXACT REQUIRED COMPONENTS Quick QuickControls2 Network)
 add_library(myasr_desktop STATIC
     src/resources/SettingsCodec.cpp
     src/resources/SettingsStore.cpp
@@ -71,11 +75,11 @@ qt_add_resources(myasr_desktop desktop_qml
     BASE src/desktop/qml
     FILES src/desktop/qml/Overlay.qml src/desktop/qml/SettingsEntry.qml src/desktop/qml/Settings.qml
 )
-qt_add_executable(MyASR WIN32 src/desktop/main.cpp)
+qt_add_executable(MyASR WIN32 src/desktop/main.cpp src/desktop/PackageCheck.cpp)
 add_library(myasr_runtime STATIC src/desktop/AppRuntime.cpp src/resources/Diagnostics.cpp)
 target_link_libraries(myasr_runtime PUBLIC myasr_desktop PRIVATE Qt6::Network)
 target_compile_options(myasr_runtime PRIVATE /utf-8 /permissive-)
-target_link_libraries(MyASR PRIVATE myasr_runtime)
+target_link_libraries(MyASR PRIVATE myasr_runtime Qt6::Network)
 target_compile_options(MyASR PRIVATE /utf-8)
 set_target_properties(myasr_desktop PROPERTIES AUTOMOC ON)
 target_link_libraries(myasr_desktop PUBLIC myasr_core Qt6::Quick PRIVATE Qt6::QuickControls2 Wtsapi32 Shell32)
@@ -131,7 +135,7 @@ if(BUILD_TESTING)
     set_tests_properties(audio.native_prepare PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 include(cmake/Whisper.cmake)
-target_sources(myasr_desktop PRIVATE src/audio/Segmenter.cpp src/audio/SileroVad.cpp)
+target_sources(myasr_desktop PRIVATE src/audio/Segmenter.cpp src/audio/SileroVad.cpp src/local/CpuBackend.cpp)
 target_link_libraries(myasr_desktop PRIVATE whisper)
 if(BUILD_TESTING)
     add_executable(segment_replay tests/audio/SegmentReplay.cpp)
@@ -256,3 +260,5 @@ if(BUILD_TESTING)
     add_test(NAME integration.app COMMAND app_scenarios -o -,txt)
     set_tests_properties(integration.app PROPERTIES LABELS integration RUN_SERIAL TRUE TIMEOUT 120)
 endif()
+
+include(cmake/DeployWindows.cmake)

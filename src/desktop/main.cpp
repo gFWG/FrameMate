@@ -1,14 +1,25 @@
 #include "desktop/AppRuntime.h"
+#include "desktop/PackageCheck.h"
 #include <QDir>
 #include <QGuiApplication>
 #include <QStandardPaths>
 #include <QScopeGuard>
+#include <QTemporaryDir>
+#include <optional>
 #include <windows.h>
 
 int main(int argc,char** argv) {
     QGuiApplication gui(argc,argv);
     gui.setApplicationName("MyASR");
-    QDir data(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
+    const auto arguments = gui.arguments();
+    const bool check = arguments.value(1) == "--verify-package";
+    std::optional<QTemporaryDir> profile;
+    if (check) {
+        if (arguments.size() != 3 || (arguments[2] != "software" && arguments[2] != "d3d11")) return 2;
+        profile.emplace();
+        if (!profile->isValid()) return 3;
+    }
+    QDir data(check ? profile->path() : QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
     data.mkpath(".");
     auto path = QDir::toNativeSeparators(data.filePath("instance.lock")).toStdWString();
     // OPEN_EXISTING needs no directory write privilege. Only create on first use.
@@ -27,6 +38,7 @@ int main(int argc,char** argv) {
         MessageBoxW(nullptr,message.c_str(),L"MyASR",MB_OK|MB_ICONWARNING);
     }
     myasr::desktop::AppRuntime runtime(data.absolutePath(),!error,myasr::net::makeWinHttpTransport());
+    if (check) return error ? 4 : myasr::desktop::checkPackage(runtime, arguments[2] == "software");
     if (!runtime.start()) return 1;
     return gui.exec();
 }

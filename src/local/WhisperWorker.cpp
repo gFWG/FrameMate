@@ -1,4 +1,5 @@
 #include "local/WhisperWorker.h"
+#include "local/CpuBackend.h"
 #include "audio/Segmenter.h"
 #include "local/WhisperOptions.h"
 #include <algorithm>
@@ -36,7 +37,7 @@ struct Reader {
 } // namespace
 Decode whisperEngine(ModelLease &lease, const std::string &language) {
     audio::installWhisperLogHook();
-    if (whisper_lang_id(language.c_str()) < 0 || !lease.rewind())
+    if (!ensureCpuBackend() || whisper_lang_id(language.c_str()) < 0 || !lease.rewind())
         return {};
     Reader reader{lease};
     whisper_model_loader loader{&reader, Reader::read, [](void *p) { return static_cast<Reader *>(p)->eof; },

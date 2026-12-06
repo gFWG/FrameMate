@@ -1,0 +1,41 @@
+cmake_minimum_required(VERSION 3.21)
+foreach(required IN ITEMS MyASR.exe qt.conf whisper.dll ggml.dll ggml-base.dll
+        ggml-cpu-haswell.dll ggml-cpu-sse42.dll msvcp140.dll vcruntime140.dll vcruntime140_1.dll
+        Qt6Core.dll Qt6Gui.dll Qt6Qml.dll Qt6Quick.dll Qt6Network.dll Qt6QuickControls2Basic.dll D3Dcompiler_47.dll
+        platforms/qwindows.dll networkinformation/qnetworklistmanager.dll
+        qml/QtQuick/Controls/Basic/qmldir qml/QtQuick/Controls/Basic/qtquickcontrols2basicstyleplugin.dll
+        resources/THIRD_PARTY.md resources/licenses/qtbase-LGPL-3.0-only.txt
+        resources/licenses/qtbase-GPL-3.0-only.txt resources/licenses/MeCab-BSD.txt
+        resources/licenses/UniDic-BSD.txt resources/licenses/UniDic-AUTHORS.txt
+        resources/licenses/whisper-ggml-MIT.txt resources/licenses/silero-vad-v6.2-MIT.txt
+        resources/licenses/nlohmann-json-v3.11.2-MIT.txt resources/licenses/qtbase-6.8.3.spdx
+        resources/licenses/qtdeclarative-6.8.3.spdx resources/licenses/qtsvg-6.8.3.spdx)
+    if(NOT EXISTS "${stage}/${required}")
+        message(FATAL_ERROR "Incomplete package: ${required}")
+    endif()
+endforeach()
+
+function(check_resource name expected)
+    file(SHA256 "${stage}/${name}" actual)
+    if(NOT actual STREQUAL expected)
+        message(FATAL_ERROR "Incorrect ${name} SHA-256: ${actual}")
+    endif()
+endfunction()
+check_resource(resources/vocabulary.csv 0b1e936855e954098e57d7c2fbb78aec85536059ae0719d4e5c19c9bcad75842)
+check_resource(libmecab.dll 386c08548d52c34107be504740c95288c969f2c7b48ffe61ca839de1a963d0ee)
+check_resource(resources/unidic/char.bin dd31396563d8924645b80fd3c9aa7b13ca089d7748f25553a1d6bc3f9b511ae8)
+check_resource(resources/unidic/matrix.bin 88fb99efe1075d9b8b40e01bb2751e4095f1612618f2490af776eb5ed39190a9)
+check_resource(resources/unidic/dicrc fcd17f35752de1417859a15e2e1f043d666da03f36dc632e8c0ed46887883a59)
+check_resource(resources/unidic/mecabrc 72021ae17e5680bb4bb3b570e7e792b567e4c6758c7b17b39fbc7c8c499229b3)
+check_resource(resources/unidic/sys.dic 122c4c91f026bf4b65bbe2dfd8b9f8eeb6ab56d8eb2a7287a68bca75708ba513)
+check_resource(resources/unidic/unk.dic e3b92803feeb6c2712c796b905317ec192a59729d2c1e92b2728d454169541c4)
+set(vad_model "${stage}/resources/vad/ggml-silero-v6.2.0.bin")
+include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/VerifyVad.cmake")
+
+file(GLOB_RECURSE binaries RELATIVE "${stage}" "${stage}/*.bin" "${stage}/*.gguf" "${stage}/*.exe")
+list(REMOVE_ITEM binaries MyASR.exe resources/vad/ggml-silero-v6.2.0.bin
+    resources/unidic/char.bin resources/unidic/matrix.bin)
+if(binaries OR EXISTS "${stage}/models")
+    message(FATAL_ERROR "Unexpected executable, model, or binary resource in package: ${binaries}")
+endif()
+message(STATUS "Verified MyASR release files, Qt plugins and pinned resource digests.")

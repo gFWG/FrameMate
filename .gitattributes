@@ -1,2 +1,5 @@
 # The migration fixture is the original byte stream, including its line endings.
 resources/vocabulary.csv -text whitespace=cr-at-eol
+# Preserve the upstream license texts, including their original line endings.
+resources/licenses/*.txt -text
+resources/licenses/nlohmann-json-v3.11.2-MIT.txt whitespace=-blank-at-eol,cr-at-eol

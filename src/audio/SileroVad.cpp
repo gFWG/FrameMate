@@ -1,4 +1,5 @@
 #include "audio/Segmenter.h"
+#include "local/CpuBackend.h"
 #include <algorithm>
 #include <limits>
 #include <mutex>
@@ -19,6 +20,7 @@ class Silero final : public VadDetector {
   public:
     explicit Silero(const std::filesystem::path &path) {
         installWhisperLogHook();
+        if (!local::ensureCpuBackend()) throw std::runtime_error("Compatible CPU backend unavailable");
         auto params = whisper_vad_default_context_params();
         params.use_gpu = false;
         params.n_threads = 1;
