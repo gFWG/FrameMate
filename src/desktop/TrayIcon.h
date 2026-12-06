@@ -1,0 +1,25 @@
+#pragma once
+#include "desktop/DesktopAvailability.h"
+#include "desktop/DesktopViewModel.h"
+#include <shellapi.h>
+namespace myasr::desktop {
+class TrayIcon {
+public:
+    TrayIcon(DesktopViewModel&,std::function<void(core::SessionInput)>,DesktopQuery);
+    ~TrayIcon();
+    bool initialize();
+    void refresh();
+    void checkDesktop() { desktop_.refresh(); }
+private:
+    static LRESULT CALLBACK procedure(HWND,UINT,WPARAM,LPARAM);
+    void addIcon();
+    void menu(POINT);
+    DesktopViewModel& model_;
+    HWND hwnd_{};
+    HICON icon_{};
+    UINT taskbarCreated_{};
+    NOTIFYICONDATAW data_{};
+    QTimer retry_;
+    DesktopAvailability desktop_;
+};
+}

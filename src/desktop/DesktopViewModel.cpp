@@ -1,0 +1,63 @@
+#include "desktop/DesktopViewModel.h"
+#include <QColor>
+#include <QFont>
+using namespace myasr::desktop;
+using namespace myasr::core;
+
+namespace {
+QString status(const SessionSnapshot& s) {
+    switch (s.phase) {
+    case Phase::Paused: return QStringLiteral("已暂停");
+    case Phase::Preparing: return QStringLiteral("正在准备");
+    case Phase::Starting: return QStringLiteral("正在启动");
+    case Phase::Running: return QStringLiteral("正在转录");
+    case Phase::Draining: return QStringLiteral("正在应用设置");
+    case Phase::Exiting: return QStringLiteral("正在退出");
+    case Phase::Waiting:
+        switch (s.wait) {
+        case WaitReason::Settings: return QStringLiteral("等待设置");
+        case WaitReason::Releases: return QStringLiteral("等待释放资源");
+        case WaitReason::Endpoint: return QStringLiteral("等待播放设备");
+        case WaitReason::Network: return QStringLiteral("等待网络重连");
+        case WaitReason::Model: return QStringLiteral("请在设置中检查模型");
+        case WaitReason::Credentials: return QStringLiteral("请在设置中检查密钥");
+        case WaitReason::Configuration: return QStringLiteral("请检查配置");
+        case WaitReason::Stream: return QStringLiteral("等待音频恢复");
+        default: return QStringLiteral("等待就绪");
+        }
+    }
+    return {};
+}
+QString route(Route value) {
+    switch (value) {
+    case Route::Local: return QStringLiteral("本地");
+    case Route::CloudFile: return QStringLiteral("云端分段");
+    case Route::CloudRealtime: return QStringLiteral("云端实时");
+    }
+    return {};
+}
+}
+void DesktopViewModel::refresh(const SessionSnapshot& s) {
+    const auto& c = s.captions;
+    QColor background(QString::fromStdString(s.display.background));
+    background.setAlphaF(s.display.backgroundOpacity);
+    QStringList families;
+    for (const auto& family : s.display.fontFamilies)
+        families.append(QString::fromStdString(family));
+    QFont font(families);
+    font.setPointSizeF(s.display.fontSizePt);
+    QVariantMap next{
+        {"main", c.main ? QString::fromStdString(c.main->text) : QStringLiteral("等待声音")},
+        {"preview", c.preview ? QString::fromStdString(c.preview->text) : QString()},
+        {"previous", c.canPrevious}, {"next", c.canNext}, {"live", c.canReturnToLive},
+        {"visible", s.visible}, {"status", status(s)}, {"route", route(s.route)},
+        {"model", QString::fromStdString(s.model)}, {"fontSize", s.display.fontSizePt},
+        {"foreground", QString::fromStdString(s.display.foreground)}, {"background", background},
+        {"font", font}, {"target", s.pendingTarget ?
+            route(s.pendingTarget->route) + " " + QString::fromStdString(s.pendingTarget->model) : QString()}
+    };
+    if (next != view_) {
+        view_ = std::move(next);
+        emit changed();
+    }
+}

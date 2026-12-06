@@ -54,3 +54,35 @@ if(BUILD_TESTING)
         set_tests_properties(core.session.${replay_case} PROPERTIES LABELS session)
     endforeach()
 endif()
+find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2)
+add_library(myasr_desktop STATIC
+    src/desktop/AppComposition.cpp
+    src/desktop/DesktopViewModel.cpp
+    src/desktop/OverlayWindow.cpp
+    src/desktop/TrayIcon.cpp
+    src/desktop/DesktopAvailability.cpp
+)
+qt_add_resources(myasr_desktop desktop_qml
+    PREFIX "/desktop"
+    BASE src/desktop/qml
+    FILES src/desktop/qml/Overlay.qml src/desktop/qml/SettingsEntry.qml
+)
+qt_add_executable(MyASR WIN32 src/desktop/main.cpp)
+target_link_libraries(MyASR PRIVATE myasr_desktop)
+target_compile_options(MyASR PRIVATE /utf-8)
+set_target_properties(myasr_desktop PROPERTIES AUTOMOC ON)
+target_link_libraries(myasr_desktop PUBLIC myasr_core Qt6::Quick PRIVATE Qt6::QuickControls2 Wtsapi32 Shell32)
+target_compile_options(myasr_desktop PRIVATE /utf-8 /permissive-)
+target_compile_definitions(myasr_desktop PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
+
+if(BUILD_TESTING)
+    find_package(Qt6 REQUIRED COMPONENTS Test)
+    add_executable(desktop_replay tests/desktop/DesktopReplay.cpp)
+    set_target_properties(desktop_replay PROPERTIES AUTOMOC ON)
+    target_link_libraries(desktop_replay PRIVATE myasr_desktop Qt6::Test)
+    target_compile_options(desktop_replay PRIVATE /utf-8)
+    foreach(replay_case IN ITEMS nonactivation review savedPlacement)
+        add_test(NAME desktop.${replay_case} COMMAND desktop_replay ${replay_case} -o -,txt)
+        set_tests_properties(desktop.${replay_case} PROPERTIES LABELS desktop RUN_SERIAL TRUE)
+    endforeach()
+endif()

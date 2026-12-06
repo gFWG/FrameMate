@@ -1,0 +1,164 @@
+#include "desktop/AppComposition.h"
+#include <QGuiApplication>
+#include <QScreen>
+#include <QQuickItem>
+#include <QtTest>
+#include <windows.h>
+#include <wtsapi32.h>
+using namespace myasr::desktop;
+
+class DesktopReplay : public QObject {
+    Q_OBJECT
+private slots:
+    void nonactivation() {
+        AppComposition app;
+        QVERIFY(app.start());
+        HWND hwnd = reinterpret_cast<HWND>(app.overlay().winId());
+        auto style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        QVERIFY(style & WS_EX_NOACTIVATE);
+        QVERIFY(style & WS_EX_TOOLWINDOW);
+        QCOMPARE(SendMessageW(hwnd, WM_MOUSEACTIVATE, 0, MAKELPARAM(HTCLIENT, WM_LBUTTONDOWN)),
+                 LRESULT(MA_NOACTIVATE));
+    }
+    void savedPlacement() {
+        AppComposition app({},std::chrono::steady_clock::now,[]{ return false; });
+        QVERIFY(app.start(false));
+        SessionSettings config;
+        config.display.geometry = Geometry{app.overlay().screen()->name().toStdString(),20,16,420};
+        app.inbox().post(SettingsLoaded{config});
+        QTRY_VERIFY(app.snapshot().loaded);
+        QCOMPARE(app.overlay().width(),420);
+        QCOMPARE(app.geometry().leftDip,20.);
+        QCOMPARE(app.geometry().bottomGapDip,16.);
+        QSignalSpy edits(&app,&AppComposition::geometryEdited);
+        auto hwnd = reinterpret_cast<HWND>(app.overlay().winId());
+        SendMessageW(hwnd,WM_EXITSIZEMOVE,0,0);
+        SendMessageW(hwnd,WM_EXITSIZEMOVE,0,0);
+        QCOMPARE(edits.count(),0);
+        QTRY_COMPARE(edits.count(),1);
+        SendMessageW(hwnd,WM_EXITSIZEMOVE,0,0);
+        app.dispatch(Exit{});
+        QCOMPARE(edits.count(),2);
+    }
+    void review() {
+        ResultInbox* inbox = nullptr;
+        RunKey run;
+        int starts = 0;
+        auto workers = [&](const Effect& effect, ResultInbox& queue) {
+            inbox = &queue;
+            if (auto* p = std::get_if<PrepareEndpoint>(&effect)) {
+                queue.post(EndpointReady{p->run, {1,16000,1,SampleEncoding::SignedPcm,16,16,0,2}});
+            } else if (auto* p = std::get_if<PrepareRoute>(&effect)) {
+                queue.post(RouteReady{p->run});
+                queue.post(RouteReady{p->run});
+            } else if (auto* p = std::get_if<PrepareProcessor>(&effect)) {
+                queue.post(ProcessorReady{p->run});
+            } else if (auto* p = std::get_if<StartCapture>(&effect)) {
+                run = p->run;
+                QVERIFY(queue.initiateCaptureStart(run, [&]{ ++starts; }));
+                queue.post(Started{run});
+            } else if (auto* p = std::get_if<CancelRun>(&effect)) {
+                for (auto owner : {Owner::Endpoint, Owner::Processor, Owner::Route})
+                    queue.post(Released{p->run, owner});
+            }
+        };
+        std::optional<bool> state;
+        AppComposition app(workers, std::chrono::steady_clock::now, [&]{ return state; });
+        QVERIFY(app.start());
+        HWND callback{};
+        EnumThreadWindows(GetCurrentThreadId(),[](HWND hwnd,LPARAM out)->BOOL {
+            wchar_t name[80]{};
+            GetClassNameW(hwnd,name,80);
+            if (wcscmp(name,L"MyASR.TrayWindow")!=0) return TRUE;
+            *reinterpret_cast<HWND*>(out) = hwnd;
+            return FALSE;
+        },reinterpret_cast<LPARAM>(&callback));
+        QVERIFY(callback);
+        DWORD session{};
+        QVERIFY(ProcessIdToSessionId(GetCurrentProcessId(), &session));
+        state = true;
+        SendMessageW(callback, WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK, session + 1);
+        QCoreApplication::processEvents();
+        QCOMPARE(starts, 0);
+        SendMessageW(callback, WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK, session);
+        QTRY_COMPARE(starts, 1);
+        auto final = [&](unsigned seq, const char* text) {
+            QVERIFY(inbox->publish(Open{{run,seq},{1,16000,seq},"ja"}));
+            QVERIFY(inbox->publish(Final{{run,seq},{1,16000,seq,seq+1},text}));
+        };
+        final(1,"A"); final(2,"B"); final(3,"C");
+        auto* main = app.overlay().rootObject()->findChild<QObject*>("mainText");
+        auto* previous = app.overlay().rootObject()->findChild<QQuickItem*>("previous");
+        QVERIFY(main && previous);
+        QTRY_COMPARE(main->property("text").toString(), QString("C"));
+        QWindow editor;
+        editor.setTitle("MyASR replay editor");
+        editor.setGeometry(0,0,160,100);
+        editor.show();
+        auto editorHwnd = reinterpret_cast<HWND>(editor.winId());
+        auto edit = CreateWindowExW(0,L"EDIT",L"",WS_CHILD|WS_VISIBLE,0,0,100,30,
+                                    editorHwnd,nullptr,GetModuleHandleW(nullptr),nullptr);
+        QVERIFY(edit);
+        SetForegroundWindow(editorHwnd);
+        SetFocus(edit);
+        QTRY_VERIFY(GetForegroundWindow() == editorHwnd);
+        auto clickPoint = [&](QQuickItem* item) {
+            const QPoint p = (item->mapToScene(item->boundingRect().center()) *
+                              app.overlay().devicePixelRatio()).toPoint();
+            return MAKELPARAM(p.x(),p.y());
+        };
+        auto overlayHwnd = reinterpret_cast<HWND>(app.overlay().winId());
+        auto press = [&](QQuickItem* item) {
+            const auto coords = clickPoint(item);
+            SendMessageW(overlayHwnd,WM_MOUSEMOVE,0,coords);
+            SendMessageW(overlayHwnd,WM_LBUTTONDOWN,MK_LBUTTON,coords);
+        };
+        auto release = [&](QQuickItem* item) {
+            SendMessageW(overlayHwnd,WM_LBUTTONUP,0,clickPoint(item));
+        };
+        press(previous);
+        release(previous);
+        QTRY_COMPARE(main->property("text").toString(), QString("B"));
+        QCOMPARE(GetForegroundWindow(), editorHwnd);
+        QCOMPARE(GetFocus(), edit);
+        final(4,"D");
+        auto* preview = app.overlay().rootObject()->findChild<QObject*>("previewText");
+        QVERIFY(preview);
+        QTRY_COMPARE(preview->property("text").toString(), QString("D"));
+        QCOMPARE(main->property("text").toString(), QString("B"));
+        auto* next = app.overlay().rootObject()->findChild<QQuickItem*>("next");
+        QVERIFY(next);
+        press(next);
+        release(next);
+        QTRY_COMPARE(main->property("text").toString(), QString("C"));
+        press(next);
+        release(next);
+        QTRY_COMPARE(main->property("text").toString(), QString("D"));
+        QVERIFY(!app.snapshot().captions.selected);
+        QTest::qWait(100);
+        QTest::mousePress(&app.overlay(), Qt::LeftButton, {}, previous->mapToScene(previous->boundingRect().center()).toPoint());
+        QVERIFY(previous->property("down").toBool());
+        QTRY_COMPARE(main->property("text").toString(), QString("A"));
+        QTest::mouseRelease(&app.overlay(), Qt::LeftButton, {}, previous->mapToScene(previous->boundingRect().center()).toPoint());
+        QCOMPARE(GetFocus(), edit);
+        QCOMPARE(starts, 1);
+        auto bottom = app.overlay().geometry().bottom();
+        const std::string longText(2500,'x');
+        final(5,longText.c_str());
+        QTRY_COMPARE(preview->property("text").toString().size(), 2500);
+        app.overlay().resize(310,app.overlay().height());
+        QTRY_VERIFY(app.overlay().height() > 200);
+        QCOMPARE(app.overlay().geometry().bottom(),bottom);
+        QVERIFY(main->property("height").toReal()>0);
+        QVERIFY(next->mapToScene(next->boundingRect().center()).y()<app.overlay().height());
+        SendMessageW(callback, WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, session);
+        QVERIFY(!app.snapshot().desktopAvailable);
+        app.overlay().close();
+        QVERIFY(!app.snapshot().visible);
+        SendMessageW(callback, WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK, session);
+        QVERIFY(!app.snapshot().visible);
+        QCOMPARE(starts, 1);
+    }
+};
+QTEST_MAIN(DesktopReplay)
+#include "DesktopReplay.moc"

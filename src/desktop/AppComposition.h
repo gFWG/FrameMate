@@ -1,0 +1,36 @@
+#pragma once
+#include "core/SessionController.h"
+#include <QQuickView>
+#include <memory>
+
+namespace myasr::desktop {
+using namespace myasr::core;
+// Executed on the GUI thread. Real owners enqueue short asynchronous requests;
+// their completions go through the shared, thread-safe inbox.
+using WorkerDispatch = std::function<void(const Effect&, ResultInbox&)>;
+using DesktopQuery = std::function<std::optional<bool>()>;
+
+class AppComposition : public QObject {
+    Q_OBJECT
+public:
+    AppComposition(WorkerDispatch workers = {}, Clock clock = std::chrono::steady_clock::now,
+                   DesktopQuery query = {});
+    ~AppComposition() override;
+    // T04 may defer SettingsLoaded until its file worker returns.
+    bool start(bool loadDefaults = true);
+    QQuickView& overlay();
+    SessionSnapshot snapshot() const;
+    void dispatch(SessionInput);
+    void setSettingsWindow(std::unique_ptr<QWindow>);
+    void setCanFinish(std::function<bool()> predicate);
+    void checkFinished();
+    ResultInbox& inbox();
+    Geometry geometry() const;
+signals:
+    void geometryEdited();
+    void exiting();
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+}
