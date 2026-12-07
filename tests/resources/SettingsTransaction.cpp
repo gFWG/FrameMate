@@ -286,7 +286,7 @@ private slots:
         store.load();
         QTRY_VERIFY(store.ready());
         QVERIFY(!store.needsRepair());
-        QCOMPARE(app.snapshot().display.backgroundOpacity,0.78);
+        QCOMPARE(app.snapshot().display.backgroundOpacity,0.92);
         QCOMPARE(app.snapshot().display.historyLimit,14u);
         QVERIFY(store.hasKey());
         QVERIFY(!QJsonDocument::fromVariant(store.values()).toJson().contains("fixture"));
@@ -321,14 +321,21 @@ private slots:
         QTRY_COMPARE(sample->property("font").value<QFont>().pointSizeF(),28.);
         auto recognition=root->findChild<QQuickItem*>("recognitionPage");
         QVERIFY(recognition && QMetaObject::invokeMethod(recognition,"click"));
+        const auto keyField = root->findChild<QQuickItem*>("cloudKey");
+        QVERIFY(keyField);
         const auto screenshots = qEnvironmentVariable("MYASR_UI_SCREENSHOTS");
-        if (!screenshots.isEmpty()) {
-            app.desktop().previewTheme("light");
-            QTRY_COMPARE(QGuiApplication::styleHints()->colorScheme(), Qt::ColorScheme::Light);
-            QVERIFY(form->grabWindow().save(QDir(screenshots).filePath("workbench-light.png")));
-            app.desktop().previewTheme("dark");
-            QTRY_COMPARE(QGuiApplication::styleHints()->colorScheme(), Qt::ColorScheme::Dark);
-            QVERIFY(form->grabWindow().save(QDir(screenshots).filePath("workbench-dark.png")));
+        for (const QString theme : {QStringLiteral("light"), QStringLiteral("dark")}) {
+            QVERIFY(QMetaObject::invokeMethod(root, "edit", Q_ARG(QVariant, "display.theme"), Q_ARG(QVariant, theme)));
+            const bool dark = theme == "dark";
+            QTRY_COMPARE(QGuiApplication::styleHints()->colorScheme(), dark ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light);
+            QCOMPARE(keyField->property("placeholderTextColor").value<QColor>(), root->property("muted").value<QColor>());
+            if (!screenshots.isEmpty()) {
+                const QDir dir(screenshots);
+                QVERIFY(form->grabWindow().save(dir.filePath("workbench-" + theme + ".png")));
+                root->setProperty("page", 0);
+                QVERIFY(form->grabWindow().save(dir.filePath("workbench-live-" + theme + ".png")));
+                root->setProperty("page", 2);
+            }
         }
         bool warningVisible=false;
         for(auto item:root->findChildren<QQuickItem*>()) {
@@ -339,7 +346,7 @@ private slots:
         QVERIFY(warningVisible);
         form->close();
         QTRY_VERIFY(!form->isVisible());
-        QCOMPARE(sample->property("font").value<QFont>().pointSizeF(),16.);
+        QCOMPARE(sample->property("font").value<QFont>().pointSizeF(),20.);
         QCOMPARE(app.snapshot().revision,0ULL);
         form->show();
         QTRY_VERIFY(form->isExposed());

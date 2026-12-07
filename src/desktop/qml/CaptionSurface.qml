@@ -6,11 +6,14 @@ Rectangle {
     id: root
     property bool preview: false
     property var host: preview ? null : overlayHost
+    readonly property bool compactToolbar: !preview && width < 420
     implicitHeight: desiredHeight
     color: desktop.view.background
-    radius: 8
-    readonly property real desiredHeight: 48 + mainPane.neededHeight
-            + (previewPane.visible ? previewPane.neededHeight + 5 : 0)
+    radius: 9
+    border.width: 1
+    border.color: color.hslLightness < 0.5 ? "#26ffffff" : "#26000000"
+    readonly property real desiredHeight: 57 + (compactToolbar ? 28 : 0) + mainPane.neededHeight
+            + (previewPane.visible ? previewPane.neededHeight + 12 : 0)
     onDesiredHeightChanged: if (host) host.layoutLater()
     property bool hovered: hover.hovered
     HoverHandler { id: hover; acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad }
@@ -27,20 +30,35 @@ Rectangle {
     Menu {
         id: menu
         popupType: Popup.Item
+        font.family: "Microsoft YaHei UI"
+        font.pixelSize: 14
+        palette.window: desktop.view.darkTheme ? "#2a312e" : "#ffffff"
+        readonly property color menuInk: desktop.view.darkTheme ? "#f0f4f0" : "#1c2723"
+        palette.windowText: menuInk
+        palette.text: menuInk
+        palette.highlight: desktop.view.darkTheme ? "#324a3d" : "#dcebe2"
+        palette.highlightedText: menuInk
+        background: Rectangle {
+            implicitWidth: 180
+            implicitHeight: 40
+            radius: 6
+            color: menu.palette.window
+            border.color: desktop.view.darkTheme ? "#49554e" : "#d6dfda"
+        }
         MenuItem { text: "隐藏浮窗"; onTriggered: desktop.command(Commands.ToggleVisible) }
         MenuItem { text: "打开工作台"; onTriggered: desktop.command(Commands.Settings) }
         MenuItem { objectName: "quitMenuItem"; text: "退出"; onTriggered: desktop.command(Commands.Quit) }
     }
     Row {
         id: status
-        x: 12; y: 8
-        width: Math.max(0, parent.width - 24 - (actions.visible ? actions.width + 5 : 0))
-        height: 24; spacing: 4
+        x: 17; y: 10
+        width: Math.max(0, parent.width - 34 - (root.preview || root.compactToolbar ? 0 : actions.width + 7))
+        height: 25; spacing: 7
         Rectangle {
             id: dot
             objectName: "statusDot"
             anchors.verticalCenter: parent.verticalCenter
-            width: 7; height: 7; radius: 4
+            width: 8; height: 8; radius: 4
             color: desktop.view.tone === "green" ? "#45c77a" : desktop.view.tone === "amber" ? "#e7ad4b" : desktop.view.tone === "red" ? "#ed6a68" : "#9299a3"
             SequentialAnimation on opacity {
                 running: desktop.view.processing && !desktop.view.reducedMotion && root.visible
@@ -55,7 +73,8 @@ Rectangle {
             objectName: "overlayStatus"
             anchors.verticalCenter: parent.verticalCenter
             width: Math.min(implicitWidth, Math.max(0, parent.width - dot.width - language.width - divider.width - 3 * status.spacing))
-            color: desktop.view.tone === "red" ? dot.color : desktop.view.foreground
+            color: desktop.view.tone === "red" && root.color.hslLightness < 0.35
+                   ? dot.color : desktop.view.foreground
             text: desktop.view.indicator
             elide: Text.ElideRight
             textFormat: Text.PlainText
@@ -106,15 +125,22 @@ Rectangle {
     }
     Item {
         onYChanged: if (root.host) root.host.invalidateWordHover()
-        anchors { top: status.bottom; topMargin: 5; left: parent.left; right: parent.right
-                  leftMargin: 12; rightMargin: 12; bottom: parent.bottom; bottomMargin: 8 }
+        anchors { top: status.bottom; topMargin: root.compactToolbar ? 36 : 8; left: parent.left; right: parent.right
+                  leftMargin: 17; rightMargin: 17; bottom: parent.bottom; bottomMargin: 14 }
         CaptionPane {
             id: mainPane
             objectName: "mainPane"
             width: parent.width
-            height: parent.height - (previewPane.visible ? previewPane.height + 5 : 0)
+            height: Math.max(0, parent.height - (previewPane.visible ? previewPane.height + 12 : 0))
             value: desktop.view.main
             documentName: "mainText"
+        }
+        Rectangle {
+            visible: previewPane.visible
+            anchors { left: parent.left; right: parent.right; bottom: previewPane.top; bottomMargin: 6 }
+            height: 1
+            color: desktop.view.foreground
+            opacity: 0.25
         }
         CaptionPane {
             id: previewPane
@@ -123,21 +149,36 @@ Rectangle {
             width: parent.width
             height: Math.min(neededHeight, parent.height / 2)
             visible: value.length > 0
+            opacity: 0.82
             value: desktop.view.preview
             documentName: "previewText"
         }
     }
     component ActionButton: Button {
+        id: control
+        property bool usesGlyph: false
         focusPolicy: Qt.NoFocus
-        palette.button: desktop.view.darkTheme ? "#313a35" : "#edf2ed"
-        palette.buttonText: desktop.view.darkTheme ? "#eef6ef" : "#263a2c"
+        hoverEnabled: true
+        contentItem: Text {
+            text: control.text
+            color: desktop.view.foreground
+            opacity: control.enabled ? 1 : 0.38
+            font.pixelSize: 12
+            font.family: control.usesGlyph ? "Segoe MDL2 Assets" : "Segoe UI"
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+        }
+        background: Rectangle {
+            radius: 4
+            color: control.down || control.hovered ? Qt.rgba(0.5, 0.56, 0.53, 0.24) : "transparent"
+        }
     }
     component NavButton: ActionButton {
         id: button
         required property int commandId
         property bool holding: false
         focusPolicy: Qt.NoFocus
-        width: 24; height: 28
+        width: 25; height: 25
         onPressed: {
             holding = true
             desktop.command(commandId)
@@ -170,17 +211,26 @@ Rectangle {
     Row {
         id: actions
         objectName: "overlayActions"
-        anchors { top: parent.top; topMargin: 4; right: parent.right; rightMargin: 12 }
-        spacing: 3
+        anchors { top: parent.top; topMargin: root.compactToolbar ? 38 : 10; right: parent.right; rightMargin: 17 }
+        width: 168; height: 25
+        spacing: 2
         visible: !root.preview && root.hovered
         ActionButton {
-            text: "回到实时"; visible: desktop.view.live === true
-            width: 54; height: 28; focusPolicy: Qt.NoFocus
+            text: "回到实时"; opacity: desktop.view.live === true ? 1 : 0
+            enabled: desktop.view.live === true
+            width: 60; height: 25
+            background: Rectangle {
+                radius: 4
+                color: parent.down || parent.hovered ? Qt.rgba(0.5, 0.56, 0.53, 0.24) : "transparent"
+                border.color: desktop.view.foreground
+                border.width: 1
+            }
             onClicked: desktop.command(Commands.Live)
         }
-        NavButton { objectName: "previous"; text: "‹"; Accessible.name: "上一句"; enabled: desktop.view.previous; commandId: Commands.Previous }
-        NavButton { objectName: "next"; text: "›"; Accessible.name: "下一句"; enabled: desktop.view.next; commandId: Commands.Next }
-        ActionButton { text: "⋯"; Accessible.name: "浮窗选项"; width: 24; height: 28; focusPolicy: Qt.NoFocus; onClicked: menu.popup() }
+        NavButton { objectName: "previous"; usesGlyph: true; text: "\uE76B"; Accessible.name: "上一句"; enabled: desktop.view.previous; commandId: Commands.Previous }
+        NavButton { objectName: "next"; usesGlyph: true; text: "\uE76C"; Accessible.name: "下一句"; enabled: desktop.view.next; commandId: Commands.Next }
+        ActionButton { usesGlyph: true; text: "\uE7C2"; Accessible.name: "移动浮窗"; width: 25; height: 25; onPressed: if (root.host) root.host.moveOverlay() }
+        ActionButton { usesGlyph: true; text: "\uE712"; Accessible.name: "浮窗选项"; width: 25; height: 25; onClicked: menu.popup() }
     }
     Rectangle {
         id: wordTip
@@ -199,8 +249,8 @@ Rectangle {
         }
         width: Math.min(root.width - 8, 460, tipText.implicitWidth + 20)
         height: Math.min(root.height - 8, tipText.contentHeight + 14)
-        color: "#161b22"
-        border.color: "#767e8c"
+        color: desktop.view.darkTheme ? "#202b25" : "#f8faf8"
+        border.color: desktop.view.darkTheme ? "#718077" : "#a9b9ae"
         radius: 6
         Flickable {
             id: tipViewport
@@ -222,7 +272,7 @@ Rectangle {
                 text: [wordTip.hit.reading, wordTip.hit.definition].filter(v => v).join("\n")
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap
-                color: "#f5f6f7"
+                color: desktop.view.darkTheme ? "#f2f7f2" : "#263a2e"
                 font.pointSize: 11
             }
         }

@@ -92,6 +92,9 @@ struct AppComposition::Impl {
             themePreview = theme;
             applyTheme(controller.snapshot().display);
         });
+        QObject::connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, &model, [this] {
+            model.refresh(controller.snapshot(), settingsRepairRequired);
+        });
         geometryTimer.setSingleShot(true);
         geometryTimer.setInterval(500);
         QObject::connect(&overlay,&OverlayWindow::placementChanged,&app,[this]{
@@ -356,8 +359,8 @@ AppComposition::AppComposition(WorkerDispatch workers,Clock clock,DesktopQuery q
         initDesktopResources();
         QQuickStyle::setStyle("FluentWinUI3");
         auto uiFont = QGuiApplication::font();
-        uiFont.setFamilies({QStringLiteral("Segoe UI Variable Text"), QStringLiteral("Microsoft YaHei UI"),
-                            QStringLiteral("Segoe UI")});
+        uiFont.setFamilies({QStringLiteral("Segoe UI Variable Text"), QStringLiteral("Segoe UI"),
+                            QStringLiteral("Microsoft YaHei UI")});
         QGuiApplication::setFont(uiFont);
         qmlRegisterUncreatableType<DesktopViewModel>("MyASR.Desktop",1,0,"Commands","Desktop commands");
         return true;

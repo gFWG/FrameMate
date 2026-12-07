@@ -37,9 +37,9 @@ struct Geometry {
 struct DisplaySettings {
     std::size_t historyLimit = HistoryStore::defaultLimit;
     std::vector<std::string> fontFamilies{"Yu Gothic UI","Meiryo","Segoe UI"};
-    double fontSizePt = 16;
-    std::string foreground = "#FFFFFF", background = "#000000";
-    double backgroundOpacity = 0.78;
+    double fontSizePt = 20;
+    std::string foreground = "#F7FAF6", background = "#192A26";
+    double backgroundOpacity = 0.92;
     std::string theme = "system";
     std::optional<Geometry> geometry;
 };

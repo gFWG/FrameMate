@@ -116,8 +116,7 @@ void DesktopViewModel::refresh(const SessionSnapshot& s,bool settingsRepairRequi
         {"tone", error ? "red" : reconnect ? "amber" : s.phase == Phase::Running ? "green" : "gray"},
         {"processing", s.phase == Phase::Running && s.captions.processing},
         {"reducedMotion", !animation}, {"theme", QString::fromStdString(s.display.theme)},
-        {"darkTheme", s.display.theme == "dark" || (s.display.theme == "system" &&
-            QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark)},
+        {"darkTheme", QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark},
         {"history", history_}
     };
     if (next != view_) {

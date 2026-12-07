@@ -377,7 +377,8 @@ private slots:
         move(main, 4);
         QTRY_VERIFY(tip().isEmpty());
 
-        const auto longText = (QString("猫\n空\n猫\n") + QString("　猫 長いつづき ").repeated(480)).toUtf8();
+        // Adjacent lookup targets leave a hittable glyph at the right edge at any font size.
+        const auto longText = (QString("猫\n空\n猫\n") + QString("猫").repeated(960)).toUtf8();
         QVERIFY(final(app, 2, "ja", longText.constData()));
         QTRY_VERIFY(app.snapshot().captions.main && app.snapshot().captions.main->annotation &&
                     app.snapshot().captions.main->historyId == HistoryId{2});
@@ -421,14 +422,16 @@ private slots:
             for (auto pos = body.indexOf(QChar(u'猫')); pos >= 0; pos = body.indexOf(QChar(u'猫'), pos + 1)) {
                 const auto layoutLine = paragraph.layout()->lineForTextPosition(int(pos));
                 const auto scene = preview->mapToScene(charCenter(*document, paragraph.position() + int(pos)));
-                if (scene.y() >= window.height() - 40) break;
-                if (layoutLine.lineNumber() != 0 && scene.x() > 270 &&
-                    pane->contains(pane->mapFromScene(scene))) {
+                if (layoutLine.lineNumber() != 0 && scene.x() > 270) {
                     wrapped = paragraph.position() + int(pos);
                     break;
                 }
             }
             QVERIFY(wrapped >= 0);
+            // Bring the wrapped glyph into the preview at the current font size and DPI.
+            const auto center = charCenter(*document, wrapped);
+            QVERIFY(pane->setProperty("contentY", std::max(0., center.y() - pane->height() / 2)));
+            QVERIFY(pane->contains(pane->mapFromScene(preview->mapToScene(center))));
             move(preview, wrapped);
             QTRY_COMPARE(tip().value("begin16").toInt(), wrapped);
             window.resize(260, window.height());
@@ -436,6 +439,7 @@ private slots:
             QTRY_VERIFY(tip().isEmpty());
             window.resize(410, window.height());
             QTRY_COMPARE(tip().value("begin16").toInt(), wrapped);
+            QVERIFY(pane->setProperty("contentY", 0));
         }
         app.dispatch(ReturnToLive{});
         QVERIFY(tip().isEmpty());
@@ -477,6 +481,9 @@ private slots:
         const auto pane = window.rootObject()->findChild<QQuickItem*>("mainPane");
         const auto tip = window.rootObject()->findChild<QQuickItem*>("wordTip");
         QVERIFY(main && pane && tip);
+        QTRY_COMPARE(window.rootObject()->width(), 410.);
+        QTRY_COMPARE(main->property("text").toString(), QString("猫 空"));
+        QTRY_COMPARE(window.height(), std::max(120, qCeil(window.rootObject()->property("desiredHeight").toDouble())));
         const auto* quick = main->property("textDocument").value<QQuickTextDocument*>();
         QVERIFY(quick && quick->textDocument());
         auto* document = quick->textDocument();
