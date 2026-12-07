@@ -13,6 +13,9 @@ Pane {
     property bool repairConfirmed: false
     property int formGeneration: 0
     property int page: 0
+    readonly property bool compactNavigation: width <= 635
+    readonly property int navigationWidth: compactNavigation ? 49 : width <= 780 ? 132 : 158
+    readonly property int navigationPadding: compactNavigation ? 4 : width <= 780 ? 6 : 9
     onPageChanged: if (scroll.contentItem) scroll.contentItem.contentY = 0
     property int wordRevision: 0
     readonly property string theme: value("display.theme") || "system"
@@ -79,10 +82,21 @@ Pane {
         }
     }
     property bool storeReady: settingsStore.ready
-    readonly property bool showSaveBar: page >= 2 || Object.keys(edits).length > 0 || keyIntent !== "keep"
+    readonly property bool hasChanges: Object.keys(edits).length > 0 || keyIntent !== "keep"
+    readonly property bool showSaveBar: page >= 2 || hasChanges
                                         || settingsStore.needsRepair || settingsStore.saving
     onStoreReadyChanged: if (storeReady) reset()
 
+    component RetryButton: Button {
+        text: "重试"
+        visible: desktop.view.canRetryRecognition === true
+        enabled: visible && settingsStore.ready && !settingsStore.saving
+        Accessible.description: "使用已保存的识别设置重新连接"
+        ToolTip.text: Accessible.description
+        ToolTip.visible: hovered
+        ToolTip.delay: 600
+        onClicked: desktop.command(Commands.Retry)
+    }
     component Heading: Label {
         color: root.ink
         font.pixelSize: 28
@@ -94,6 +108,12 @@ Pane {
         textFormat: Text.PlainText
         font.pixelSize: 12
     }
+    component UiIcon: Label {
+        font.family: "Segoe Fluent Icons"
+        font.pixelSize: 14
+        color: root.muted
+        Accessible.ignored: true
+    }
     component PageButton: Button {
         id: pageButton
         required property int pageIndex
@@ -102,7 +122,7 @@ Pane {
         Layout.minimumHeight: 0
         Layout.preferredHeight: root.height < 370 ? 24 : 38
         flat: true
-        leftPadding: 12
+        leftPadding: root.compactNavigation ? 8 : 12
         rightPadding: 8
         background: Rectangle {
             radius: 5
@@ -121,27 +141,44 @@ Pane {
         }
         contentItem: RowLayout {
             spacing: 9
-            Label { text: pageButton.glyph; font.family: "Segoe MDL2 Assets"; font.pixelSize: 16; color: root.ink }
-            Label { text: pageButton.text; font.pixelSize: 13; font.weight: root.page === pageButton.pageIndex ? Font.DemiBold : Font.Normal; color: root.ink; elide: Text.ElideRight; Layout.fillWidth: true }
+            Label {
+                text: pageButton.glyph
+                font.family: "Segoe MDL2 Assets"
+                font.pixelSize: 16
+                color: root.ink
+                Layout.fillWidth: root.compactNavigation
+                horizontalAlignment: root.compactNavigation ? Text.AlignHCenter : Text.AlignLeft
+            }
+            Label { visible: !root.compactNavigation; text: pageButton.text; font.pixelSize: 13; font.weight: root.page === pageButton.pageIndex ? Font.DemiBold : Font.Normal; color: root.ink; elide: Text.ElideRight; Layout.fillWidth: true }
         }
+        Accessible.name: text
         onClicked: root.page = pageIndex
     }
     component Card: Rectangle {
+        id: card
+        readonly property int verticalPadding: root.page === 2 || root.page === 3 ? 12 : 15
         default property alias contents: body.data
         Layout.fillWidth: true
-        implicitHeight: body.implicitHeight + 30
+        implicitHeight: body.implicitHeight + 2 * verticalPadding
         radius: 7
         color: root.surface
         border.color: root.line
-        ColumnLayout { id: body; anchors { left: parent.left; right: parent.right; top: parent.top; margins: 15 }
-            spacing: 14 }
+        ColumnLayout { id: body; anchors { left: parent.left; right: parent.right; top: parent.top; leftMargin: 15; rightMargin: 15; topMargin: card.verticalPadding }
+            spacing: root.page === 2 || root.page === 3 ? 10 : 14 }
     }
     component Choice: RowLayout {
         required property string field
         required property string title
+        property string description: ""
         property var names: []
         property var codes: settingsStore.options[field] || []
-        Label { text: title; color: root.ink; Layout.fillWidth: true }
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            spacing: 3
+            Label { text: title; color: root.ink; Layout.fillWidth: true }
+            Hint { text: description; visible: !!description; Layout.fillWidth: true }
+        }
         ComboBox {
             Accessible.name: title
             Layout.minimumWidth: 88
@@ -165,13 +202,6 @@ Pane {
             onValueModified: root.edit(field, value / scale)
         }
     }
-    component ColorField: RowLayout {
-        required property string field
-        required property string title
-        Label { text: title; color: root.ink; Layout.fillWidth: true }
-        Rectangle { width: 24; height: 24; radius: 4; border.color: root.line; color: /^#[0-9a-f]{6}$/i.test(root.value(field)) ? root.value(field) : "transparent" }
-        TextField { Accessible.name: title; Layout.preferredWidth: 125; text: root.value(field) || ""; maximumLength: 7; onTextEdited: root.edit(field, text) }
-    }
     component HistoryList: ColumnLayout {
         id: historyList
         required property int limit
@@ -185,7 +215,9 @@ Pane {
                 required property var modelData
                 required property int index
                 Layout.fillWidth: true
-                implicitHeight: 48
+                implicitHeight: 44
+                leftPadding: 15
+                rightPadding: 15
                 objectName: "historyEntry_" + modelData.id
                 Accessible.name: "回看 " + (modelData.time || "") + " " + modelData.text
                 flat: true
@@ -202,41 +234,73 @@ Pane {
                 }
                 contentItem: RowLayout {
                     spacing: 12
-                    Label { text: historyButton.modelData.time || ""; color: root.muted; font.pixelSize: 12; Layout.preferredWidth: 56 }
-                    Label { text: historyButton.modelData.text; color: root.ink; elide: Text.ElideRight; Layout.fillWidth: true }
+                    Label { text: historyButton.modelData.time || ""; color: root.muted; font.family: "Consolas"; font.pixelSize: 12; Layout.preferredWidth: 58 }
+                    Label { text: historyButton.modelData.text; color: root.ink; font.family: "Yu Gothic UI"; font.pixelSize: 14; font.weight: Font.Medium; elide: Text.ElideRight; Layout.fillWidth: true }
+                    Label { text: "最新"; visible: historyButton.index === 0; color: root.muted; font.pixelSize: 12 }
                     Label { text: "›"; color: root.muted; font.pixelSize: 18 }
                 }
                 onClicked: root.selectEntry(modelData)
             }
         }
     }
+    component HistoryPanel: Rectangle {
+        required property int limit
+        Layout.fillWidth: true
+        implicitHeight: historyRows.implicitHeight
+        radius: 7
+        color: root.surface
+        border.color: root.line
+        HistoryList { id: historyRows; width: parent.width; limit: parent.limit }
+    }
     RowLayout {
         anchors.fill: parent
         spacing: 0
         ColumnLayout {
-            readonly property int railWidth: root.width < 630 ? 115 : 150
-            Layout.minimumWidth: railWidth
-            Layout.preferredWidth: railWidth
-            Layout.maximumWidth: railWidth
+            Layout.minimumWidth: root.navigationWidth - 2 * root.navigationPadding
+            Layout.preferredWidth: root.navigationWidth - 2 * root.navigationPadding
+            Layout.maximumWidth: root.navigationWidth - 2 * root.navigationPadding
             Layout.fillHeight: true
-            Layout.margins: root.height < 370 ? 8 : 12
-            spacing: root.height < 370 ? 2 : 4
-            Label { text: "工作区"; color: root.muted; font.pixelSize: 12; Layout.topMargin: 12; Layout.leftMargin: 10; Layout.bottomMargin: 6 }
+            Layout.leftMargin: root.navigationPadding
+            Layout.rightMargin: root.navigationPadding
+            Layout.topMargin: root.height < 370 ? 4 : 16
+            Layout.bottomMargin: root.height < 370 ? 4 : 10
+            spacing: root.height < 370 ? 2 : 3
+            Label { visible: !root.compactNavigation; text: "工作区"; color: root.muted; font.pixelSize: 12; font.weight: Font.DemiBold; Layout.leftMargin: 12; Layout.bottomMargin: 6 }
             PageButton { objectName: "livePage"; pageIndex: 0; glyph: "\ue7f0"; text: "实时字幕" }
             PageButton { objectName: "historyPage"; pageIndex: 1; glyph: "\ue81c"; text: "字幕历史" }
-            Label { text: "设置"; color: root.muted; font.pixelSize: 12; Layout.topMargin: 10; Layout.leftMargin: 10 }
+            Label { visible: !root.compactNavigation; text: "设置"; color: root.muted; font.pixelSize: 12; font.weight: Font.DemiBold; Layout.topMargin: 21; Layout.leftMargin: 12; Layout.bottomMargin: 6 }
             PageButton { objectName: "recognitionPage"; pageIndex: 2; glyph: "\ue9d9"; text: "语音识别" }
             PageButton { objectName: "appearancePage"; pageIndex: 3; glyph: "\ue8d2"; text: "字幕外观" }
             PageButton { objectName: "dictionaryPage"; pageIndex: 4; glyph: "\ue736"; text: "日语查词" }
             Item { Layout.fillHeight: true }
-            Label { text: "界面主题"; color: root.muted; Layout.leftMargin: 8 }
-            ComboBox {
+            Rectangle { Layout.fillWidth: true; height: 1; color: root.line }
+            Button {
+                id: themeButton
                 Layout.fillWidth: true
+                Layout.preferredHeight: 38
                 objectName: "themeChoice"
                 Accessible.name: "界面主题"
-                model: ["跟随系统", "浅色", "深色"]
-                currentIndex: Math.max(0, ["system", "light", "dark"].indexOf(root.theme))
-                onActivated: { root.edit("display.theme", ["system", "light", "dark"][currentIndex]); root.page = 3 }
+                flat: true
+                leftPadding: root.compactNavigation ? 8 : 12
+                rightPadding: 8
+                contentItem: RowLayout {
+                    spacing: 9
+                    Label {
+                        text: "\ue793"; font.family: "Segoe MDL2 Assets"; font.pixelSize: 16; color: root.ink
+                        Layout.fillWidth: root.compactNavigation
+                        horizontalAlignment: root.compactNavigation ? Text.AlignHCenter : Text.AlignLeft
+                    }
+                    Label { visible: !root.compactNavigation; text: "界面主题"; color: root.ink; font.pixelSize: 13; Layout.fillWidth: true }
+                    UiIcon { visible: !root.compactNavigation; text: "\ue8cb"; font.pixelSize: 13 }
+                }
+                onClicked: themeMenu.open()
+                Menu {
+                    id: themeMenu
+                    y: -height
+                    MenuItem { text: "跟随系统"; checkable: true; checked: root.theme === "system"; onTriggered: root.edit("display.theme", "system") }
+                    MenuItem { text: "浅色"; checkable: true; checked: root.theme === "light"; onTriggered: root.edit("display.theme", "light") }
+                    MenuItem { text: "深色"; checkable: true; checked: root.theme === "dark"; onTriggered: root.edit("display.theme", "dark") }
+                }
             }
         }
         Rectangle {
@@ -245,14 +309,17 @@ Pane {
             Layout.fillHeight: true
             Layout.leftMargin: 0
             Layout.topMargin: 0
-            Layout.rightMargin: 0
-            Layout.bottomMargin: 0
+            Layout.rightMargin: -8
+            Layout.bottomMargin: -8
             radius: 8
             color: root.dark ? "#202623" : "#f8faf9"
             border.color: root.line
             ColumnLayout {
                 anchors.fill: parent
-                anchors.margins: root.width < 630 ? 12 : 22
+                anchors.leftMargin: root.compactNavigation ? 12 : root.width <= 780 ? 18 : Math.max(17, Math.min(32, root.width * 0.03))
+                anchors.rightMargin: anchors.leftMargin + 8
+                anchors.topMargin: root.compactNavigation ? 16 : root.width <= 780 ? 21 : 26
+                anchors.bottomMargin: 32
                 spacing: 10
                 ScrollView {
                     id: scroll
@@ -267,20 +334,64 @@ Pane {
                         spacing: 14
                         RowLayout {
                             Layout.fillWidth: true
+                            Layout.bottomMargin: root.page === 0 ? -10 : -5
                             Heading {
-                                Layout.fillWidth: true
                                 text: ["实时字幕", "字幕历史", "语音识别", "字幕外观", "日语查词"][root.page]
                             }
+                            Rectangle {
+                                visible: root.page === 0
+                                readonly property string tone: desktop.view.tone || "gray"
+                                color: tone === "green" ? (root.dark ? "#344a3c" : "#dcece1")
+                                     : tone === "red" ? (root.dark ? "#503231" : "#fbe8e6")
+                                     : tone === "amber" ? (root.dark ? "#51432c" : "#fff0d5")
+                                     : (root.dark ? "#37413b" : "#e8eeea")
+                                implicitWidth: statusContents.implicitWidth + 18
+                                implicitHeight: 26
+                                radius: height / 2
+                                Row {
+                                    id: statusContents
+                                    anchors.centerIn: parent
+                                    spacing: 6
+                                    UiIcon {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: parent.parent.tone === "green" ? "\ue9d9" : parent.parent.tone === "red" ? "\ue7ba" : parent.parent.tone === "amber" ? "\ue777" : "\ue769"
+                                        color: statusText.color
+                                        font.pixelSize: 12
+                                    }
+                                    Label {
+                                        id: statusText
+                                        text: desktop.view.tone === "green" ? "识别中" : (desktop.view.indicator || "准备识别")
+                                        color: parent.parent.tone === "red" ? (root.dark ? "#ffb4ad" : "#9d332b")
+                                             : parent.parent.tone === "amber" ? (root.dark ? "#f2d19a" : "#865814")
+                                             : parent.parent.tone === "green" ? root.accent : root.muted
+                                        font.pixelSize: 12
+                                        font.weight: Font.DemiBold
+                                    }
+                                }
+                            }
+                            Item { Layout.fillWidth: true }
                             Button {
                                 visible: root.page === 0
+                                objectName: "desktopView"
                                 highlighted: true
-                                text: desktop.view.visible ? "隐藏浮窗" : "显示浮窗"
-                                onClicked: desktop.command(Commands.ToggleVisible)
+                                text: "桌面视图"
+                                Layout.topMargin: 16
+                                contentItem: RowLayout {
+                                    spacing: 7
+                                    UiIcon { text: "\ue8a7"; color: desktopButtonText.color }
+                                    Label { id: desktopButtonText; text: "桌面视图"; color: root.dark ? "#132c20" : "#ffffff"; font.pixelSize: 13 }
+                                }
+                                onClicked: root.Window.window.showMinimized()
                             }
                         }
-                        Hint {
+                        RowLayout {
                             Layout.fillWidth: true
-                            text: [desktop.view.device || "默认播放设备", "本次运行中的定稿", "选择识别方式并配置对应参数。", "调整浮窗中的文字与背景。", "在已定稿的日语字幕上查词。"][root.page]
+                            spacing: 7
+                            UiIcon { visible: root.page === 0; text: "\ue767"; font.pixelSize: 15 }
+                            Hint {
+                                Layout.fillWidth: true
+                                text: [desktop.view.device || "默认播放设备", "本次运行 · 已保留 " + root.history.length + " 条定稿 · 上限 " + (root.value("display.historyLimit") || 10) + " 条", "设置识别方式、语言与断句。", "调整浮窗中的文字与背景。", "在已定稿的日语字幕上悬停、聚焦或点选词语。"][root.page]
+                            }
                         }
                         ColumnLayout {
                             Layout.fillWidth: true; spacing: 14; visible: root.page === 0
@@ -293,69 +404,119 @@ Pane {
                                     width: parent.width
                                     spacing: 0
                                     PreviewBackdrop {
+                                        id: previewStage
                                         Layout.fillWidth: true
-                                        implicitHeight: Math.max(264, 142 + previewCaption.height + 22)
+                                        readonly property int baseHeight: root.width <= 780 ? 246 : 264
+                                        implicitHeight: Math.max(baseHeight, previewCaption.previewAnchorTop + previewCaption.height + 22)
                                         radius: 7
                                         Rectangle {
                                             anchors { top: parent.top; left: parent.left; margins: 14 }
                                             width: stageLabel.implicitWidth + 18; height: 26; radius: 5
                                             color: "#eaf2e9"; opacity: 0.94
-                                            Label { id: stageLabel; anchors.centerIn: parent; text: "浮窗预览"; color: "#253930"; font.pixelSize: 12 }
+                                            Row {
+                                                id: stageLabel
+                                                anchors.centerIn: parent
+                                                spacing: 6
+                                                UiIcon { text: "\ue8a7"; color: "#253930"; font.pixelSize: 12; anchors.verticalCenter: parent.verticalCenter }
+                                                Label { text: "浮窗预览"; color: "#253930"; font.pixelSize: 12 }
+                                            }
                                         }
                                         CaptionSurface {
                                             id: previewCaption
-                                            anchors {
-                                                left: parent.left; right: parent.right; top: parent.top
-                                                leftMargin: Math.max(12, parent.width * 0.06)
-                                                rightMargin: anchors.leftMargin
-                                                topMargin: 142
-                                            }
-                                            height: Math.max(90, desiredHeight)
+                                            visible: desktop.view.visible
+                                            x: previewX
+                                            y: previewY
+                                            width: previewWidth
+                                            previewAnchorTop: previewStage.baseHeight - 122
+                                            height: Math.min(Math.max(90, desiredHeight), Math.max(180, root.height * 0.55))
                                             preview: true
+                                            previewEditable: true
+                                        }
+                                        Rectangle {
+                                            anchors.centerIn: parent
+                                            width: Math.min(260, parent.width - 32)
+                                            height: 112
+                                            radius: 7
+                                            visible: !desktop.view.visible
+                                            color: root.dark ? "#e62d3832" : "#ebffffff"
+                                            ColumnLayout {
+                                                anchors.centerIn: parent
+                                                spacing: 10
+                                                Label { text: "浮窗已隐藏"; color: root.ink; font.weight: Font.DemiBold; Layout.alignment: Qt.AlignHCenter }
+                                                Button {
+                                                    text: "显示浮窗"
+                                                    highlighted: true
+                                                    Layout.alignment: Qt.AlignHCenter
+                                                    onClicked: desktop.command(Commands.ToggleVisible)
+                                                }
+                                            }
                                         }
                                     }
-                                    Hint {
-                                        Layout.fillWidth: true; Layout.margins: 12
-                                        text: [desktop.view.device, desktop.view.route, desktop.view.model, desktop.view.language, desktop.view.target].filter(s => s).join("  ·  ")
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Layout.leftMargin: 14; Layout.rightMargin: 14
+                                        Layout.topMargin: 8; Layout.bottomMargin: 8
+                                        UiIcon {
+                                            text: desktop.view.route === "本地" ? "\ue950" : desktop.view.route === "云端分段" ? "\ue898" : "\ue968"
+                                            font.pixelSize: 14
+                                        }
+                                        Hint { text: [desktop.view.route, desktop.view.model].filter(s => s).join("  │  ") }
+                                        Item { Layout.fillWidth: true }
+                                        UiIcon { text: "\uf2b7"; font.pixelSize: 14 }
+                                        Hint { text: desktop.view.language || "" }
                                     }
+                                }
+                            }
+                            Rectangle {
+                                id: stateNotice
+                                readonly property var details: desktop.view.notice || ({})
+                                readonly property bool error: details.error === true
+                                visible: !!details.text
+                                Layout.fillWidth: true
+                                implicitHeight: noticeRow.implicitHeight + 20
+                                radius: 5
+                                color: error ? (root.dark ? "#503231" : "#fbe8e6")
+                                             : (root.dark ? "#51432c" : "#fff0d5")
+                                RowLayout {
+                                    id: noticeRow
+                                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 10 }
+                                    spacing: 9
+                                    UiIcon {
+                                        text: stateNotice.error ? "\ue7ba" : "\ue946"
+                                        color: stateNotice.error ? (root.dark ? "#ffb4ad" : "#9d332b")
+                                                                 : (root.dark ? "#f2d19a" : "#865814")
+                                        Layout.alignment: Qt.AlignTop
+                                    }
+                                    Label {
+                                        text: stateNotice.details.text || ""
+                                        color: stateNotice.error ? (root.dark ? "#ffb4ad" : "#9d332b")
+                                                                 : (root.dark ? "#f2d19a" : "#865814")
+                                        wrapMode: Text.WordWrap
+                                        font.pixelSize: 13
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                    }
+                                    Button {
+                                        visible: !!stateNotice.details.action
+                                        flat: true
+                                        text: stateNotice.details.action || ""
+                                        onClicked: root.page = stateNotice.details.page
+                                    }
+                                    RetryButton { objectName: "noticeRetry" }
                                 }
                             }
                             RowLayout { Layout.fillWidth: true; Label { text: "最近定稿"; color: root.ink; font.pixelSize: 17; font.bold: true; Layout.fillWidth: true }
                                 Button { flat: true; text: "查看全部 →"; onClicked: root.page = 1 } }
-                            Card { HistoryList { Layout.fillWidth: true; limit: 3 } }
-                            Button {
-                                id: lookupToggle
-                                visible: !!desktop.view.main
-                                flat: true; checkable: true
-                                text: checked ? "收起键盘查词 ▴" : "键盘查词 ▾"
-                                onClicked: if (checked) lookupText.forceActiveFocus()
-                            }
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                visible: lookupToggle.visible && lookupToggle.checked
-                                Hint { Layout.fillWidth: true; text: "聚焦字幕后用左右方向键移动光标，查看对应词语。" }
-                                TextField {
-                                    id: lookupText
-                                    objectName: "keyboardLookup"
-                                    Layout.fillWidth: true
-                                    readOnly: true
-                                    selectByMouse: true
-                                    Accessible.name: "字幕查词，使用方向键移动光标"
-                                    text: desktop.view.main || ""
-                                    property var hit: {
-                                        const revision = root.wordRevision
-                                        return desktop.wordAt(false, text, Math.min(cursorPosition, Math.max(0, text.length - 1)))
-                                    }
-                                }
-                                Hint { Layout.fillWidth: true; text: [lookupText.hit.reading, lookupText.hit.definition].filter(s => s).join(" · ") || "当前位置没有词条" }
-                            }
+                            HistoryPanel { limit: 3 }
                         }
-                        Card { visible: root.page === 1; HistoryList { Layout.fillWidth: true; limit: 50 } }
+                        HistoryPanel { visible: root.page === 1; limit: 50 }
                         ColumnLayout {
+                            id: recognitionPageContent
                             visible: root.page === 2; Layout.fillWidth: true; spacing: 14
                             enabled: settingsStore.ready && !settingsStore.saving
-                            Card {
-                                Label { text: "识别方式"; color: root.ink; font.bold: true }
+                            property bool editingKey: false
+                            Connections { target: root; function onFormGenerationChanged() { recognitionPageContent.editingKey = false } }
+                            Label { text: "识别方式"; color: root.ink; font.bold: true }
                                 RowLayout {
                                     Layout.fillWidth: true
                                     spacing: 6
@@ -378,127 +539,576 @@ Pane {
                                                        : routeButton.hovered || routeButton.down ? (root.dark ? "#37463d" : "#edf4ef") : root.surface
                                                 border.color: routeButton.selected || routeButton.visualFocus ? root.accent : root.line
                                             }
-                                            contentItem: Label {
-                                                text: routeButton.text
-                                                color: routeButton.selected ? root.accent : root.ink
-                                                font.weight: routeButton.selected ? Font.DemiBold : Font.Normal
-                                                horizontalAlignment: Text.AlignHCenter
-                                                verticalAlignment: Text.AlignVCenter
-                                                elide: Text.ElideRight
+                                            contentItem: Item {
+                                                GridLayout {
+                                                    anchors.centerIn: parent
+                                                    columns: root.compactNavigation ? 1 : 2
+                                                    columnSpacing: 8
+                                                    rowSpacing: 1
+                                                    Label {
+                                                        text: ["\ue7f8", "\ue753", "\ue720"][routeButton.index]
+                                                        font.family: "Segoe MDL2 Assets"
+                                                        font.pixelSize: 16
+                                                        color: routeButton.selected ? root.accent : root.ink
+                                                        Layout.alignment: Qt.AlignHCenter
+                                                    }
+                                                    Label {
+                                                        text: routeButton.text
+                                                        color: routeButton.selected ? root.accent : root.ink
+                                                        font.weight: routeButton.selected ? Font.DemiBold : Font.Normal
+                                                    }
+                                                }
                                             }
                                             onClicked: root.edit("recognition.route", route)
                                         }
                                     }
                                 }
-                                Choice { Layout.fillWidth: true; visible: root.value("recognition.route") === "local"; title: "本地模型"; field: "recognition.localModelId" }
-                                Choice { Layout.fillWidth: true; visible: root.value("recognition.route") === "cloudFile"; title: "分段模型"; field: "recognition.fileModelId" }
-                                Choice { Layout.fillWidth: true; visible: root.value("recognition.route") === "cloudRealtime"; title: "实时模型"; field: "recognition.realtimeModelId" }
+                            Rectangle {
+                                id: cloudNotice
+                                Layout.fillWidth: true
+                                visible: root.value("recognition.route") !== "local"
+                                implicitHeight: cloudNoticeContent.implicitHeight + 20
+                                radius: 5
+                                color: root.dark ? "#3c3220" : "#fcf2dc"
+                                RowLayout {
+                                    id: cloudNoticeContent
+                                    anchors { left: parent.left; right: parent.right; top: parent.top; margins: 10 }
+                                    spacing: 9
+                                    UiIcon {
+                                        text: "\ue946"
+                                        color: root.dark ? "#f3cb7c" : "#865916"
+                                        Layout.alignment: Qt.AlignTop
+                                    }
+                                    Label {
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        color: root.dark ? "#f3cb7c" : "#865916"
+                                        font.pixelSize: 13
+                                        wrapMode: Text.WordWrap
+                                        text: (root.value("recognition.route") === "cloudRealtime"
+                                               ? "云端实时会向 OpenAI 持续发送系统混音，包括静音帧。"
+                                               : "云端分段会向 OpenAI 逐段上传系统混音。")
+                                              + "可能包含其他应用的声音，可能产生费用。保存后，下次启动就绪时自动恢复发送。"
+                                    }
+                                }
+                            }
+                            Card {
+                                ColumnLayout {
+                                    id: modelActions
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: parent.width
+                                    readonly property var status: modelStore ? modelStore.state : ({})
+                                    readonly property bool local: root.value("recognition.route") === "local"
+                                    readonly property string selected: root.value("recognition.localModelId") || ""
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Layout.preferredWidth: parent.width
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
+                                            spacing: 3
+                                            Label { Layout.fillWidth: true; text: "识别模型"; color: root.ink }
+                                            Hint {
+                                                text: !modelActions.local ? "云端模型" : (modelActions.status.download === modelActions.selected) ? "正在下载" :
+                                                      (modelActions.status.installed || []).includes(modelActions.selected) ? "已安装" :
+                                                      (modelActions.status.recorded || []).includes(modelActions.selected) ? "需要重新下载" : "尚未安装"
+                                            }
+                                        }
+                                        ComboBox {
+                                            Accessible.name: "识别模型"
+                                            Layout.preferredWidth: Math.min(170, root.width / 4)
+                                            Layout.minimumWidth: 90
+                                            readonly property string field: modelActions.local ? "recognition.localModelId" : root.value("recognition.route") === "cloudFile" ? "recognition.fileModelId" : "recognition.realtimeModelId"
+                                            model: settingsStore.options[field] || []
+                                            currentIndex: model.indexOf(root.value(field))
+                                            onActivated: root.edit(field, model[currentIndex])
+                                        }
+                                        Button {
+                                            objectName: "downloadModel"
+                                            visible: modelActions.local && !(modelActions.status.installed || []).includes(modelActions.selected) && !modelActions.status.download
+                                            text: "下载模型"
+                                            enabled: !!modelActions.status.canInstall
+                                            onClicked: modelStore.install(modelActions.selected)
+                                        }
+                                        Button {
+                                            objectName: "cancelModel"
+                                            visible: modelActions.local && !!modelActions.status.download
+                                            text: "取消下载"
+                                            onClicked: modelStore.cancel()
+                                        }
+                                        Button {
+                                            objectName: "deleteModel"
+                                            visible: modelActions.local && (modelActions.status.installed || []).includes(modelActions.selected) && !modelActions.status.download
+                                            text: "删除模型"
+                                            enabled: (modelActions.status.removable || []).includes(modelActions.selected)
+                                            onClicked: modelStore.remove(modelActions.selected)
+                                        }
+                                    }
+                                    ProgressBar {
+                                        Layout.fillWidth: true
+                                        visible: !!modelActions.status.download
+                                        from: 0
+                                        to: modelActions.status.total || 1
+                                        value: modelActions.status.received || 0
+                                    }
+                                    Hint { Layout.fillWidth: true; visible: text.length > 0; text: modelActions.status.message || "" }
+                                }
+                                Rectangle { Layout.fillWidth: true; height: 1; color: root.line }
                                 Choice {
-                                    Layout.fillWidth: true; title: "识别语言"; field: "recognition.language"
+                                    Layout.fillWidth: true; title: "识别语言"; description: "仅影响之后识别的字幕。"; field: "recognition.language"
                                     readonly property string route: root.value("recognition.route") || "local"
                                     readonly property var modelId: root.value(route === "cloudFile" ? "recognition.fileModelId" : "recognition.realtimeModelId")
                                     codes: route === "local" ? settingsStore.options[field] : (settingsStore.options.cloudLanguages[modelId] || [])
                                     names: codes.map(code => ({"ja":"日语", "en":"英语", "zh":"中文"}[code] || code))
                                 }
-                                ColumnLayout {
-                                    id: modelActions
+                                Rectangle { Layout.fillWidth: true; height: 1; color: root.line; visible: !modelActions.local }
+                                RowLayout {
                                     Layout.fillWidth: true
-                                    visible: !!modelStore && root.value("recognition.route") === "local"
-                                    readonly property var status: modelStore ? modelStore.state : ({})
-                                    readonly property string selected: root.value("recognition.localModelId") || ""
-                                    Hint { text: (modelActions.status.installed || []).includes(modelActions.selected) ? "已安装" : (modelActions.status.recorded || []).includes(modelActions.selected) ? "需要重新下载" : "待下载" }
-                                    Flow {
+                                    Layout.preferredWidth: parent.width
+                                    visible: !modelActions.local
+                                    ColumnLayout {
                                         Layout.fillWidth: true
-                                        spacing: 6
-                                        Button { objectName: "downloadModel"; text: "下载模型"; enabled: !!modelActions.status.canInstall; onClicked: modelStore.install(modelActions.selected) }
-                                        Button { objectName: "cancelModel"; text: "取消下载"; enabled: !!modelActions.status.download; onClicked: modelStore.cancel() }
-                                        Button { objectName: "deleteModel"; text: "删除模型"; enabled: (modelActions.status.removable || []).includes(modelActions.selected); onClicked: modelStore.remove(modelActions.selected) }
+                                        Layout.minimumWidth: 0
+                                        spacing: 3
+                                        Label { Layout.fillWidth: true; text: "OpenAI 密钥"; color: root.ink }
+                                        Hint {
+                                            Layout.fillWidth: true
+                                            text: root.keyIntent === "clear" ? "保存后清除密钥" : root.keyIntent === "set" ? "已输入新密钥" : settingsStore.hasKey ? "已配置" : "未配置"
+                                        }
                                     }
-                                    Hint { Layout.fillWidth: true; text: modelActions.status.download ? modelActions.status.download + " · " + modelActions.status.received + " / " + modelActions.status.total + " 字节" : (modelActions.status.message || "") }
+                                    Button {
+                                        objectName: "editCloudKey"
+                                        visible: !recognitionPageContent.editingKey
+                                        text: root.keyIntent === "clear" ? "撤销清除" : settingsStore.hasKey ? "更改密钥" : "配置密钥"
+                                        onClicked: {
+                                            if (root.keyIntent === "clear") {
+                                                root.keyIntent = "keep"
+                                            } else {
+                                                recognitionPageContent.editingKey = true
+                                                secret.forceActiveFocus()
+                                            }
+                                        }
+                                    }
                                 }
-                            }
-                            Card {
-                                id: segmentationCard
-                                readonly property string prefix: "segmentation." + (root.value("recognition.route") || "local") + "."
-                                Label { text: "断句"; color: root.ink; font.bold: true }
-                                CheckBox { text: "按语音停顿断句（本机 VAD）"; checked: root.value(segmentationCard.prefix + "vadEnabled") === true; onClicked: root.edit(segmentationCard.prefix + "vadEnabled", checked) }
-                                NumberField { Layout.fillWidth: true; visible: root.value(segmentationCard.prefix + "vadEnabled") === true; title: "句末静音（毫秒）"; field: segmentationCard.prefix + "endSilenceMs"; minimum: 100; maximum: 2000 }
-                                NumberField { Layout.fillWidth: true; visible: root.value(segmentationCard.prefix + "vadEnabled") === false; title: "固定时窗（毫秒）"; field: segmentationCard.prefix + "fixedWindowMs"; minimum: 1000; maximum: 10000 }
-                            }
-                            Card {
-                                visible: root.value("recognition.route") !== "local"
-                                Label { text: "OpenAI 密钥 · " + (settingsStore.hasKey ? "已配置" : "未配置"); color: root.ink; font.bold: true }
                                 TextField {
-                                    id: secret; objectName: "cloudKey"; Layout.fillWidth: true; echoMode: TextInput.Password
+                                    id: secret
+                                    objectName: "cloudKey"
+                                    visible: !modelActions.local && recognitionPageContent.editingKey
+                                    Layout.fillWidth: true
+                                    echoMode: TextInput.Password
                                     placeholderText: "输入新密钥，保留原值请留空"
                                     placeholderTextColor: root.muted
                                     onTextEdited: root.keyIntent = text.length ? "set" : "keep"
                                     Connections { target: root; function onFormGenerationChanged() { secret.clear() } }
                                 }
-                                Button { text: root.keyIntent === "clear" ? "撤销本次清除" : "清除密钥"; onClicked: { secret.clear(); root.keyIntent = root.keyIntent === "clear" ? "keep" : "clear" } }
-                                Hint {
+                                Flow {
                                     Layout.fillWidth: true
-                                    text: {
-                                        const live = root.value("recognition.route") === "cloudRealtime"
-                                        const model = root.value(live ? "recognition.realtimeModelId" : "recognition.fileModelId")
-                                        return (live ? "云端实时" : "云端分段") + " · " + model + " · " + root.value("recognition.language") + "。将向 OpenAI 发送默认播放设备的混音，可能产生费用。" + (live ? "两种断句方式都会持续上传，包括停顿和静音帧。本机 VAD 只决定提交时机。" : "")
+                                    visible: !modelActions.local && recognitionPageContent.editingKey
+                                    spacing: 8
+                                    Button {
+                                        objectName: "cancelCloudKey"
+                                        text: "取消"
+                                        onClicked: {
+                                            secret.clear()
+                                            root.keyIntent = "keep"
+                                            recognitionPageContent.editingKey = false
+                                        }
+                                    }
+                                    Button {
+                                        objectName: "clearCloudKey"
+                                        visible: settingsStore.hasKey
+                                        text: "清除密钥"
+                                        onClicked: {
+                                            secret.clear()
+                                            root.keyIntent = "clear"
+                                            recognitionPageContent.editingKey = false
+                                        }
                                     }
                                 }
                             }
+                            Card {
+                                id: segmentationCard
+                                readonly property string prefix: "segmentation." + (root.value("recognition.route") || "local") + "."
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: parent.width
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        spacing: 3
+                                        Label { Layout.fillWidth: true; text: "按语音停顿断句"; color: root.ink }
+                                        Hint { Layout.fillWidth: true; text: vadSwitch.checked ? "使用本机语音活动检测" : "按固定时长提交语段" }
+                                    }
+                                    Switch {
+                                        id: vadSwitch
+                                        Accessible.name: "按语音停顿断句"
+                                        checked: root.value(segmentationCard.prefix + "vadEnabled") === true
+                                        onClicked: root.edit(segmentationCard.prefix + "vadEnabled", checked)
+                                    }
+                                }
+                                Rectangle { Layout.fillWidth: true; height: 1; color: root.line }
+                                Button {
+                                    id: advancedSegmentation
+                                    flat: true
+                                    checkable: true
+                                    text: checked ? "断句参数 ▴" : "断句参数 ▾"
+                                    Accessible.name: "断句参数"
+                                }
+                                NumberField { Layout.fillWidth: true; visible: advancedSegmentation.checked && vadSwitch.checked; title: "句末静音（毫秒）"; field: segmentationCard.prefix + "endSilenceMs"; minimum: 100; maximum: 2000 }
+                                NumberField { Layout.fillWidth: true; visible: advancedSegmentation.checked && !vadSwitch.checked; title: "固定时窗（毫秒）"; field: segmentationCard.prefix + "fixedWindowMs"; minimum: 1000; maximum: 10000 }
+                                Hint { Layout.fillWidth: true; visible: advancedSegmentation.checked && root.value("recognition.route") === "cloudRealtime"; text: "断句设置只改变语段提交时机，持续上传期间仍包含静音。" }
+                            }
                         }
                         ColumnLayout {
+                            id: appearancePage
                             visible: root.page === 3; Layout.fillWidth: true; spacing: 14
                             enabled: settingsStore.ready && !settingsStore.saving
+                            readonly property bool lowContrast: {
+                                const foreground = root.value("display.foreground") || ""
+                                const background = root.value("display.background") || ""
+                                if (!/^#[0-9a-f]{6}$/i.test(foreground) || !/^#[0-9a-f]{6}$/i.test(background))
+                                    return false
+                                const rgb = color => [1, 3, 5].map(index => parseInt(color.slice(index, index + 2), 16) / 255)
+                                const luminance = channels => channels.map(value =>
+                                    value <= 0.04045 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4))
+                                    .reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0)
+                                const alpha = root.value("display.backgroundOpacity") ?? 1
+                                const textLuminance = luminance(rgb(foreground))
+                                const bg = rgb(background)
+                                const darkLuminance = luminance(bg.map(value => value * alpha))
+                                const lightLuminance = luminance(bg.map(value => value * alpha + 1 - alpha))
+                                const contrast = textLuminance >= lightLuminance
+                                    ? (textLuminance + 0.05) / (lightLuminance + 0.05)
+                                    : textLuminance <= darkLuminance
+                                      ? (darkLuminance + 0.05) / (textLuminance + 0.05) : 1
+                                return contrast < 4.5
+                            }
                             PreviewBackdrop {
                                 Layout.fillWidth: true
-                                implicitHeight: Math.max(130, displaySample.implicitHeight + 28)
+                                implicitHeight: Math.max(116, sampleContent.implicitHeight + 56)
                                 radius: 7
-                                Rectangle { anchors.fill: parent; anchors.margins: 17; radius: 6; color: /^#[0-9a-f]{6}$/i.test(root.value("display.background")) ? root.value("display.background") : desktop.view.background; opacity: root.value("display.backgroundOpacity") ?? 1 }
-                                Label {
-                                    id: displaySample
-                                    anchors.centerIn: parent
-                                    width: Math.max(0, parent.width - 32)
-                                    horizontalAlignment: Text.AlignHCenter
-                                    wrapMode: Text.WrapAnywhere
-                                    text: "字幕の表示サンプル"
-                                    font: settingsStore.previewFont(root.value("display.fontFamilies") || [], root.value("display.fontSizePt") || desktop.view.fontSize)
-                                    color: /^#[0-9a-f]{6}$/i.test(root.value("display.foreground")) ? root.value("display.foreground") : desktop.view.foreground
+                                Rectangle {
+                                    anchors.fill: parent
+                                    anchors.margins: 17
+                                    radius: 6
+                                    color: /^#[0-9a-f]{6}$/i.test(root.value("display.background")) ? root.value("display.background") : desktop.view.background
+                                    opacity: root.value("display.backgroundOpacity") ?? 1
+                                }
+                                Column {
+                                    id: sampleContent
+                                    anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: 31; rightMargin: 31 }
+                                    spacing: 4
+                                    Label {
+                                        text: "字幕预览"
+                                        font.pixelSize: 11
+                                        color: /^#[0-9a-f]{6}$/i.test(root.value("display.foreground")) ? root.value("display.foreground") : desktop.view.foreground
+                                        opacity: 0.85
+                                    }
+                                    Label {
+                                        id: displaySample
+                                        objectName: "appearanceSample"
+                                        width: parent.width
+                                        wrapMode: Text.WrapAnywhere
+                                        text: "山の向こうに、朝の光が見える。"
+                                        font: {
+                                            const sampleFont = settingsStore.previewFont(root.value("display.fontFamilies") || [], root.value("display.fontSizePt") || desktop.view.fontSize)
+                                            sampleFont.weight = Font.DemiBold
+                                            return sampleFont
+                                        }
+                                        color: /^#[0-9a-f]{6}$/i.test(root.value("display.foreground")) ? root.value("display.foreground") : desktop.view.foreground
+                                    }
+                                }
+                            }
+                            Rectangle {
+                                objectName: "contrastWarning"
+                                Layout.fillWidth: true
+                                visible: appearancePage.lowContrast
+                                implicitHeight: contrastNotice.implicitHeight + 20
+                                radius: 5
+                                color: root.dark ? "#3c3220" : "#fcf2dc"
+                                RowLayout {
+                                    id: contrastNotice
+                                    anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: 12; rightMargin: 12 }
+                                    Label {
+                                        text: "\ue946"
+                                        font.family: "Segoe MDL2 Assets"
+                                        color: root.dark ? "#f3cb7c" : "#865916"
+                                    }
+                                    Label {
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        wrapMode: Text.WordWrap
+                                        text: "当前配色在部分桌面背景上难以辨认。"
+                                        color: root.dark ? "#f3cb7c" : "#865916"
+                                    }
+                                    Button {
+                                        flat: true
+                                        text: "使用高对比配色"
+                                        objectName: "restoreContrast"
+                                        onClicked: {
+                                            root.edit("display.foreground", "#FFFFFF")
+                                            root.edit("display.background", "#14201B")
+                                            root.edit("display.backgroundOpacity", 0.96)
+                                        }
+                                    }
                                 }
                             }
                             Card {
-                                Label { text: "字体与回退顺序（逗号分隔）"; color: root.ink }
-                                TextField { id: fontNames; Layout.fillWidth: true; text: (root.base["display.fontFamilies"] || []).join(", "); onTextEdited: root.edit("display.fontFamilies", text.split(",").map(f => f.trim()).filter(f => f.length)); Connections { target: root; function onFormGenerationChanged() { fontNames.text = (root.base["display.fontFamilies"] || []).join(", ") } } }
-                                NumberField { Layout.fillWidth: true; title: "字号（pt）"; field: "display.fontSizePt"; minimum: 8; maximum: 72 }
-                                ColorField { Layout.fillWidth: true; title: "文字色"; field: "display.foreground" }
-                                ColorField { Layout.fillWidth: true; title: "背景色"; field: "display.background" }
-                                NumberField { Layout.fillWidth: true; title: "背景不透明度（%）"; field: "display.backgroundOpacity"; minimum: 0; maximum: 100; scale: 100 }
-                                NumberField { Layout.fillWidth: true; title: "保留定稿条数"; field: "display.historyLimit"; minimum: 1; maximum: 50 }
-                                Hint { text: "缩小上限将在下一条定稿时生效。" }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: parent.width
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        spacing: 3
+                                        Label { Layout.fillWidth: true; text: "字体与回退顺序"; color: root.ink }
+                                        Hint { Layout.fillWidth: true; text: "用逗号分隔，优先使用排在前面的字体。" }
+                                    }
+                                    TextField {
+                                        id: fontNames
+                                        Accessible.name: "字体与回退顺序"
+                                        Layout.preferredWidth: Math.min(260, root.width / 3)
+                                        text: (root.base["display.fontFamilies"] || []).join(", ")
+                                        onTextEdited: root.edit("display.fontFamilies", text.split(",").map(f => f.trim()).filter(f => f.length))
+                                        Connections { target: root; function onFormGenerationChanged() { fontNames.text = (root.base["display.fontFamilies"] || []).join(", ") } }
+                                    }
+                                }
+                                Rectangle { Layout.fillWidth: true; height: 1; color: root.line }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Label { text: "字号"; color: root.ink; Layout.fillWidth: true }
+                                    Label { text: Math.round(root.value("display.fontSizePt")) + " pt"; color: root.ink }
+                                    Slider {
+                                        Accessible.name: "字号"
+                                        Layout.preferredWidth: 126
+                                        from: 8; to: 72
+                                        value: root.value("display.fontSizePt") || 20
+                                        onMoved: root.edit("display.fontSizePt", Math.round(value))
+                                    }
+                                }
+                                Rectangle { Layout.fillWidth: true; height: 1; color: root.line }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Label { text: "文字颜色"; color: root.ink; Layout.fillWidth: true }
+                                    TextField {
+                                        Accessible.name: "文字颜色"
+                                        Layout.preferredWidth: 105
+                                        maximumLength: 7
+                                        text: root.value("display.foreground") || ""
+                                        onTextEdited: root.edit("display.foreground", text)
+                                    }
+                                    Button {
+                                        Accessible.name: "选择文字颜色"
+                                        Layout.preferredWidth: 44
+                                        Layout.preferredHeight: 30
+                                        onClicked: foregroundDialog.open()
+                                        background: Rectangle { radius: 4; color: /^#[0-9a-f]{6}$/i.test(root.value("display.foreground")) ? root.value("display.foreground") : root.surface; border.color: root.line }
+                                    }
+                                    ColorDialog {
+                                        id: foregroundDialog
+                                        title: "文字颜色"
+                                        selectedColor: /^#[0-9a-f]{6}$/i.test(root.value("display.foreground")) ? root.value("display.foreground") : "#ffffff"
+                                        onAccepted: root.edit("display.foreground", selectedColor.toString())
+                                    }
+                                }
+                                Rectangle { Layout.fillWidth: true; height: 1; color: root.line }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Label { text: "背景颜色"; color: root.ink; Layout.fillWidth: true }
+                                    TextField {
+                                        Accessible.name: "背景颜色"
+                                        Layout.preferredWidth: 105
+                                        maximumLength: 7
+                                        text: root.value("display.background") || ""
+                                        onTextEdited: root.edit("display.background", text)
+                                    }
+                                    Button {
+                                        Accessible.name: "选择背景颜色"
+                                        Layout.preferredWidth: 44
+                                        Layout.preferredHeight: 30
+                                        onClicked: backgroundDialog.open()
+                                        background: Rectangle { radius: 4; color: /^#[0-9a-f]{6}$/i.test(root.value("display.background")) ? root.value("display.background") : root.surface; border.color: root.line }
+                                    }
+                                    ColorDialog {
+                                        id: backgroundDialog
+                                        title: "背景颜色"
+                                        selectedColor: /^#[0-9a-f]{6}$/i.test(root.value("display.background")) ? root.value("display.background") : "#000000"
+                                        onAccepted: root.edit("display.background", selectedColor.toString())
+                                    }
+                                }
+                                Rectangle { Layout.fillWidth: true; height: 1; color: root.line }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Label { text: "背景不透明度"; color: root.ink; Layout.fillWidth: true }
+                                    Label { text: Math.round((root.value("display.backgroundOpacity") ?? 1) * 100) + " %"; color: root.ink }
+                                    Slider {
+                                        Accessible.name: "背景不透明度"
+                                        Layout.preferredWidth: 126
+                                        from: 0; to: 100
+                                        value: (root.value("display.backgroundOpacity") ?? 1) * 100
+                                        onMoved: root.edit("display.backgroundOpacity", Math.round(value) / 100)
+                                    }
+                                }
+                            }
+                            Card {
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: parent.width
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        spacing: 3
+                                        Label { Layout.fillWidth: true; text: "保留定稿条数"; color: root.ink }
+                                        Hint { Layout.fillWidth: true; text: "1–50 条。缩小上限将在下一条定稿时生效。" }
+                                    }
+                                    SpinBox {
+                                        Accessible.name: "保留定稿条数"
+                                        editable: true; from: 1; to: 50
+                                        value: root.value("display.historyLimit") || 10
+                                        onValueModified: root.edit("display.historyLimit", value)
+                                    }
+                                    Label { text: "条"; color: root.ink }
+                                }
                             }
                         }
                         ColumnLayout {
+                            id: dictionaryPage
                             visible: root.page === 4; Layout.fillWidth: true; spacing: 14
                             enabled: settingsStore.ready && !settingsStore.saving
+                            readonly property var sample: {
+                                const revision = root.wordRevision
+                                return desktop.dictionarySample()
+                            }
+                            Label { text: "当前词表"; color: root.ink; font.bold: true }
                             Card {
-                                Label { text: "当前词表"; color: root.ink; font.bold: true }
-                                Hint { Layout.fillWidth: true; wrapMode: Text.WrapAnywhere; text: root.value("dictionary.csvPath") || "随包词表" }
-                                Hint { Layout.fillWidth: true; visible: text.length > 0; text: settingsStore.dictionaryMessage }
-                                RowLayout { Button { text: "选择 CSV…"; onClicked: chooser.open() }
-                                    Button { text: "恢复随包词表"; onClicked: root.edit("dictionary.csvPath", null) } }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: parent.width
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        spacing: 3
+                                        Label { Layout.fillWidth: true; text: root.value("dictionary.csvPath") || "随包词表"; color: root.ink; elide: Text.ElideMiddle }
+                                        Hint { Layout.fillWidth: true; text: settingsStore.dictionaryMessage || (root.value("dictionary.csvPath") ? "本地 CSV · 自定义词表" : "随应用提供的日语词表") }
+                                    }
+                                    Button {
+                                        visible: root.width >= 700
+                                        text: "选择 CSV…"
+                                        contentItem: Row {
+                                            spacing: 6
+                                            Label { text: "\ue8b7"; font.family: "Segoe MDL2 Assets"; color: root.ink }
+                                            Label { text: "选择 CSV…"; color: root.ink }
+                                        }
+                                        onClicked: chooser.open()
+                                    }
+                                    Button { visible: root.width >= 700; text: "恢复随包词表"; opacity: enabled ? 1 : 0.45; enabled: !!root.value("dictionary.csvPath"); onClicked: root.edit("dictionary.csvPath", null) }
+                                }
+                                Flow {
+                                    Layout.fillWidth: true
+                                    visible: root.width < 700
+                                    spacing: 8
+                                    Button {
+                                        text: "选择 CSV…"
+                                        contentItem: Row {
+                                            spacing: 6
+                                            Label { text: "\ue8b7"; font.family: "Segoe MDL2 Assets"; color: root.ink }
+                                            Label { text: "选择 CSV…"; color: root.ink }
+                                        }
+                                        onClicked: chooser.open()
+                                    }
+                                    Button { text: "恢复随包词表"; opacity: enabled ? 1 : 0.45; enabled: !!root.value("dictionary.csvPath"); onClicked: root.edit("dictionary.csvPath", null) }
+                                }
                                 FileDialog { id: chooser; title: "选择日语词表"; nameFilters: ["CSV (*.csv)"]; onAccepted: root.edit("dictionary.csvPath", settingsStore.localPath(selectedFile)) }
+                            }
+                            Label { text: "词条预览"; color: root.ink; font.bold: true }
+                            Card {
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: parent.width
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        spacing: 3
+                                        Row {
+                                            spacing: 12
+                                            Label {
+                                                id: sampleLemma
+                                                color: root.ink
+                                                font.pixelSize: 20
+                                                font.weight: Font.DemiBold
+                                                text: dictionaryPage.sample.lemma || "暂无词条"
+                                            }
+                                            Label {
+                                                anchors.baseline: sampleLemma.baseline
+                                                color: root.ink
+                                                text: dictionaryPage.sample.reading || ""
+                                            }
+                                        }
+                                        Hint {
+                                            Layout.fillWidth: true
+                                            text: dictionaryPage.sample.definition || ""
+                                        }
+                                    }
+                                    Rectangle {
+                                        visible: !!dictionaryPage.sample.level
+                                        implicitWidth: levelText.implicitWidth + 14
+                                        implicitHeight: 24
+                                        radius: 12
+                                        color: root.dark ? "#344a3c" : "#dcece1"
+                                        Label { id: levelText; anchors.centerIn: parent; text: dictionaryPage.sample.level || ""; color: root.accent; font.pixelSize: 12 }
+                                    }
+                                }
+                                Hint {
+                                    visible: root.edits["dictionary.csvPath"] !== undefined
+                                    text: "保存后更新词条预览。"
+                                }
+                            }
+                            Card {
+                                Button {
+                                    id: csvDetails
+                                    flat: true
+                                    checkable: true
+                                    text: checked ? "CSV 格式要求 ▴" : "CSV 格式要求 ▾"
+                                    Accessible.name: "CSV 格式要求"
+                                }
+                                Label { visible: csvDetails.checked; text: "id, pronBase, lemma, definition, level"; color: root.ink; font.bold: true }
+                                Hint { Layout.fillWidth: true; visible: csvDetails.checked; text: "UTF-8 编码，等级 N1–N5。文件上限 16 MiB，最多 20 万条词条。重新选择同一文件并保存即可重载。" }
+                            }
+                        }
+                        CheckBox {
+                            visible: settingsStore.needsRepair
+                            checked: root.repairConfirmed
+                            text: "使用当前表单修复并替换设置文件"
+                            onClicked: root.repairConfirmed = checked
+                        }
+                        Rectangle { Layout.fillWidth: true; implicitHeight: 1; visible: root.showSaveBar; color: root.line }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            visible: root.showSaveBar
+                            Hint {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                text: root.hasChanges && (!settingsStore.message || settingsStore.message === "已保存") && !settingsStore.saving
+                                      ? "有未保存的更改"
+                                      : settingsStore.message || (settingsStore.saving ? "正在保存…" : settingsStore.needsRepair ? "设置需要修复" : "设置已保存")
+                            }
+                            Button { text: "取消更改"; opacity: enabled ? 1 : 0.45; enabled: root.hasChanges && !settingsStore.saving; onClicked: root.reset() }
+                            RetryButton {
+                                objectName: "retryRecognition"
+                                visible: root.page === 2 && desktop.view.canRetryRecognition === true
+                            }
+                            Button {
+                                objectName: "saveSettings"
+                                text: "保存设置"
+                                opacity: enabled ? 1 : 0.45
+                                highlighted: true
+                                enabled: settingsStore.ready && !settingsStore.saving
+                                         && (root.hasChanges || settingsStore.needsRepair)
+                                         && (!settingsStore.needsRepair || root.repairConfirmed)
+                                onClicked: settingsStore.save(root.edits, root.keyIntent, secret.text, root.repairConfirmed)
                             }
                         }
                     }
-                }
-                Hint { Layout.fillWidth: true; text: settingsStore.message; visible: text.length > 0 && root.height >= 315 }
-                CheckBox { visible: settingsStore.needsRepair; checked: root.repairConfirmed; text: "使用当前表单修复并替换设置文件"; onClicked: root.repairConfirmed = checked }
-                Rectangle { Layout.fillWidth: true; implicitHeight: 1; visible: root.showSaveBar; color: root.line }
-                RowLayout {
-                    Layout.fillWidth: true
-                    visible: root.showSaveBar
-                    Hint { Layout.fillWidth: true; Layout.minimumWidth: 0; text: settingsStore.saving ? "正在保存…" : Object.keys(root.edits).length || root.keyIntent !== "keep" ? "有未保存的更改" : "设置已保存" }
-                    Button { text: "放弃更改"; onClicked: root.reset() }
-                    Button { objectName: "saveSettings"; text: "保存"; highlighted: true; enabled: settingsStore.ready && !settingsStore.saving && (!settingsStore.needsRepair || root.repairConfirmed); onClicked: settingsStore.save(root.edits, root.keyIntent, secret.text, root.repairConfirmed) }
                 }
             }
         }

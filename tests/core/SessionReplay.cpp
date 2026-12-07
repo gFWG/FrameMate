@@ -97,7 +97,7 @@ void cloudRetryLimit()
         f.settings.cloudKey = "fixture";
         auto run = f.prepare();
         ScheduleRetry last{};
-        for (int i = 0; i < 6; ++i) {
+        for (int i = 0; i < 3; ++i) {
             const auto reason = i % 2 == 0 ? WaitReason::Network : WaitReason::Stream;
             f.effects.clear();
             f.send(Failed{run, reason});
@@ -129,16 +129,26 @@ void cloudRetryLimit()
         f.send(DesktopAvailable{true});
         f.send(Visibility{false});
         f.send(Visibility{true});
-        f.send(SettingsCommitted{1,1,f.settings,KeyEdit::Keep,false});
+        f.send(SettingsCommitted{1,1,f.settings});
         check(f.app.snapshot().wait == WaitReason::CloudRetryExhausted && f.count<PrepareRoute>() == 0 &&
               f.count<ScheduleRetry>() == 0, "automatic events cannot restart an exhausted route");
         f.send(SettingsCommitted{2,2,f.settings});
+        check(canRetryRecognition(f.app.snapshot()) && f.count<ScheduleRetry>() == 0,
+              "unchanged explicit save cannot retry");
+        f.send(Visibility{false});
+        check(!canRetryRecognition(f.app.snapshot()), "paused recognition cannot be retried");
+        f.send(RetryRecognition{});
+        check(!f.app.snapshot().run && f.count<ScheduleRetry>() == 0, "paused retry has no effect");
+        f.send(Visibility{true});
+        f.send(RetryRecognition{});
         last = std::get<ScheduleRetry>(f.effects.back());
         check(last.due == permitted && !f.app.snapshot().run, "manual retry still honors Retry-After");
+        f.send(RetryRecognition{});
+        check(f.count<ScheduleRetry>() == 1, "duplicate retry does not add a timer");
         f.now = permitted;
         f.send(RetryDue{last.session,last.token});
         auto next = f.app.snapshot().run;
-        check(next && *next != run, "explicit save starts a new attempt");
+        check(next && *next != run, "manual retry starts a new attempt");
         f.send(Failed{*next,WaitReason::Network});
         check(std::get<ScheduleRetry>(f.effects.back()).due - f.now <= 1s, "explicit retry resets cloud budget");
     }
@@ -283,6 +293,24 @@ void pauseAndDrain()
 
 void settingsAndRecovery()
 {
+    for (const auto route : {Route::CloudFile, Route::CloudRealtime}) {
+        for (const auto reason : {WaitReason::Credentials, WaitReason::Configuration,
+                                  WaitReason::AccountQuota, WaitReason::Proxy, WaitReason::Certificate}) {
+            Fixture retry;
+            retry.settings.route = route;
+            retry.settings.cloudKey = "fixture";
+            const auto old = retry.start();
+            retry.send(Failed{old, reason});
+            check(canRetryRecognition(retry.app.snapshot()), "cloud repair can be retried");
+            retry.send(RetryRecognition{});
+            retry.send(RetryRecognition{});
+            check(!retry.app.snapshot().run && !canRetryRecognition(retry.app.snapshot()),
+                  "retry waits for old owners and cannot be repeated");
+            retry.release(old);
+            check(retry.app.snapshot().run && retry.app.snapshot().run != old &&
+                  retry.count<PrepareRoute>() == 2, "manual retry prepares once after releases");
+        }
+    }
     for (const auto route : {Route::Local,Route::CloudFile,Route::CloudRealtime}) {
         Fixture active;
         active.settings.route=route;
@@ -293,6 +321,20 @@ void settingsAndRecovery()
         segmentation.endSilenceMs=750;
         active.send(SettingsCommitted{1,1,active.settings});
         check(active.count<CutAndDrain>() == 1, "active route's VAD interval switches session");
+    }
+    for (const auto route : {Route::CloudFile, Route::CloudRealtime}) {
+        Fixture changed;
+        changed.settings.route = route;
+        changed.settings.cloudKey = "fixture";
+        const auto run = changed.start();
+        changed.send(Failed{run, WaitReason::Configuration});
+        changed.release(run);
+        changed.send(SettingsCommitted{1,1,changed.settings});
+        check(canRetryRecognition(changed.app.snapshot()), "unchanged save retains repair state");
+        changed.settings.language = "en";
+        changed.send(SettingsCommitted{2,2,changed.settings});
+        check(changed.app.snapshot().run && changed.app.snapshot().run != run &&
+              changed.app.snapshot().language == "en", "changed configuration applies while stopped");
     }
     Fixture f;
     f.settings.route = Route::CloudFile;
@@ -306,15 +348,20 @@ void settingsAndRecovery()
     check(f.count<CutAndDrain>() == 0, "inactive route and inactive parameter do not switch");
     f.send(Failed{r,WaitReason::Credentials, f.now + 4s});
     f.release(r);
-    f.send(SettingsCommitted{2,2,f.settings,KeyEdit::Keep,false});
+    f.send(SettingsCommitted{2,2,f.settings});
     check(f.count<PrepareRoute>() == 1, "geometry cannot repair credentials");
     f.send(SettingsCommitted{3,3,f.settings});
+    check(canRetryRecognition(f.app.snapshot()) && f.count<ScheduleRetry>() == 0,
+          "unchanged explicit save leaves repair waiting");
+    f.send(RetryRecognition{});
     check(f.count<PrepareRoute>() == 1 && f.count<ScheduleRetry>() == 1, "explicit repair obeys cooldown");
     auto retry = std::get<ScheduleRetry>(f.effects.back());
     f.now += 4s;
     f.send(RetryDue{retry.session,retry.token});
     check(f.count<PrepareRoute>() == 2, "one repair after cooldown");
     f.send(ClearCredential{6});
+    check(!canRetryRecognition(f.app.snapshot()), "cleared credentials cannot be retried");
+    f.send(RetryRecognition{});
     f.send(SettingsCommitted{4,4,f.settings,KeyEdit::Set});
     f.send(SettingsCommitted{7,5,f.settings});
     check(!f.app.snapshot().hasCredential, "Clear masks older Set and newer Keep");

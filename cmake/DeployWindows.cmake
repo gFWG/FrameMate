@@ -30,7 +30,8 @@ endforeach()
 install(CODE "
     set(stage \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}\")
     execute_process(COMMAND \"$<TARGET_FILE:Qt6::windeployqt>\" --release --no-compiler-runtime
-        --no-translations --qmldir \"${PROJECT_SOURCE_DIR}/src/desktop/qml\" \"\${stage}/MyASR.exe\"
+        --no-translations --skip-plugin-types qmltooling
+        --qmldir \"${PROJECT_SOURCE_DIR}/src/desktop/qml\" \"\${stage}/MyASR.exe\"
         COMMAND_ERROR_IS_FATAL ANY)
     include(\"${PROJECT_SOURCE_DIR}/tests/package/VerifyStage.cmake\")
 ")

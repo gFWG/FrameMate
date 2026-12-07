@@ -117,8 +117,10 @@ bool OverlayWindow::initialize() {
     rootContext()->setContextProperty("desktop", &model_);
     rootContext()->setContextProperty("overlayHost", this);
     const QRect work = screen()->availableGeometry();
-    const int width = std::min(800,work.width());
-    setGeometry(work.x() + (work.width()-width)/2, work.bottom()-119, width, 120);
+    const int width = std::clamp(qRound(work.width() * 0.88), std::min(260, work.width()), work.width());
+    const int height = std::min(100, work.height());
+    const int gap = std::min(42, work.height() - height);
+    setGeometry(work.x() + (work.width() - width) / 2, work.bottom() - height - gap + 1, width, height);
     setSource(QUrl("qrc:/desktop/Overlay.qml"));
     if (status() != Ready) return false;
     captionTargets_[0].viewport = rootObject()->findChild<QQuickItem*>("mainPane");
@@ -194,10 +196,10 @@ void OverlayWindow::layout() {
     if (inSizeMove_ || !rootObject() || !screen()) return;
     const auto work = screen()->availableGeometry();
     const int w = std::clamp(width(), std::min(260,work.width()),work.width());
-    const int top = std::clamp(y(),work.top(),work.bottom()-std::min(120,work.height())+1);
+    const int top = std::clamp(y(),work.top(),work.bottom()-std::min(100,work.height())+1);
     const int available = work.bottom()-top+1;
     const int h = std::clamp(qCeil(rootObject()->property("desiredHeight").toDouble()),
-                             std::min(120,available),available);
+                             std::min(100,available),available);
     const QRect next(std::clamp(x(),work.left(),work.right()-w+1),
                      top,w,h);
     if (geometry()!=next) setGeometry(next);
@@ -221,6 +223,21 @@ void OverlayWindow::restoreGeometry(const core::Geometry& g) {
     const int gap = int(std::clamp(g.bottomGapDip,0.,double(std::max(0,work.height()-height()))));
     setGeometry(work.x()+left,work.bottom()-gap-height()+1,w,height());
     layoutLater();
+}
+void OverlayWindow::presentCaptionMenu(QQuickItem* content, QSizeF implicitSize) {
+    auto* menu = content ? content->window() : nullptr;
+    if (!menu || menu->transientParent() != this) return;
+    // Qt 6.8 can shrink the popup's native window when placing it on a
+    // different-DPI monitor. Reapply the content's size after placement.
+    const auto work = menu->screen()->availableGeometry();
+    const auto size = QSize(qCeil(implicitSize.width()), qCeil(implicitSize.height())).boundedTo(work.size());
+    const int x = std::clamp(menu->x(), work.x(), work.x() + work.width() - size.width());
+    const int y = std::clamp(menu->y(), work.y(), work.y() + work.height() - size.height());
+    menu->setGeometry(QRect(QPoint(x, y), size));
+    // Keep Qt's popup lifetime intact while placing it above our nonactivating overlay.
+    const auto hwnd = reinterpret_cast<HWND>(menu->winId());
+    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_NOACTIVATE);
+    SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 }
 bool OverlayWindow::event(QEvent* e) {
     if (e->type() == QEvent::Wheel && scrollWordTip(*static_cast<QWheelEvent*>(e))) return true;

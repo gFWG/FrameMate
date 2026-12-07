@@ -78,8 +78,9 @@ qt_add_resources(myasr_desktop desktop_qml
     FILES src/desktop/qml/Overlay.qml src/desktop/qml/CaptionSurface.qml
           src/desktop/qml/SettingsEntry.qml src/desktop/qml/Settings.qml
           src/desktop/qml/PreviewBackdrop.qml src/desktop/qml/images/caption-landscape.jpg
+          src/desktop/qml/images/myasr.ico
 )
-qt_add_executable(MyASR WIN32 src/desktop/main.cpp src/desktop/PackageCheck.cpp)
+qt_add_executable(MyASR WIN32 src/desktop/main.cpp src/desktop/PackageCheck.cpp src/desktop/MyASR.rc)
 add_library(myasr_runtime STATIC src/desktop/AppRuntime.cpp src/resources/Diagnostics.cpp)
 target_link_libraries(myasr_runtime PUBLIC myasr_desktop PRIVATE Qt6::Network)
 target_compile_options(myasr_runtime PRIVATE /utf-8 /permissive-)

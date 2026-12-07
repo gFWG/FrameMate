@@ -2,6 +2,7 @@
 #include "desktop/DesktopViewModel.h"
 #include "desktop/WordHitTest.h"
 #include <array>
+#include <QQuickItem>
 #include <QQuickView>
 #include <QTimer>
 
@@ -19,6 +20,7 @@ public:
     void restoreGeometry(const core::Geometry&);
     Q_INVOKABLE void layoutLater();
     Q_INVOKABLE void invalidateWordHover();
+    Q_INVOKABLE void presentCaptionMenu(QQuickItem* content, QSizeF implicitSize);
     QVariantMap wordTip() const { return wordTip_; }
     void clearWordHover();
     Q_INVOKABLE void moveOverlay() { startSystemMove(); }

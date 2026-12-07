@@ -290,13 +290,13 @@ void backoff() {
     settings.cloudKey = "test";
     app.dispatch(SettingsLoaded{settings});
     app.dispatch(DesktopAvailable{true});
-    for (int attempt = 0; attempt <= 6; ++attempt) {
+    for (int attempt = 0; attempt <= 3; ++attempt) {
         auto run = *app.snapshot().run;
         app.dispatch(EndpointReady{run, {1, 16000, 1, SampleEncoding::Float, 32, 32, 0, 4}});
         app.dispatch(ProcessorReady{run});
         app.dispatch(RouteReady{run});
         app.dispatch(Started{run});
-        if (attempt == 6) {
+        if (attempt == 3) {
             check(app.inbox().publish(Open{{run, 1}, {1, 16000, 0}, "ja"}), "open on last retry");
             check(app.inbox().publish(Final{{run, 1}, {1, 16000, 0, 1}, "ok"}), "final on last retry");
             app.consumeBatch();
@@ -304,7 +304,7 @@ void backoff() {
         auto effects = app.dispatch(Failed{run, WaitReason::Network});
         auto timer = std::get<ScheduleRetry>(effects.back());
         auto wait = timer.due - now;
-        int ceiling = attempt == 6 ? 1 : std::min(30, 1 << attempt);
+        int ceiling = attempt == 3 ? 1 : std::min(30, 1 << attempt);
         check(wait <= std::chrono::seconds(ceiling) &&
                   wait >= std::chrono::milliseconds(ceiling * 800),
               "retry budget");
@@ -340,16 +340,20 @@ void repairAcrossWake() {
         for (auto owner : {Owner::Endpoint, Owner::Processor})
             f.app.dispatch(Released{f.run, owner});
         f.until([&] { return f.app.snapshot().outstandingOwners == 0; });
-        f.apply(f.app.dispatch(SettingsCommitted{1, 1, f.settings, KeyEdit::Keep, false}));
+        f.apply(f.app.dispatch(SettingsCommitted{1, 1, f.settings}));
         f.apply(f.app.dispatch(DesktopAvailable{true}));
         f.apply(f.app.dispatch(Visibility{true})); // duplicate intent
         check(!f.app.snapshot().run && f.app.snapshot().wait == WaitReason::Credentials && !f.retry,
               "automatic wake cleared manual repair");
+        f.apply(f.app.dispatch(SettingsCommitted{2, 2, f.settings}));
+        check(!f.app.snapshot().run && canRetryRecognition(f.app.snapshot()),
+              "unchanged save cannot retry repair");
         if (delivery == Delivery::Pending) {
             f.apply(f.app.dispatch(Visibility{false}));
             f.apply(f.app.dispatch(Visibility{true}));
-        } else
-            f.apply(f.app.dispatch(SettingsCommitted{2, 2, f.settings, KeyEdit::Keep, true}));
+        } else {
+            f.apply(f.app.dispatch(RetryRecognition{}));
+        }
         check(f.app.snapshot().run && f.app.snapshot().run != f.run && f.wire.starts == 1,
               "explicit repair did not prepare once");
     }
@@ -432,7 +436,7 @@ void failureIngress(WaitReason reason, ResponseEnd end = ResponseEnd::Eof) {
           "matching final HTTP receipt lost before automatic unlock");
     if (reason != WaitReason::Network) {
         check(!f.retry, "definitive failure retried automatically");
-        f.apply(f.app.dispatch(SettingsCommitted{1, 1, f.settings, KeyEdit::Keep, true}));
+        f.apply(f.app.dispatch(RetryRecognition{}));
     }
     if (!tls) {
         check(!f.app.snapshot().run && f.retry && f.retry->due == TimePoint{} + 180s,

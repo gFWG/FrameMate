@@ -11,6 +11,7 @@
 #include <QEventLoop>
 #include <QPointer>
 #include <QGuiApplication>
+#include <QIcon>
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QStyleHints>
@@ -120,6 +121,7 @@ struct AppComposition::Impl {
         case DesktopViewModel::Live: app.dispatch(ReturnToLive{}); break;
         case DesktopViewModel::ToggleVisible: app.dispatch(Visibility{!controller.snapshot().visible}); break;
         case DesktopViewModel::Quit: app.dispatch(Exit{}); break;
+        case DesktopViewModel::Retry: app.dispatch(RetryRecognition{}); break;
         case DesktopViewModel::Settings:
             if (!settings) {
                 auto window = std::make_unique<QQuickView>();
@@ -129,7 +131,9 @@ struct AppComposition::Impl {
                 window->resize(420,180);
                 settings = std::move(window);
             }
-            settings->showNormal();
+            if (settings->windowStates().testFlag(Qt::WindowMinimized))
+                settings->setWindowStates(settings->windowStates() & ~Qt::WindowMinimized);
+            settings->show();
             settings->raise();
             settings->requestActivate();
             break;
@@ -357,6 +361,7 @@ AppComposition::AppComposition(WorkerDispatch workers,Clock clock,DesktopQuery q
                                lexicon::LexiconAnalyze analyze) {
     static const bool registered = []{
         initDesktopResources();
+        QGuiApplication::setWindowIcon(QIcon(QStringLiteral(":/desktop/images/myasr.ico")));
         QQuickStyle::setStyle("FluentWinUI3");
         auto uiFont = QGuiApplication::font();
         uiFont.setFamilies({QStringLiteral("Segoe UI Variable Text"), QStringLiteral("Segoe UI"),
@@ -372,6 +377,12 @@ AppComposition::AppComposition(WorkerDispatch workers,Clock clock,DesktopQuery q
     impl_->overlay.installEventFilter(this);
 }
 bool AppComposition::eventFilter(QObject* watched, QEvent* event) {
+    if (event->type() == QEvent::Close && watched == impl_->settings.get() && !impl_->closing) {
+        // The tray can reopen the same workbench with its current window placement.
+        event->ignore();
+        impl_->settings->hide();
+        return true;
+    }
     // Closing just the overlay pauses recognition. Explicit Exit removes this policy.
     if (event->type() == QEvent::Close && watched == &impl_->overlay) {
         event->ignore();
@@ -450,7 +461,10 @@ void AppComposition::setDictionaryIndex(DictVersion version,
     impl_->model.setDictionary(version, impl_->dictionary);
 }
 QString AppComposition::tokenizerIssue() const { return impl_->tokenizerIssue; }
-void AppComposition::setSettingsWindow(std::unique_ptr<QWindow> window) { impl_->settings = std::move(window); }
+void AppComposition::setSettingsWindow(std::unique_ptr<QWindow> window) {
+    if (window) window->installEventFilter(this);
+    impl_->settings = std::move(window);
+}
 void AppComposition::setFinalCleanup(std::function<void()> cleanup) { impl_->finalCleanup=std::move(cleanup); }
 void AppComposition::setCanFinish(std::function<bool()> predicate) { impl_->canFinish = std::move(predicate); }
 bool AppComposition::finished() const {

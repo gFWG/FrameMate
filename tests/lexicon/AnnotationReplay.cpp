@@ -368,12 +368,23 @@ private slots:
             QVERIFY(QRectF(0,0,window.width(),window.height()).contains(local));
             QTest::mouseMove(&window, local.toPoint());
         };
-        QTRY_COMPARE(window.height(), std::max(120, qCeil(window.rootObject()->property("desiredHeight").toDouble())));
+        QTRY_COMPARE(window.height(), std::max(100, qCeil(window.rootObject()->property("desiredHeight").toDouble())));
         move(main, 3);
         QVERIFY(tip().isEmpty());
         release.release();
         QTRY_COMPARE(tip().value("definition").toString(), QString("cat"));
         QCOMPARE(tip().value("begin16").toInt(), 3);
+        const auto* marked = main->property("textDocument").value<QQuickTextDocument*>()->textDocument();
+        const auto hasMark = [&](int position) {
+            const auto block = marked->findBlock(position);
+            const auto offset = position - block.position();
+            for (const auto& range : block.layout()->formats())
+                if (offset >= range.start && offset < range.start + range.length &&
+                    range.format.underlineStyle() == QTextCharFormat::DotLine) return true;
+            return false;
+        };
+        QTRY_VERIFY(hasMark(3) && hasMark(5) && hasMark(7));
+        QVERIFY(!hasMark(2) && !hasMark(4));
         move(main, 4);
         QTRY_VERIFY(tip().isEmpty());
 
@@ -483,7 +494,7 @@ private slots:
         QVERIFY(main && pane && tip);
         QTRY_COMPARE(window.rootObject()->width(), 410.);
         QTRY_COMPARE(main->property("text").toString(), QString("猫 空"));
-        QTRY_COMPARE(window.height(), std::max(120, qCeil(window.rootObject()->property("desiredHeight").toDouble())));
+        QTRY_COMPARE(window.height(), std::max(100, qCeil(window.rootObject()->property("desiredHeight").toDouble())));
         const auto* quick = main->property("textDocument").value<QQuickTextDocument*>();
         QVERIFY(quick && quick->textDocument());
         auto* document = quick->textDocument();

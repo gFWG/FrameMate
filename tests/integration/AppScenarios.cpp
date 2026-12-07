@@ -533,7 +533,7 @@ private slots:
             emit network->reachabilityChanged(online?State::Online:State::Disconnected);
         };
         notify(true); f.run(Route::CloudRealtime);
-        for(int i=1;i<=5;++i) {
+        for(int i=1;i<=2;++i) {
             f.wire->disconnectSocket();
             QTRY_COMPARE(f.app().snapshot().wait,WaitReason::Network);
             QTRY_COMPARE(f.app().snapshot().outstandingOwners,size_t(0));
@@ -544,19 +544,19 @@ private slots:
             QCOMPARE(f.wire->sockets,i+1);
         }
         f.wire->disconnectSocket(); QTRY_COMPARE(f.app().snapshot().wait,WaitReason::Network);
-        notify(true); QTest::qWait(40); QCOMPARE(f.wire->sockets,6);
-        notify(false); notify(true); notify(true); f.running(); QCOMPARE(f.wire->sockets,7);
+        notify(true); QTest::qWait(40); QCOMPARE(f.wire->sockets,3);
+        notify(false); notify(true); notify(true); f.running(); QCOMPARE(f.wire->sockets,4);
         offsetSeconds+=31; // A stable connection replenishes the exhausted budget.
         auto cooldown=now()+450ms;
         f.app().inbox().observeRetryAfter(f.device.run,cooldown); f.wire->disconnectSocket();
         QTRY_COMPARE(f.app().snapshot().wait,WaitReason::Network);
         notify(false); notify(true); notify(true);
-        QTest::qWait(50); QCOMPARE(f.wire->sockets,7);
-        f.running(); QVERIFY(now()>=cooldown); QCOMPARE(f.wire->sockets,8);
+        QTest::qWait(50); QCOMPARE(f.wire->sockets,4);
+        f.running(); QVERIFY(now()>=cooldown); QCOMPARE(f.wire->sockets,5);
         f.app().dispatch(Visibility{false});
-        notify(false);notify(true);QTest::qWait(30);QCOMPARE(f.wire->sockets,8);
-        f.finish();notify(false);notify(true);QCOMPARE(f.wire->sockets,8);
-        outcome("networkRestoration",{{"sockets",f.wire->sockets},{"pausedOrExitingRequests",f.wire->sockets-8}});
+        notify(false);notify(true);QTest::qWait(30);QCOMPARE(f.wire->sockets,5);
+        f.finish();notify(false);notify(true);QCOMPARE(f.wire->sockets,5);
+        outcome("networkRestoration",{{"sockets",f.wire->sockets},{"pausedOrExitingRequests",f.wire->sockets-5}});
     }
     void handleBinding_data() {
         QTest::addColumn<bool>("denyBoth");

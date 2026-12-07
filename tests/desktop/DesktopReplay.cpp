@@ -16,22 +16,100 @@ class DesktopReplay : public QObject {
 public:
     bool foregroundUnavailable = false;
 private slots:
+    void menuExit_data() {
+        QTest::addColumn<bool>("toolbar");
+        QTest::addColumn<int>("screenIndex");
+        const auto screens = QGuiApplication::screens();
+        for (int i = 0; i < screens.size(); ++i) {
+            for (const bool toolbar : {false, true}) {
+                const auto name = QString("screen-%1-%2").arg(i).arg(toolbar ? "toolbar" : "right-click").toUtf8();
+                QTest::newRow(name.constData()) << toolbar << i;
+            }
+        }
+    }
     void menuExit() {
+        QFETCH(bool, toolbar);
+        QFETCH(int, screenIndex);
+        const auto screens = QGuiApplication::screens();
+        QVERIFY(screenIndex >= 0 && screenIndex < screens.size());
+        auto* targetScreen = screens.at(screenIndex);
+        QTest::failOnWarning(QRegularExpression(".*External WM_DESTROY.*"));
         AppComposition app({},std::chrono::steady_clock::now,[]{ return false; });
         bool cleanupDone = false;
         app.setCanFinish([&]{ return cleanupDone; });
         QSignalSpy finished(&app,&AppComposition::shutdownFinished);
-        QVERIFY(app.start());
+        QVERIFY(app.start(false));
         auto& overlay = app.overlay();
+        SessionSettings config;
+        config.display.geometry = Geometry{targetScreen->name().toStdString(), 20, 16, 420};
+        app.inbox().post(SettingsLoaded{config});
+        QTRY_VERIFY(app.snapshot().loaded);
+        QTRY_COMPARE(overlay.screen(), targetScreen);
         QVERIFY(!overlay.close());
         QVERIFY(!app.snapshot().visible);
         app.dispatch(Visibility{true});
         QTRY_VERIFY(overlay.isExposed());
-        QTest::mouseClick(&overlay, Qt::RightButton, {}, QPoint(18,18));
+        QCOMPARE(overlay.screen(), targetScreen);
+        if (toolbar) {
+            auto* button = overlay.rootObject()->findChild<QQuickItem*>("captionMenuButton");
+            QVERIFY(button);
+            const auto point = button->mapToScene(button->boundingRect().center()).toPoint();
+            QTest::mouseMove(&overlay, point);
+            QTRY_VERIFY(button->isVisible());
+            QTest::mouseClick(&overlay, Qt::LeftButton, {}, point);
+        } else {
+            QTest::mouseClick(&overlay, Qt::RightButton, {}, QPoint(overlay.width() - 8, overlay.height() - 8));
+        }
         auto* quit = overlay.rootObject()->findChild<QQuickItem*>("quitMenuItem");
         QVERIFY(quit);
-        QTRY_VERIFY(quit->isVisible() && quit->window() == &overlay);
-        QTest::mouseClick(&overlay, Qt::LeftButton, {}, quit->mapToScene(quit->boundingRect().center()).toPoint());
+        QTRY_VERIFY(quit->isVisible() && quit->window() && quit->window() != &overlay);
+        auto* menuWindow = quit->window();
+        QTRY_VERIFY(menuWindow->isExposed());
+        QCOMPARE(menuWindow->screen(), targetScreen);
+        {
+            const auto menuHwnd = reinterpret_cast<HWND>(menuWindow->winId());
+            const auto overlayHwnd = reinterpret_cast<HWND>(overlay.winId());
+            const auto monitor = MonitorFromWindow(overlayHwnd, MONITOR_DEFAULTTONULL);
+            QVERIFY(monitor);
+            QCOMPARE(MonitorFromWindow(menuHwnd, MONITOR_DEFAULTTONULL), monitor);
+            RECT client{};
+            QVERIFY(GetClientRect(menuHwnd, &client));
+            QCOMPARE(menuWindow->transientParent(), &overlay);
+            QVERIFY(GetWindowLongPtrW(menuHwnd, GWL_EXSTYLE) & WS_EX_TOPMOST);
+            QVERIFY(GetWindowLongPtrW(menuHwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE);
+            for (const auto* name : {"hideMenuItem", "settingsMenuItem", "quitMenuItem"}) {
+                auto* item = overlay.rootObject()->findChild<QQuickItem*>(name);
+                QVERIFY(item);
+                QVERIFY(item->isVisible());
+                const auto itemRect = QRectF(item->mapToScene(QPointF()), item->size());
+                const auto scale = menuWindow->devicePixelRatio();
+                QVERIFY2(itemRect.left() * scale >= client.left && itemRect.top() * scale >= client.top &&
+                         itemRect.right() * scale <= client.right && itemRect.bottom() * scale <= client.bottom, name);
+                for (const qreal y : {item->height() / 2, item->height() - 2}) {
+                    const QPointF position = item->mapToScene(QPointF(item->width() / 2, y));
+                    POINT point{qRound(position.x() * scale), qRound(position.y() * scale)};
+                    QVERIFY(ClientToScreen(menuHwnd, &point));
+                    const auto hit = WindowFromPoint(point);
+                    QVERIFY2(hit == menuHwnd || IsChild(menuHwnd, hit), name);
+                }
+            }
+        }
+        if (!toolbar) QVERIFY(menuWindow->geometry().intersects(overlay.geometry()));
+        const auto screenshots = qEnvironmentVariable("MYASR_UI_SCREENSHOTS");
+        if (!screenshots.isEmpty()) {
+            // Capture the composed desktop pixels so a topmost overlay cannot mask a broken menu in this check.
+            QTest::qWait(100);
+            auto* screen = menuWindow->screen();
+            const auto rect = menuWindow->geometry().translated(-screen->geometry().topLeft());
+            QVERIFY(screen->grabWindow(0, rect.x(), rect.y(), rect.width(), rect.height())
+                        .save(QDir(screenshots).filePath(QString("overlay-menu-screen-%1-%2.png")
+                            .arg(screenIndex).arg(toolbar ? "toolbar" : "right-click"))));
+        }
+        QVERIFY(menuWindow->isVisible());
+        const auto quitRect = QRectF(quit->mapToScene(QPointF()), quit->size());
+        QVERIFY(QRectF(QPointF(), menuWindow->size()).contains(quitRect));
+        QVERIFY(menuWindow->screen()->availableGeometry().contains(menuWindow->geometry()));
+        QTest::mouseClick(menuWindow, Qt::LeftButton, {}, quitRect.center().toPoint());
         QTRY_COMPARE(app.snapshot().phase, Phase::Exiting);
         QVERIFY(!overlay.isVisible());
         QCOMPARE(finished.size(), 0);
@@ -97,7 +175,7 @@ private slots:
         QTRY_COMPARE(app.snapshot().wait, WaitReason::MediaFoundation);
         auto* status = app.overlay().rootObject()->findChild<QQuickItem*>("overlayStatus");
         QVERIFY(status);
-        QCOMPARE(status->property("color").value<QColor>(), QColor("#ed6a68"));
+        QCOMPARE(status->property("color").value<QColor>(), QColor("#ff8179"));
         const auto children = app.overlay().rootObject()->findChildren<QQuickItem*>();
         QVERIFY(std::any_of(children.begin(), children.end(), [](const QQuickItem* item) {
             return item->isVisible() && item->property("text").toString().contains(QStringLiteral("修复媒体组件"));
@@ -126,25 +204,25 @@ private slots:
         QCOMPARE(status->property("text").toString(), QStringLiteral("正在准备"));
         app.dispatch(Failed{*app.snapshot().run,WaitReason::Credentials});
         QCOMPARE(status->property("text").toString(), QStringLiteral("检查密钥"));
-        QCOMPARE(dot->property("color").value<QColor>(), QColor("#ed6a68"));
+        QCOMPARE(dot->property("color").value<QColor>(), QColor("#ff8179"));
         QTRY_COMPARE(app.snapshot().outstandingOwners, size_t(0));
         QCOMPARE(prepares, 1);
 
         settings.cloudKey = "replacement";
         app.dispatch(SettingsCommitted{1,1,settings,KeyEdit::Set});
-        for (int i = 0; i <= 6; ++i) {
+        for (int i = 0; i <= 3; ++i) {
             QVERIFY(app.snapshot().run);
             app.dispatch(Failed{*app.snapshot().run,WaitReason::Network});
             QTRY_COMPARE(app.snapshot().outstandingOwners, size_t(0));
-            if (i < 6) {
+            if (i < 3) {
                 QCOMPARE(status->property("text").toString(), QStringLiteral("重连中"));
-                QCOMPARE(dot->property("color").value<QColor>(), QColor("#e7ad4b"));
+                QCOMPARE(dot->property("color").value<QColor>(), QColor("#f2bc66"));
                 app.dispatch(ConditionChanged{WaitReason::Network});
             }
         }
         QCOMPARE(status->property("text").toString(), QStringLiteral("重连已停止"));
-        QCOMPARE(dot->property("color").value<QColor>(), QColor("#ed6a68"));
-        QCOMPARE(prepares, 8);
+        QCOMPARE(dot->property("color").value<QColor>(), QColor("#ff8179"));
+        QCOMPARE(prepares, 5);
         app.dispatch(Exit{});
     }
     void review() { runReview(false); }
@@ -214,7 +292,7 @@ private:
         QCOMPARE(indicator->property("text").toString(), deviceName);
         auto* dot = app.overlay().rootObject()->findChild<QQuickItem*>("statusDot");
         QVERIFY(dot);
-        QCOMPARE(dot->property("color").value<QColor>(), QColor("#45c77a"));
+        QCOMPARE(dot->property("color").value<QColor>(), QColor("#7ce5a1"));
         const auto normalWidth = app.overlay().width();
         app.overlay().resize(260, app.overlay().height());
         QTRY_VERIFY(indicator->property("truncated").toBool());

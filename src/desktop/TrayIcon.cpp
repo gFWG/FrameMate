@@ -1,4 +1,6 @@
 #include "desktop/TrayIcon.h"
+#include <QGuiApplication>
+#include <QIcon>
 #include <windowsx.h>
 #include <strsafe.h>
 using namespace myasr::desktop;
@@ -35,7 +37,8 @@ bool TrayIcon::initialize() {
     hwnd_ = CreateWindowExW(WS_EX_TOOLWINDOW,className,L"MyASR",WS_POPUP,
                             0,0,0,0,nullptr,nullptr,wc.hInstance,this);
     if (!hwnd_) return false;
-    icon_ = CopyIcon(LoadIconW(nullptr,MAKEINTRESOURCEW(32512)));
+    const auto size = QSize(GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
+    icon_ = QGuiApplication::windowIcon().pixmap(size).toImage().toHICON();
     data_.cbSize = sizeof(data_);
     data_.hWnd = hwnd_;
     data_.uID = 1;

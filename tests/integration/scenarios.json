@@ -87,12 +87,12 @@
   "networkRestoration": {
     "initial": "realtime; production Qt reachability signal, injected in process",
     "events": [
-      "five retry tokens expire; sixth failure waits for the last automatic retry",
+      "two retry tokens expire; third failure waits for the last automatic retry",
       "duplicate online, offline/online, duplicate online; stable connection restores retry budget",
       "next failure has Retry-After, repeat transition; repeat during pause and after Exit"
     ],
     "expected": {
-      "sockets": 8,
+      "sockets": 5,
       "pausedOrExitingRequests": 0
     }
   },

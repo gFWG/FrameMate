@@ -24,6 +24,12 @@ struct SessionSnapshot {
     DisplaySettings display;
 };
 
+inline bool canRetryRecognition(const SessionSnapshot& state) {
+    return state.phase == Phase::Waiting && !state.run && !state.pendingTarget &&
+           state.route != Route::Local && state.hasCredential &&
+           (requiresCloudRepair(state.wait) || state.wait == WaitReason::CloudRetryExhausted);
+}
+
 // Single UI-thread writer. Workers keep the inbox alive through their final Released.
 class SessionController {
 public:

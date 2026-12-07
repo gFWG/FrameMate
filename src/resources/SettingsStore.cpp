@@ -5,6 +5,8 @@
 #include "desktop/DesktopViewModel.h"
 #include "lexicon/VocabularyIndex.h"
 #include <QCoreApplication>
+#include <QGuiApplication>
+#include <QScreen>
 #include <algorithm>
 
 #include <QDir>
@@ -26,7 +28,6 @@ struct SettingsEdit {
     QVariantMap changes;
     KeyEdit intent;
     QString key;
-    bool explicitSave;
 };
 // Normalize owned fields and retain extensions in recognized settings objects.
 QString readSettings(const QString& path,QJsonObject& disk) {
@@ -162,7 +163,7 @@ struct SettingsStore::Impl {
             app.dispatch(ClearCredential{id});
         }
         QMetaObject::invokeMethod(worker,[this,edit=SettingsEdit{id,std::move(changes),intent,
-                                                               std::move(key),explicitSave}]{
+                                                               std::move(key)}]{
             write(edit);
         });
         emit store.changed();
@@ -235,7 +236,7 @@ struct SettingsStore::Impl {
             app.inbox().post(SettingsLoaded{saved});
             publishInitial=false;
         }
-        app.inbox().post(SettingsCommitted{edit.id,++revision,std::move(saved),edit.intent,edit.explicitSave,version});
+        app.inbox().post(SettingsCommitted{edit.id,++revision,std::move(saved),edit.intent,version});
     }
 };
 
@@ -344,8 +345,15 @@ bool SettingsStore::installForm(ModelStore* models) {
     window->setSource(QUrl("qrc:/desktop/Settings.qml"));
     if(window->status()!=QQuickView::Ready) return false;
     d->formInstalled=true;
-    window->resize(980,680);
-    window->setMinimumSize({480,400});
+    // QScreen geometry and QWindow sizes are both in device-independent pixels.
+    // Leave room for the title bar and taskbar on smaller displays.
+    const auto* screen = window->screen();
+    const QSize available = screen ? screen->availableGeometry().size() : QSize(1245, 890);
+    const QSize initial(std::min(1120, std::max(1, available.width() * 9 / 10)),
+                        std::min(800, std::max(1, available.height() * 9 / 10)));
+    window->setMinimumSize({std::min(480, initial.width()), std::min(400, initial.height())});
+    window->create();
+    window->resize(initial);
     d->app.setSettingsWindow(std::move(window));
     return true;
 }
@@ -366,7 +374,7 @@ QString SettingsStore::message() const {
     const auto state=d->app.snapshot();
     if(!d->didSave) {
         if(!state.loaded) return QStringLiteral("正在读取设置");
-        return desktop::sessionStatus(state)+" · "+QString::fromStdString(state.model);
+        return {};
     }
     if(state.phase==Phase::Waiting) return QStringLiteral("已保存，等待就绪。")+
         desktop::sessionStatus(state);

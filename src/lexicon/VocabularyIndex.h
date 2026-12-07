@@ -22,6 +22,7 @@ public:
     static std::shared_ptr<const VocabularyIndex> read(QFile& openFile, QString& error);
     const VocabularyEntry* byId(quint64 id) const;
     const VocabularyEntry* find(const QString& lemma, const QString& reading) const;
+    const VocabularyEntry* first() const { return rows_.empty() ? nullptr : &rows_.front(); }
     qsizetype records() const { return qsizetype(rows_.size()); }
     qsizetype lemmas() const { return byLemma_.size(); }
     qsizetype emptyDefinitions() const { return emptyDefinitions_; }

@@ -1,6 +1,8 @@
 #pragma once
 #include "core/SessionController.h"
+#include "desktop/WordHitTest.h"
 #include <QObject>
+#include <QQuickTextDocument>
 #include <QVariantList>
 #include <QVariantMap>
 #include <memory>
@@ -19,7 +21,10 @@ public:
     void refreshHistory(const core::HistoryStore&);
     void setDictionary(core::DictVersion, std::shared_ptr<const lexicon::VocabularyIndex>);
     Q_INVOKABLE QVariantMap wordAt(bool preview, const QString& original, int position) const;
-    enum Command { Previous = 1, Next, Live, ToggleVisible, Settings, Quit };
+    Q_INVOKABLE QVariantMap wordAtPoint(bool preview, const QString& original, QObject* textItem, QPointF point);
+    Q_INVOKABLE void markLookupWords(QQuickTextDocument* document, bool preview);
+    Q_INVOKABLE QVariantMap dictionarySample() const;
+    enum Command { Previous = 1, Next, Live, ToggleVisible, Settings, Quit, Retry };
     Q_ENUM(Command)
     Q_INVOKABLE void command(int action) { emit requested(static_cast<Command>(action)); }
     Q_INVOKABLE void selectHistory(const QString& id);
@@ -36,5 +41,6 @@ private:
     core::DictVersion dictionaryVersion_;
     std::shared_ptr<const lexicon::VocabularyIndex> dictionary_;
     std::optional<core::CaptionLine> main_, preview_;
+    WordHitTest workbenchHit_[2];
 };
 }

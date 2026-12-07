@@ -4,12 +4,62 @@
 #include <QColor>
 #include <QFont>
 #include <QGuiApplication>
+#include <QQuickTextDocument>
 #include <QStyleHints>
+#include <QSyntaxHighlighter>
+#include <QTextBlock>
 #include <windows.h>
 using namespace myasr::desktop;
 using namespace myasr::core;
 
 namespace {
+class LookupUnderlines final : public QSyntaxHighlighter {
+public:
+    using QSyntaxHighlighter::QSyntaxHighlighter;
+
+    void update(const CaptionLine* line) {
+        const bool hadMarks = !spans_.empty();
+        spans_.clear();
+        if (line && line->annotation && !line->annotation->spans.empty()) {
+            const auto source = QString::fromStdString(line->text);
+            qsizetype cursor = 0, removed = 0;
+            // QTextDocument represents each CRLF as one paragraph separator.
+            const auto documentOffset = [&](qsizetype offset) {
+                while (cursor < offset) {
+                    if (source.at(cursor) == '\r' && cursor + 1 < source.size() && source.at(cursor + 1) == '\n')
+                        ++removed;
+                    ++cursor;
+                }
+                return int(offset - removed);
+            };
+            for (const auto& word : line->annotation->spans) {
+                if (word.begin16 < cursor || word.end16 <= word.begin16 || word.end16 > source.size())
+                    continue;
+                const int begin = documentOffset(word.begin16);
+                spans_.emplace_back(begin, documentOffset(word.end16));
+            }
+        }
+        if (hadMarks || !spans_.empty()) rehighlight();
+    }
+
+protected:
+    void highlightBlock(const QString& text) override {
+        const int start = currentBlock().position();
+        const int end = start + int(text.size());
+        auto word = std::lower_bound(spans_.begin(), spans_.end(), start,
+            [](const auto& range, int position) { return range.second <= position; });
+        QTextCharFormat underline;
+        underline.setUnderlineStyle(QTextCharFormat::DotLine);
+        for (; word != spans_.end() && word->first < end; ++word) {
+            const int first = std::max(start, word->first);
+            setFormat(first - start, std::min(end, word->second) - first, underline);
+        }
+    }
+
+private:
+    std::vector<std::pair<int, int>> spans_;
+};
+
 bool showFileSizeIssue(const SessionSnapshot& s) {
     return s.fileSizeIssue && (s.phase == Phase::Running ||
         (s.phase == Phase::Waiting && s.wait == WaitReason::Configuration));
@@ -36,7 +86,7 @@ QString phaseStatus(const SessionSnapshot& s) {
         case WaitReason::Endpoint: return QStringLiteral("等待播放设备");
         case WaitReason::Network: return QStringLiteral("等待网络重连");
         case WaitReason::CloudRetryExhausted:
-            return QStringLiteral("云端重连已停止。请检查网络或云端服务，然后在设置中点击“保存”重试");
+            return QStringLiteral("云端重连已停止。请检查网络或云端服务后重试。");
         case WaitReason::Model: return QStringLiteral("请在设置中检查模型");
         case WaitReason::AccountQuota: return QStringLiteral("请检查云账户额度或账单");
         case WaitReason::Proxy: return QStringLiteral("请检查系统代理认证");
@@ -61,6 +111,43 @@ QString route(Route value) {
     }
     return {};
 }
+QVariantMap workbenchNotice(const SessionSnapshot& s, bool repair) {
+    const auto withSettings = [](const QString& text, const QString& action, bool error) -> QVariantMap {
+        return {{"text", text}, {"action", action}, {"page", 2}, {"error", error}};
+    };
+    if (repair)
+        return withSettings(QStringLiteral("设置文件无法读取，请检查设置并保存。"), QStringLiteral("修复设置"), true);
+    if (s.phase == Phase::Paused) {
+        if (!s.visible) return {{"text", QStringLiteral("浮窗已隐藏，音频采集已暂停。")}};
+        if (!s.desktopAvailable) return {{"text", QStringLiteral("桌面不可用，音频采集已暂停。")}};
+    }
+    if (showFileSizeIssue(s))
+        return withSettings(phaseStatus(s), QStringLiteral("调整断句"), true);
+    if (s.phase != Phase::Waiting) return {};
+    switch (s.wait) {
+    case WaitReason::Endpoint:
+        return {{"text", QStringLiteral("默认播放设备不可用，设备恢复后将继续识别。")}};
+    case WaitReason::Model:
+        return withSettings(QStringLiteral("所选模型不可用，请检查或下载模型。"), QStringLiteral("管理模型"), false);
+    case WaitReason::Credentials:
+        return withSettings(QStringLiteral("云端识别需要可用的密钥。"), QStringLiteral("检查密钥"), true);
+    case WaitReason::Configuration:
+        return withSettings(QStringLiteral("识别配置不可用，请检查设置。"), QStringLiteral("检查设置"), true);
+    case WaitReason::Network:
+        return {{"text", QStringLiteral("网络连接中断，正在自动重试。")}};
+    case WaitReason::CloudRetryExhausted:
+        return {{"text", phaseStatus(s)}, {"error", true}};
+    case WaitReason::Stream:
+        return {{"text", phaseStatus(s)}};
+    case WaitReason::AccountQuota:
+    case WaitReason::Proxy:
+    case WaitReason::Certificate:
+    case WaitReason::MediaFoundation:
+        return {{"text", phaseStatus(s)}, {"error", true}};
+    default:
+        return {};
+    }
+}
 }
 QString myasr::desktop::sessionStatus(const SessionSnapshot& s) {
     return phaseStatus(s);
@@ -74,6 +161,8 @@ void DesktopViewModel::refresh(const SessionSnapshot& s,bool settingsRepairRequi
         families.append(QString::fromStdString(family));
     QFont font(families);
     font.setPointSizeF(s.display.fontSizePt);
+    font.setWeight(QFont::DemiBold);
+    font.setLetterSpacing(QFont::PercentageSpacing, 101.5);
     const bool repair = settingsRepairRequired && !s.loaded;
     const bool sizeIssue = showFileSizeIssue(s);
     const bool error = repair || sizeIssue || (s.phase == Phase::Waiting &&
@@ -101,8 +190,9 @@ void DesktopViewModel::refresh(const SessionSnapshot& s,bool settingsRepairRequi
         default: break;
         }
     }
-    const QString indicator = s.phase == Phase::Running && !error && !s.endpointName.empty()
-        ? QString::fromStdString(s.endpointName) : status;
+    const QString indicator = s.phase == Phase::Running && !error
+        ? (s.endpointName.empty() ? QStringLiteral("默认播放设备") : QString::fromStdString(s.endpointName))
+        : status;
     const auto languageCode = !s.language.empty() ? s.language : s.saved ? s.saved->language : "ja";
     const auto language = languageCode == "ja" ? QStringLiteral("日语") :
         languageCode == "en" ? QStringLiteral("英语") : languageCode == "zh" ? QStringLiteral("中文") :
@@ -125,7 +215,7 @@ void DesktopViewModel::refresh(const SessionSnapshot& s,bool settingsRepairRequi
         {"processing", s.phase == Phase::Running && s.captions.processing},
         {"reducedMotion", !animation}, {"theme", QString::fromStdString(s.display.theme)},
         {"darkTheme", QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark},
-        {"history", history_}
+        {"history", history_}, {"notice", workbenchNotice(s, repair)}, {"canRetryRecognition", canRetryRecognition(s)}
     };
     if (next != view_) {
         view_ = std::move(next);
@@ -144,6 +234,15 @@ void DesktopViewModel::setDictionary(DictVersion version, std::shared_ptr<const 
     emit wordContextChanged();
 }
 
+QVariantMap DesktopViewModel::dictionarySample() const {
+    if (!dictionary_) return {};
+    const auto* entry = dictionary_->find(QStringLiteral("光"), QStringLiteral("ヒカリ"));
+    if (!entry) entry = dictionary_->first();
+    if (!entry) return {};
+    return {{"lemma", entry->lemma}, {"reading", entry->reading},
+            {"definition", entry->definition}, {"level", QStringLiteral("N%1").arg(entry->level)}};
+}
+
 QVariantMap DesktopViewModel::wordAt(bool preview, const QString& original, int position) const {
     const auto& line = preview ? preview_ : main_;
     if (!dictionary_ || position < 0 || !line || line->draft || !line->historyId ||
@@ -159,8 +258,31 @@ QVariantMap DesktopViewModel::wordAt(bool preview, const QString& original, int 
     const auto reading = entry->reading.trimmed();
     const auto definition = entry->definition.trimmed();
     if (reading.isEmpty() && definition.isEmpty()) return {};
-    return {{"reading", reading}, {"definition", definition}, {"preview", preview},
+    return {{"surface", original.mid(match->begin16, match->end16 - match->begin16)},
+        {"level", QStringLiteral("N%1").arg(entry->level)},
+        {"reading", reading}, {"definition", definition}, {"preview", preview},
         {"begin16", match->begin16}, {"end16", match->end16},
         {"historyId", QVariant::fromValue(line->historyId->value)},
         {"version", QVariant::fromValue(dictionaryVersion_.value)}};
+}
+
+QVariantMap DesktopViewModel::wordAtPoint(bool preview, const QString& original, QObject* textItem, QPointF point) {
+    if (!textItem) return {};
+    auto* quickDocument = textItem->property("textDocument").value<QQuickTextDocument*>();
+    if (!quickDocument || !quickDocument->textDocument()) return {};
+    const auto position = workbenchHit_[preview ? 1 : 0].at(*quickDocument->textDocument(), original, point);
+    return wordAt(preview, original, position);
+}
+
+void DesktopViewModel::markLookupWords(QQuickTextDocument* document, bool preview) {
+    if (!document || !document->textDocument()) return;
+    auto* marks = new LookupUnderlines(document->textDocument());
+    const auto update = [this, marks, preview] {
+        const auto& line = preview ? preview_ : main_;
+        const bool annotated = dictionary_ && line && !line->draft && line->annotation
+                               && line->annotation->version == dictionaryVersion_;
+        marks->update(annotated ? &*line : nullptr);
+    };
+    connect(this, &DesktopViewModel::wordContextChanged, marks, update);
+    update();
 }

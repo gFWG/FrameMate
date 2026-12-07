@@ -7,7 +7,7 @@
 namespace myasr::core {
 namespace {
 template<class... Handlers> struct Overload : Handlers... { using Handlers::operator()...; };
-constexpr unsigned maxCloudRetries = 6;
+constexpr unsigned maxCloudRetries = 3;
 std::chrono::milliseconds cloudBackoff(unsigned failures)
 {
     const auto ceiling = std::min(30u, 1u << failures);
@@ -244,11 +244,6 @@ void SessionController::committed(SettingsCommitted event)
         }
         stop(false);
         promote(std::move(target));
-    } else if (event.explicitSave && (phase_ == Phase::Waiting || phase_ == Phase::Paused) &&
-               manualCloudRetry(wait_) &&
-               active_->route != Route::Local && !active_->key.empty()) {
-        wait_ = WaitReason::None;
-        cloudFailures_ = 0;
     }
     reconcile();
 }
@@ -342,6 +337,12 @@ void SessionController::handle(SessionInput input)
                 phase_ != Phase::Waiting || clock_() < retry_->due) return;
             retry_.reset();
             wait_ = WaitReason::None;
+            reconcile();
+        },
+        [&](RetryRecognition){
+            if (!canRetryRecognition(snapshot())) return;
+            wait_ = WaitReason::None;
+            cloudFailures_ = 0;
             reconcile();
         },
         [&](ConditionChanged e){

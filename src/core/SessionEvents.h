@@ -68,7 +68,6 @@ struct SettingsCommitted {
     std::uint64_t id, revision;
     SessionSettings saved;
     KeyEdit keyEdit = KeyEdit::Keep;
-    bool explicitSave = true;
     std::optional<DictVersion> dictionary{};
 };
 struct DictionaryPublished { DictVersion version; };
@@ -90,13 +89,14 @@ struct InputLoss { GapReason reason; std::vector<SourceSpan> observed; };
 struct UnassignedInput { RunKey run; InputLoss loss; };
 struct Failed { RunKey run; WaitReason reason; std::optional<TimePoint> retryAfter{}; std::optional<InputLoss> inputLoss{}; std::optional<TimePoint> received{}; };
 struct RetryDue { std::uint64_t session, token; };
+struct RetryRecognition {};
 struct ConditionChanged { WaitReason reason; std::string model{}; };
 struct Navigate { HistoryDirection direction; };
 struct SelectHistory { HistoryId id; };
 struct ReturnToLive {};
 using SessionInput = std::variant<SettingsLoaded,SettingsCommitted,SettingsFailed,ClearCredential,
     Visibility,DesktopAvailable,Sleep,Resume,Exit,EndpointReady,ProcessorReady,RouteReady,Started,
-    Released,Failed,UnassignedInput,RetryDue,ConditionChanged,Navigate,SelectHistory,ReturnToLive,Annotated,DictionaryPublished>;
+    Released,Failed,UnassignedInput,RetryDue,RetryRecognition,ConditionChanged,Navigate,SelectHistory,ReturnToLive,Annotated,DictionaryPublished>;
 
 struct PrepareEndpoint { RunKey run; };
 struct PrepareProcessor { RunKey run; EndpointFormat format; Segmentation segmentation; Route route; std::string language; };
