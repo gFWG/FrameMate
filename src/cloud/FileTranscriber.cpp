@@ -98,6 +98,14 @@ std::optional<WaitReason> httpAccessFailure(unsigned status) {
     return {};
 }
 
+bool credentialErrorCode(std::string_view code) {
+    return code == "invalid_api_key" || code == "api_key_expired" || code == "expired_api_key" ||
+           code == "api_key_revoked" || code == "revoked_api_key" || code == "authentication_error" ||
+           code == "invalid_token" || code == "token_expired" || code == "expired_token" ||
+           code == "permission_denied" || code == "permission_error" || code == "access_denied" ||
+           code == "insufficient_permissions";
+}
+
 WaitReason classifyHttpFailure(unsigned status, std::string_view body) {
     if (auto reason = httpAccessFailure(status))
         return *reason;
@@ -105,6 +113,19 @@ WaitReason classifyHttpFailure(unsigned status, std::string_view body) {
         return WaitReason::AccountQuota;
     if (transientHttpStatus(status))
         return WaitReason::Network;
+    if (body.size() <= maxResponseBytes) {
+        const auto parsed = parse(body);
+        const auto error = parsed.find("error");
+        if (error != parsed.end()) {
+            for (auto key : {"code", "type"}) {
+                const auto value = error->find(key);
+                if (value != error->end()) {
+                    if (const auto* code = value->get_ptr<const std::string*>(); code && credentialErrorCode(*code))
+                        return WaitReason::Credentials;
+                }
+            }
+        }
+    }
     return WaitReason::Configuration;
 }
 std::optional<TimePoint> retryAfter(std::string_view header, TimePoint now,

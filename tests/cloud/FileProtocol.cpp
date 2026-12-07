@@ -290,23 +290,23 @@ void backoff() {
     settings.cloudKey = "test";
     app.dispatch(SettingsLoaded{settings});
     app.dispatch(DesktopAvailable{true});
-    for (int attempt = 0; attempt < 9; ++attempt) {
+    for (int attempt = 0; attempt <= 6; ++attempt) {
         auto run = *app.snapshot().run;
         app.dispatch(EndpointReady{run, {1, 16000, 1, SampleEncoding::Float, 32, 32, 0, 4}});
         app.dispatch(ProcessorReady{run});
         app.dispatch(RouteReady{run});
         app.dispatch(Started{run});
-        if (attempt == 8) {
-            check(app.inbox().publish(Open{{run, 1}, {1, 16000, 0}, "ja"}), "open after slow probe");
-            check(app.inbox().publish(Final{{run, 1}, {1, 16000, 0, 1}, "ok"}), "final after slow probe");
+        if (attempt == 6) {
+            check(app.inbox().publish(Open{{run, 1}, {1, 16000, 0}, "ja"}), "open on last retry");
+            check(app.inbox().publish(Final{{run, 1}, {1, 16000, 0, 1}, "ok"}), "final on last retry");
             app.consumeBatch();
         }
         auto effects = app.dispatch(Failed{run, WaitReason::Network});
         auto timer = std::get<ScheduleRetry>(effects.back());
         auto wait = timer.due - now;
-        int ceiling = attempt == 8 ? 1 : attempt >= 6 ? 60 : std::min(30, 1 << attempt);
+        int ceiling = attempt == 6 ? 1 : std::min(30, 1 << attempt);
         check(wait <= std::chrono::seconds(ceiling) &&
-                  wait >= std::chrono::milliseconds(ceiling * (attempt >= 6 && attempt != 8 ? 1000 : 800)),
+                  wait >= std::chrono::milliseconds(ceiling * 800),
               "retry budget");
         for (auto owner : {Owner::Route, Owner::Endpoint, Owner::Processor})
             app.dispatch(Released{run, owner});
@@ -580,6 +580,7 @@ void failures() {
     for (const auto &[status, body, reason] :
          {std::tuple{401, "{}", WaitReason::Credentials},
           {403, "{}", WaitReason::Credentials},
+          {400, R"({"error":{"code":"api_key_expired"}})", WaitReason::Credentials},
           {429, R"({"error":{"code":"insufficient_quota"}})", WaitReason::AccountQuota},
           {429, "{}", WaitReason::Network},
           {503, "{}", WaitReason::Network},

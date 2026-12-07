@@ -43,10 +43,11 @@ struct Ownership {
     static bool allExpired(const std::vector<std::weak_ptr<void>> &refs) {
         return std::all_of(refs.begin(), refs.end(), [](const auto &v) { return v.expired(); });
     }
-    void checkRelease(bool ws) {
+    void checkRelease(bool ws, bool rejected) {
         std::lock_guard lock(mutex);
-        if (requests.size() != 1 || sockets.size() != unsigned(ws) || operations.size() != (ws ? 5u : 4u) ||
-            callbacks.size() < 4 || !allExpired(requests) || !allExpired(sockets) ||
+        if (requests.size() != 1 || sockets.size() != unsigned(ws && !rejected) ||
+            operations.size() != (rejected ? 2u : ws ? 5u : 4u) ||
+            callbacks.size() < (rejected ? 3u : 4u) || !allExpired(requests) || !allExpired(sockets) ||
             !allExpired(operations) || !allExpired(callbacks)) {
             std::cerr << "Released without complete, expired native context/operation/callback evidence\n";
             std::exit(1);
@@ -140,7 +141,9 @@ void observeFinalHandle(bool ws) { ownership.finalHandle.put(ws); }
 } // namespace myasr::net::detail
 int main(int argc, char **argv) try {
     const bool ws = argc > 1 && std::string_view(argv[1]) == "websocket";
-    const bool delay = argc > 2;
+    const std::string_view mode = argc > 2 ? argv[2] : "";
+    const unsigned rejected = ws && mode == "unauthorized" ? 401 : ws && mode == "forbidden" ? 403 : 0;
+    const bool delay = mode == "delay";
     Winsock winsock;
     Socket listener{socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)};
     sockaddr_in local{};
@@ -164,7 +167,7 @@ int main(int argc, char **argv) try {
                                  }};
     auto id = t->start(std::move(target), [&](Transfer, Event e) {
         if (e.stage == Stage::Released)
-            ownership.checkRelease(ws);
+            ownership.checkRelease(ws, rejected != 0);
         events.put(std::move(e));
     });
     fd_set readable;
@@ -177,7 +180,15 @@ int main(int argc, char **argv) try {
     DWORD ms = 4000;
     setsockopt(peer.value, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char *>(&ms), sizeof(ms));
     auto request = requestHeaders(peer.value);
-    if (ws) {
+    if (rejected) {
+        if (!request.toLower().contains("upgrade: websocket"))
+            throw std::runtime_error("missing WebSocket upgrade");
+        const QByteArray start = rejected == 401
+            ? "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer\r\n"
+            : "HTTP/1.1 403 Forbidden\r\n";
+        // The client can stop at headers without blocking on an unreadable body.
+        sendAll(peer.value, start + "Content-Length: 7\r\n\r\n");
+    } else if (ws) {
         QByteArray key;
         for (auto line : request.split('\n')) {
             if (line.toLower().startsWith("sec-websocket-key:"))
@@ -196,6 +207,15 @@ int main(int argc, char **argv) try {
     }
     expect(events.get(), Stage::Sent);
     t->headers(id);
+    if (rejected) {
+        auto response = events.get();
+        expect(response, Stage::Headers);
+        if (response.status != rejected)
+            throw std::runtime_error("lost upgrade HTTP status");
+        t->cancel(id);
+        expect(events.get(), Stage::Released);
+        return 0;
+    }
     expect(events.get(), ws ? Stage::Upgraded : Stage::Headers);
     t->read(id);
     initiated.get();

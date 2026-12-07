@@ -546,6 +546,40 @@ void recovery() {
               "retired failure poisoned active generation");
     }
 }
+void expiredCredential() {
+    for (auto stage : {0, 1, 2, 3}) {
+        Fixture f;
+        if (stage == 0) {
+            f.headers();
+            f.wire.stage(net::Stage::Headers, 400);
+            f.frame(R"({"error":{"code":"api_key_expired"}})", net::Frame::Http);
+            f.frame({}, net::Frame::Http);
+        } else if (stage == 1) {
+            f.headers();
+            f.wire.stage(net::Stage::Upgraded, 101);
+            f.frame(R"({"error":{"code":"expired_api_)", net::Frame::TextFragment);
+            f.frame(R"(key"}})");
+        } else {
+            if (stage == 2)
+                f.configure();
+            else
+                f.ready();
+            f.message({{"type", "error"}, {"error", Json{{"code", "token_expired"}}}});
+        }
+        f.until([&] { return f.app.snapshot().wait == WaitReason::Credentials; });
+        f.releaseOthers();
+        f.advance(60000);
+        f.apply(f.app.dispatch(ConditionChanged{WaitReason::Network}));
+        check(!f.retry && !f.app.snapshot().run && f.wire.starts == 1 &&
+                  f.app.snapshot().wait == WaitReason::Credentials,
+              "expired credential must settle without automatic retry");
+    }
+    Fixture f;
+    f.ready();
+    f.message({{"type", "error"}, {"error", Json{{"code", "session_expired"}}}});
+    f.until([&] { return f.retry.has_value(); });
+    check(f.app.snapshot().wait == WaitReason::Network, "expired session must not be mistaken for an expired key");
+}
 void lifecycle() {
     std::vector<SessionInput> stops{Visibility{false}, DesktopAvailable{false}, ClearCredential{19},
                                     Exit{}};
@@ -1398,6 +1432,8 @@ int main(int argc, char **argv) {
             relay();
         else if (scenario == "lifecycle")
             lifecycle();
+        else if (scenario == "expired_credential")
+            expiredCredential();
         else if (scenario == "recovery") {
             earlyTerminalReplay();
             rejectedCommand();

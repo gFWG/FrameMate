@@ -10,9 +10,13 @@ using namespace myasr::desktop;
 using namespace myasr::core;
 
 namespace {
+bool showFileSizeIssue(const SessionSnapshot& s) {
+    return s.fileSizeIssue && (s.phase == Phase::Running ||
+        (s.phase == Phase::Waiting && s.wait == WaitReason::Configuration));
+}
+
 QString phaseStatus(const SessionSnapshot& s) {
-    if (s.fileSizeIssue && (s.phase == Phase::Running ||
-            (s.phase == Phase::Waiting && s.wait == WaitReason::Configuration))) {
+    if (showFileSizeIssue(s)) {
         const auto& size = *s.fileSizeIssue;
         return (size.serverRejected ? QStringLiteral("云端拒绝上传（HTTP 413），WAV 文件为 %1 字节。请缩短分段并检查上传编码")
                                     : QStringLiteral("语段过长，WAV 文件为 %1 字节。请缩短分段"))
@@ -31,6 +35,8 @@ QString phaseStatus(const SessionSnapshot& s) {
         case WaitReason::Releases: return QStringLiteral("等待释放资源");
         case WaitReason::Endpoint: return QStringLiteral("等待播放设备");
         case WaitReason::Network: return QStringLiteral("等待网络重连");
+        case WaitReason::CloudRetryExhausted:
+            return QStringLiteral("云端重连已停止。请检查网络或云端服务，然后在设置中点击“保存”重试");
         case WaitReason::Model: return QStringLiteral("请在设置中检查模型");
         case WaitReason::AccountQuota: return QStringLiteral("请检查云账户额度或账单");
         case WaitReason::Proxy: return QStringLiteral("请检查系统代理认证");
@@ -69,20 +75,22 @@ void DesktopViewModel::refresh(const SessionSnapshot& s,bool settingsRepairRequi
     QFont font(families);
     font.setPointSizeF(s.display.fontSizePt);
     const bool repair = settingsRepairRequired && !s.loaded;
-    const bool error = repair || s.fileSizeIssue || (s.phase == Phase::Waiting &&
+    const bool sizeIssue = showFileSizeIssue(s);
+    const bool error = repair || sizeIssue || (s.phase == Phase::Waiting &&
         (s.wait == WaitReason::Model || s.wait == WaitReason::AccountQuota ||
          s.wait == WaitReason::Proxy || s.wait == WaitReason::Certificate ||
          s.wait == WaitReason::Credentials || s.wait == WaitReason::Configuration ||
-         s.wait == WaitReason::MediaFoundation));
+         s.wait == WaitReason::MediaFoundation || s.wait == WaitReason::CloudRetryExhausted));
     const bool reconnect = s.phase == Phase::Waiting &&
         (s.wait == WaitReason::Network || s.wait == WaitReason::Stream);
     QString status = phaseStatus(s);
     if (repair) status = QStringLiteral("修复设置");
-    else if (s.fileSizeIssue) status = QStringLiteral("缩短分段");
+    else if (sizeIssue) status = QStringLiteral("缩短分段");
     else if (s.phase == Phase::Waiting) {
         switch (s.wait) {
         case WaitReason::Endpoint: status = QStringLiteral("等待设备"); break;
         case WaitReason::Network: case WaitReason::Stream: status = QStringLiteral("重连中"); break;
+        case WaitReason::CloudRetryExhausted: status = QStringLiteral("重连已停止"); break;
         case WaitReason::Model: status = QStringLiteral("缺少模型"); break;
         case WaitReason::Credentials: status = QStringLiteral("检查密钥"); break;
         case WaitReason::MediaFoundation: status = QStringLiteral("修复媒体组件"); break;

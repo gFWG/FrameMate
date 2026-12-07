@@ -6,6 +6,7 @@ namespace myasr::cloud {
 // Both HTTP upload and the WebSocket upgrade accept bounded HTTP error bodies.
 // Credentials and proxy failures are conclusive at headers, even if the body never arrives.
 std::optional<core::WaitReason> httpAccessFailure(unsigned status);
+bool credentialErrorCode(std::string_view code);
 bool transientHttpStatus(unsigned status);
 core::WaitReason classifyHttpFailure(unsigned status, std::string_view body);
 std::optional<core::TimePoint> retryAfter(std::string_view header, core::TimePoint now,

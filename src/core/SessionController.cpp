@@ -7,10 +7,9 @@
 namespace myasr::core {
 namespace {
 template<class... Handlers> struct Overload : Handlers... { using Handlers::operator()...; };
+constexpr unsigned maxCloudRetries = 6;
 std::chrono::milliseconds cloudBackoff(unsigned failures)
 {
-    using namespace std::chrono_literals;
-    if (failures >= 6) return 60s;
     const auto ceiling = std::min(30u, 1u << failures);
     static thread_local std::minstd_rand random(std::random_device{}());
     const auto ms = std::uniform_int_distribution<unsigned>(800 * ceiling, 1000 * ceiling)(random);
@@ -19,6 +18,10 @@ std::chrono::milliseconds cloudBackoff(unsigned failures)
 bool automaticRetry(WaitReason reason)
 {
     return reason == WaitReason::Network || reason == WaitReason::Endpoint || reason == WaitReason::Stream;
+}
+bool manualCloudRetry(WaitReason reason)
+{
+    return requiresCloudRepair(reason) || reason == WaitReason::CloudRetryExhausted;
 }
 }
 
@@ -152,7 +155,7 @@ void SessionController::pause()
     stop(false);
     droppedSegments_ = 0;
     promotePending();
-    if (!active_ || active_->route == Route::Local || !requiresCloudRepair(wait_)) wait_ = WaitReason::None;
+    if (!active_ || active_->route == Route::Local || !manualCloudRetry(wait_)) wait_ = WaitReason::None;
     phase_ = Phase::Paused;
 }
 
@@ -190,11 +193,14 @@ void SessionController::failed(Failed event)
     phase_ = Phase::Waiting;
     if (automaticRetry(wait_)) {
         auto delay = std::chrono::milliseconds(1000);
-        if (active_->route != Route::Local && wait_ == WaitReason::Network) {
+        if (active_->route != Route::Local && (wait_ == WaitReason::Network || wait_ == WaitReason::Stream)) {
             if (realtimeReadyAt_ && event.received.value_or(clock_()) - *realtimeReadyAt_ >= std::chrono::seconds(30))
                 cloudFailures_ = 0;
-            delay = cloudBackoff(cloudFailures_);
-            cloudFailures_ = std::min(6u, cloudFailures_ + 1);
+            if (cloudFailures_ == maxCloudRetries) {
+                wait_ = WaitReason::CloudRetryExhausted;
+                return;
+            }
+            delay = cloudBackoff(cloudFailures_++);
         }
         const auto due = clock_() + delay;
         if (active_->route == Route::Local) retryAt(event.retryAfter.value_or(due));
@@ -239,9 +245,10 @@ void SessionController::committed(SettingsCommitted event)
         stop(false);
         promote(std::move(target));
     } else if (event.explicitSave && (phase_ == Phase::Waiting || phase_ == Phase::Paused) &&
-               requiresCloudRepair(wait_) &&
+               manualCloudRetry(wait_) &&
                active_->route != Route::Local && !active_->key.empty()) {
         wait_ = WaitReason::None;
+        cloudFailures_ = 0;
     }
     reconcile();
 }
@@ -292,8 +299,10 @@ void SessionController::handle(SessionInput input)
         [&](SettingsCommitted e){ committed(std::move(e)); },
         [&](ClearCredential e){ clear(e); },
         [&](Visibility e){
-            if (!visible_ && e.visible && active_ && active_->route != Route::Local && requiresCloudRepair(wait_))
+            if (!visible_ && e.visible && active_ && active_->route != Route::Local && requiresCloudRepair(wait_)) {
                 wait_ = WaitReason::None;
+                cloudFailures_ = 0;
+            }
             visible_ = e.visible;
             if (!visible_) pause(); else reconcile();
         },
@@ -337,6 +346,7 @@ void SessionController::handle(SessionInput input)
         },
         [&](ConditionChanged e){
             if (!active_ || phase_ != Phase::Waiting || wait_ != e.reason) return;
+            if (!automaticRetry(e.reason) && e.reason != WaitReason::Model) return;
             if (e.reason == WaitReason::Model && active_->model != e.model) return;
             cancelRetry();
             wait_ = WaitReason::None;

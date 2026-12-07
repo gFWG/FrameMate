@@ -55,8 +55,7 @@ std::optional<WaitReason> permanentError(const Json &error) {
         const auto &v = field(error, key);
         if (v == "insufficient_quota" || v == "billing_hard_limit_reached")
             return WaitReason::AccountQuota;
-        if (v == "invalid_api_key" || v == "authentication_error" || v == "permission_denied" ||
-            v == "permission_error" || v == "access_denied" || v == "insufficient_permissions")
+        if (const auto* code = v.get_ptr<const std::string*>(); code && credentialErrorCode(*code))
             return WaitReason::Credentials;
         if (v == "model_not_found" || v == "unsupported_model")
             return WaitReason::Configuration;
@@ -247,12 +246,14 @@ struct Receiver {
                     }
                     if (!receipt.json.is_object())
                         receipt.failure = WaitReason::Network;
-                    if (type == "error" || (mode == Read::Active && operationsLive &&
+                    const auto &error = field(receipt.json, "error");
+                    if (type.is_null() && error.is_object()) // HTTP-style error envelope on the socket.
+                        receipt.failure = permanentError(error).value_or(WaitReason::Network);
+                    else if (type == "error" || (mode == Read::Active && operationsLive &&
                                             type == "conversation.item.input_audio_transcription.failed" &&
                                             turns->eligibleFailure(receipt.json, receipt.received))) {
-                        receipt.failure = permanentError(field(receipt.json, "error"));
+                        receipt.failure = permanentError(error);
                         if (!receipt.failure && type == "error") {
-                            const auto &error = field(receipt.json, "error");
                             const bool invalid = field(error, "type") == "invalid_request_error" ||
                                                  field(error, "code") == "invalid_value" ||
                                                  field(error, "code") == "invalid_parameter";

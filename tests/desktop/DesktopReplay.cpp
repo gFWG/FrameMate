@@ -103,6 +103,50 @@ private slots:
             return item->isVisible() && item->property("text").toString().contains(QStringLiteral("修复媒体组件"));
         }));
     }
+    void cloudIndicator() {
+        const auto now = std::chrono::steady_clock::now();
+        int prepares = 0;
+        AppComposition app([&](const Effect& effect, ResultInbox& inbox) {
+            if (std::holds_alternative<PrepareRoute>(effect))
+                ++prepares;
+            else if (const auto* p = std::get_if<CancelRun>(&effect))
+                for (auto owner : {Owner::Endpoint, Owner::Route})
+                    inbox.post(Released{p->run,owner});
+        }, [now]{return now;}, []{return true;});
+        QVERIFY(app.start(false));
+        auto* root = app.overlay().rootObject();
+        auto* status = root->findChild<QQuickItem*>("overlayStatus");
+        auto* dot = root->findChild<QQuickItem*>("statusDot");
+        QVERIFY(status && dot);
+        SessionSettings settings;
+        settings.route = Route::CloudRealtime;
+        settings.cloudKey = "fixture";
+        app.dispatch(SettingsLoaded{settings});
+        app.dispatch(DesktopAvailable{true});
+        QCOMPARE(status->property("text").toString(), QStringLiteral("正在准备"));
+        app.dispatch(Failed{*app.snapshot().run,WaitReason::Credentials});
+        QCOMPARE(status->property("text").toString(), QStringLiteral("检查密钥"));
+        QCOMPARE(dot->property("color").value<QColor>(), QColor("#ed6a68"));
+        QTRY_COMPARE(app.snapshot().outstandingOwners, size_t(0));
+        QCOMPARE(prepares, 1);
+
+        settings.cloudKey = "replacement";
+        app.dispatch(SettingsCommitted{1,1,settings,KeyEdit::Set});
+        for (int i = 0; i <= 6; ++i) {
+            QVERIFY(app.snapshot().run);
+            app.dispatch(Failed{*app.snapshot().run,WaitReason::Network});
+            QTRY_COMPARE(app.snapshot().outstandingOwners, size_t(0));
+            if (i < 6) {
+                QCOMPARE(status->property("text").toString(), QStringLiteral("重连中"));
+                QCOMPARE(dot->property("color").value<QColor>(), QColor("#e7ad4b"));
+                app.dispatch(ConditionChanged{WaitReason::Network});
+            }
+        }
+        QCOMPARE(status->property("text").toString(), QStringLiteral("重连已停止"));
+        QCOMPARE(dot->property("color").value<QColor>(), QColor("#ed6a68"));
+        QCOMPARE(prepares, 8);
+        app.dispatch(Exit{});
+    }
     void review() { runReview(false); }
     void foregroundClick() { runReview(true); }
 private:

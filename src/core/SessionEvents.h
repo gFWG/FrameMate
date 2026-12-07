@@ -14,7 +14,7 @@ inline constexpr auto drainInterval = std::chrono::seconds(2);
 
 enum class Phase { Paused, Waiting, Preparing, Starting, Running, Draining, Exiting };
 enum class Owner { Endpoint, Processor, Route };
-enum class WaitReason { None, Settings, Releases, Endpoint, Network, Model, Credentials, Configuration, Stream, MediaFoundation, AccountQuota, Proxy, Certificate };
+enum class WaitReason { None, Settings, Releases, Endpoint, Network, Model, Credentials, Configuration, Stream, MediaFoundation, AccountQuota, Proxy, Certificate, CloudRetryExhausted };
 constexpr bool requiresCloudRepair(WaitReason reason) {
     return reason == WaitReason::Credentials || reason == WaitReason::Configuration ||
            reason == WaitReason::AccountQuota || reason == WaitReason::Proxy || reason == WaitReason::Certificate;

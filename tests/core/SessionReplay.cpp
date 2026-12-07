@@ -89,6 +89,61 @@ void linkReceiptClock()
     }
 }
 
+void cloudRetryLimit()
+{
+    for (auto route : {Route::CloudFile, Route::CloudRealtime}) {
+        Fixture f;
+        f.settings.route = route;
+        f.settings.cloudKey = "fixture";
+        auto run = f.prepare();
+        ScheduleRetry last{};
+        for (int i = 0; i < 6; ++i) {
+            const auto reason = i % 2 == 0 ? WaitReason::Network : WaitReason::Stream;
+            f.effects.clear();
+            f.send(Failed{run, reason});
+            check(f.count<ScheduleRetry>() == 1 && f.app.snapshot().wait == reason, "one cloud retry per failure");
+            last = std::get<ScheduleRetry>(f.effects.back());
+            const auto ceiling = std::min(30, 1 << i);
+            check(last.due - f.now >= std::chrono::milliseconds(ceiling * 800) &&
+                  last.due - f.now <= std::chrono::seconds(ceiling), "shared cloud backoff for network and stream");
+            f.release(run);
+            f.now = last.due;
+            if (i % 2 == 0) f.send(ConditionChanged{WaitReason::Network});
+            else f.send(RetryDue{last.session,last.token});
+            auto next = f.app.snapshot().run;
+            check(next && *next != run && f.count<PrepareRoute>() == 1, "one new generation");
+            f.send(RetryDue{last.session,last.token});
+            check(f.count<PrepareRoute>() == 1, "stale retry cannot start another generation");
+            run = *next;
+        }
+        f.effects.clear();
+        const auto permitted = f.now + 2h;
+        f.send(Failed{run, WaitReason::Network, permitted});
+        f.release(run);
+        check(f.app.snapshot().phase == Phase::Waiting && f.app.snapshot().wait == WaitReason::CloudRetryExhausted &&
+              f.count<ScheduleRetry>() == 0 && !f.app.snapshot().run, "cloud retries exhausted");
+        f.send(RetryDue{last.session,last.token});
+        f.send(ConditionChanged{WaitReason::Network});
+        f.send(ConditionChanged{WaitReason::CloudRetryExhausted});
+        f.send(DesktopAvailable{false});
+        f.send(DesktopAvailable{true});
+        f.send(Visibility{false});
+        f.send(Visibility{true});
+        f.send(SettingsCommitted{1,1,f.settings,KeyEdit::Keep,false});
+        check(f.app.snapshot().wait == WaitReason::CloudRetryExhausted && f.count<PrepareRoute>() == 0 &&
+              f.count<ScheduleRetry>() == 0, "automatic events cannot restart an exhausted route");
+        f.send(SettingsCommitted{2,2,f.settings});
+        last = std::get<ScheduleRetry>(f.effects.back());
+        check(last.due == permitted && !f.app.snapshot().run, "manual retry still honors Retry-After");
+        f.now = permitted;
+        f.send(RetryDue{last.session,last.token});
+        auto next = f.app.snapshot().run;
+        check(next && *next != run, "explicit save starts a new attempt");
+        f.send(Failed{*next,WaitReason::Network});
+        check(std::get<ScheduleRetry>(f.effects.back()).due - f.now <= 1s, "explicit retry resets cloud budget");
+    }
+}
+
 void captionLoss()
 {
     Fixture f;
@@ -594,6 +649,7 @@ int main(int argc,char** argv)
         const std::string name = argc > 1 ? argv[1] : "";
         if (name == "readiness") { readiness(); endpointNameLifecycle(); }
         else if (name == "link_clock") linkReceiptClock();
+        else if (name == "cloud_retry_limit") cloudRetryLimit();
         else if (name == "caption_loss") captionLoss();
         else if (name == "deadline") deadline();
         else if (name == "pause_drain") pauseAndDrain();
