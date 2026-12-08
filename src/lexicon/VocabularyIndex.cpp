@@ -12,10 +12,13 @@ namespace {
 constexpr qint64 maxFileBytes = 16 * 1024 * 1024;
 constexpr qsizetype maxRecords = 200'000;
 constexpr qsizetype maxRecordBytes = 64 * 1024;
-constexpr std::array fields{"id", "pronBase", "lemma", "definition", "level"};
+constexpr std::size_t maxFields = 6;
+using Fields = std::array<const char*, maxFields>;
+constexpr Fields legacyFields{"id", "pronBase", "lemma", "definition", "level", nullptr};
+constexpr Fields mergedFields{"lemma_id", "lemma", "pronBase", "definition", "pos1", "level"};
 
 struct Record {
-    std::array<QByteArray, fields.size()> values;
+    std::array<QByteArray, maxFields> values;
     std::size_t field{};
     bool blank = true;
 };
@@ -49,8 +52,8 @@ public:
                 if (c == '"') state = State::Closed;
                 else value += char(c);
             } else if (c == ',') {
-                if (record.field + 1 == fields.size())
-                    return invalid(record, QStringLiteral("须为五列"));
+                if (record.field + 1 == maxFields)
+                    return invalid(record, QStringLiteral("字段数超过六列"));
                 ++record.field;
                 state = State::Start;
             } else if (c == '"' && (state == State::Start || state == State::Closed)) {
@@ -66,13 +69,15 @@ public:
     }
 
     void issue(std::size_t field, const QString& message) {
-        error_ = QStringLiteral("词表第 %1 条记录（%2）：%3")
-            .arg(number_).arg(QString::fromLatin1(fields[field]), message);
+        const QString label = columns_ && field < columns_->size() && (*columns_)[field]
+            ? QString::fromLatin1((*columns_)[field]) : QStringLiteral("第 %1 列").arg(field + 1);
+        error_ = QStringLiteral("词表第 %1 条记录（%2）：%3").arg(number_).arg(label, message);
     }
     void issueAt(qsizetype record, const QString& message) {
         error_ = QStringLiteral("词表第 %1 条记录：%2").arg(record).arg(message);
     }
     qsizetype number() const { return number_; }
+    void setColumns(const Fields& columns) { columns_ = &columns; }
 
 private:
     bool invalid(const Record& record, const QString& message) {
@@ -102,6 +107,7 @@ private:
 
     QFile& file_;
     QString& error_;
+    const Fields* columns_{};
     std::array<char, 8192> buffer_;
     qint64 total_{}, available_{}, offset_{};
     qsizetype number_{};
@@ -113,6 +119,18 @@ QString decode(const QByteArray& value, CsvReader& csv, std::size_t field) {
         return {};
     }
     return QString::fromUtf8(value);
+}
+
+QString hiraganaReading(const QString& reading) {
+    // Decomposing first also handles half-width kana and voiced wa/wi/we/wo,
+    // whose hiragana spellings require a separate combining mark.
+    QString kana = reading.normalized(QString::NormalizationForm_KD);
+    for (qsizetype i = 0; i < kana.size(); ++i) {
+        const auto ch = kana.at(i).unicode();
+        if ((ch >= 0x30a1 && ch <= 0x30f6) || ch == 0x30fd)
+            kana[i] = QChar(static_cast<char16_t>(ch - 0x60));
+    }
+    return kana.normalized(QString::NormalizationForm_C);
 }
 }
 
@@ -134,11 +152,21 @@ std::shared_ptr<const VocabularyIndex> VocabularyIndex::read(QFile& file, QStrin
     }
     CsvReader csv(file, error);
     Record record;
-    if (!csv.next(record) || record.field != fields.size() - 1) {
-        if (error.isEmpty()) csv.issueAt(1, QStringLiteral("表头须为 id,pronBase,lemma,definition,level"));
+    if (!csv.next(record)) {
+        if (error.isEmpty()) csv.issueAt(1, QStringLiteral("缺少词表表头"));
         return {};
     }
-    for (std::size_t i = 0; i < fields.size(); ++i) {
+    const bool merged = record.values[0] == "lemma_id";
+    const auto& fields = merged ? mergedFields : legacyFields;
+    csv.setColumns(fields);
+    const std::size_t requiredCount = merged ? 5 : 4;
+    const std::size_t fieldCount = record.field + 1;
+    const bool hasLevel = fieldCount == requiredCount + 1;
+    if (fieldCount != requiredCount && !hasLevel) {
+        csv.issueAt(1, QStringLiteral("表头须为 id,pronBase,lemma,definition 或 lemma_id,lemma,pronBase,definition,pos1，可在末尾添加 level"));
+        return {};
+    }
+    for (std::size_t i = 0; i < fieldCount; ++i) {
         if (record.values[i] != fields[i]) {
             csv.issue(i, QStringLiteral("表头字段名不匹配"));
             return {};
@@ -160,8 +188,8 @@ std::shared_ptr<const VocabularyIndex> VocabularyIndex::read(QFile& file, QStrin
             csv.issueAt(csv.number(), QStringLiteral("词表超过 20 万条词条"));
             return {};
         }
-        if (record.field != fields.size() - 1) {
-            csv.issue(record.field + 1, QStringLiteral("缺少字段，须为五列"));
+        if (record.field + 1 != fieldCount) {
+            csv.issueAt(csv.number(), QStringLiteral("字段数须与表头的 %1 列一致").arg(fieldCount));
             return {};
         }
         VocabularyEntry row{};
@@ -171,22 +199,30 @@ std::shared_ptr<const VocabularyIndex> VocabularyIndex::read(QFile& file, QStrin
             csv.issue(0, QStringLiteral("须为不重复的非负整数"));
             return {};
         }
-        row.reading = decode(record.values[1], csv, 1);
+        const std::size_t readingColumn = merged ? 2 : 1;
+        const std::size_t lemmaColumn = merged ? 1 : 2;
+        row.reading = hiraganaReading(decode(record.values[readingColumn], csv, readingColumn));
         if (!error.isEmpty()) return {};
-        row.lemma = decode(record.values[2], csv, 2);
+        row.lemma = decode(record.values[lemmaColumn], csv, lemmaColumn);
         if (!error.isEmpty()) return {};
         if (row.lemma.isEmpty()) {
-            csv.issue(2, QStringLiteral("基本形不能为空"));
+            csv.issue(lemmaColumn, QStringLiteral("基本形不能为空"));
             return {};
         }
         row.definition = decode(record.values[3], csv, 3);
         if (!error.isEmpty()) return {};
-        const auto& level = record.values[4];
-        if (level.size() != 2 || level[0] != 'N' || level[1] < '1' || level[1] > '5') {
-            csv.issue(4, QStringLiteral("等级须为 N1 至 N5"));
-            return {};
+        if (merged) {
+            row.pos1 = decode(record.values[4], csv, 4);
+            if (!error.isEmpty()) return {};
         }
-        row.level = level[1] - '0';
+        if (hasLevel && !record.values[requiredCount].isEmpty()) {
+            const auto& level = record.values[requiredCount];
+            if (level.size() != 2 || level[0] != 'N' || level[1] < '1' || level[1] > '5') {
+                csv.issue(requiredCount, QStringLiteral("等级须为空或 N1 至 N5"));
+                return {};
+            }
+            row.level = level[1] - '0';
+        }
         const auto position = index->records();
         // Updating only for a stronger level preserves the earlier file ordinal on ties.
         const auto remember = [&](auto& winners, const auto& key) {
@@ -216,7 +252,7 @@ const VocabularyEntry* VocabularyIndex::byId(quint64 id) const {
 
 const VocabularyEntry* VocabularyIndex::find(const QString& lemma, const QString& reading) const {
     if (!reading.isEmpty()) {
-        const auto exact = byReading_.constFind({lemma, reading});
+        const auto exact = byReading_.constFind({lemma, hiraganaReading(reading)});
         if (exact != byReading_.cend()) return &rows_[*exact];
     }
     const auto fallback = byLemma_.constFind(lemma);

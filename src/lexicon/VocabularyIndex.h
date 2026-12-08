@@ -3,6 +3,7 @@
 #include <QHash>
 #include <QString>
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -13,7 +14,8 @@ namespace myasr::lexicon {
 struct VocabularyEntry {
     quint64 id;
     QString reading, lemma, definition;
-    int level;
+    std::optional<int> level;
+    QString pos1;
 };
 
 class VocabularyIndex {

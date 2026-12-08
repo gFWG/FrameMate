@@ -13,7 +13,9 @@ foreach(target IN LISTS myasr_inference_targets)
 endforeach()
 install(FILES ${crt_dlls} "${myasr_mecab_dll}" DESTINATION .)
 install(FILES ${myasr_unidic_files} DESTINATION resources/unidic)
-install(FILES "${myasr_vocabulary_csv}" resources/THIRD_PARTY.md DESTINATION resources)
+# Build and deploy the same named copy, including when upgrading an existing stage.
+install(FILES "$<TARGET_FILE_DIR:MyASR>/resources/vocabulary.csv" DESTINATION resources)
+install(FILES resources/THIRD_PARTY.md DESTINATION resources)
 install(DIRECTORY resources/licenses/ DESTINATION resources/licenses)
 install(FILES "${whisper_SOURCE_DIR}/LICENSE" DESTINATION resources/licenses RENAME whisper-ggml-MIT.txt)
 install(FILES "${MYASR_MECAB_ROOT}/BSD" DESTINATION resources/licenses RENAME MeCab-BSD.txt)
@@ -30,9 +32,14 @@ endforeach()
 install(CODE "
     set(stage \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}\")
     execute_process(COMMAND \"$<TARGET_FILE:Qt6::windeployqt>\" --release --no-compiler-runtime
-        --no-translations --skip-plugin-types qmltooling
+        --no-translations --no-system-dxc-compiler --skip-plugin-types qmltooling
         --qmldir \"${PROJECT_SOURCE_DIR}/src/desktop/qml\" \"\${stage}/MyASR.exe\"
         COMMAND_ERROR_IS_FATAL ANY)
+    include(\"${PROJECT_SOURCE_DIR}/cmake/OptionalQtFiles.cmake\")
+    foreach(relative IN LISTS myasr_optional_qt_files)
+        myasr_remove_qt_component(\"\${stage}/\${relative}\"
+            \"$<TARGET_FILE_DIR:Qt6::windeployqt>/../\${relative}\")
+    endforeach()
     include(\"${PROJECT_SOURCE_DIR}/tests/package/VerifyStage.cmake\")
 ")
 if(BUILD_TESTING)

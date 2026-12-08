@@ -4,7 +4,7 @@
 
 使用 Windows 11 x64、Visual Studio 2022 的 MSVC v143 x64 开发环境、Windows SDK、CMake 3.21 或更高版本和 Qt 6.8.3 MSVC x64。Qt 安装需包含 Base、Declarative、SVG、部署工具及对应 SPDX 清单。准备 MeCab v0.996.15 原生发布包和 unidic-lite 1.0.8 的编译词典。固定版本、来源、摘要及许可见[随包组件说明](../../../resources/THIRD_PARTY.md)。
 
-`MYASR_MECAB_ROOT` 指向包含 `mecab.h`、`libmecab.lib` 和 `libmecab.dll` 的解包目录。`MYASR_UNIDIC_DIRECTORY` 指向 `unidic_lite/dicdir`，其中需要 `mecabrc`、`dicrc`、`char.bin`、`matrix.bin`、`sys.dic` 和 `unk.dic`。保留两个发行包的 `BSD` 及词典的 `AUTHORS` 供打包。构建时 `myasr_lexicon_resources` 将原生库、词典和原始词表复制到可执行文件旁，运行时从程序目录读取。
+`MYASR_MECAB_ROOT` 指向包含 `mecab.h`、`libmecab.lib` 和 `libmecab.dll` 的解包目录。`MYASR_UNIDIC_DIRECTORY` 指向原始 `unidic_lite/dicdir`，其中需要 `mecabrc`、`dicrc`、`char.bin`、`matrix.bin`、`sys.dic` 和 `unk.dic`。保留两个发行包的 `BSD` 及词典的 `AUTHORS` 供打包。构建会从固定版本的 `sys.dic` 生成 MyASR 专用词典，同一组词性、细分类、基本形和基本形发音共享一份记录。`myasr_lexicon_resources` 将生成的词典、其余分词资源、原生库和默认词表复制到可执行文件旁。
 
 在已加载 x64 开发环境的 PowerShell 中，从仓库根目录执行以下命令。依赖路径按本机安装位置调整。
 
@@ -20,6 +20,8 @@ CMake 默认下载并校验固定的 whisper.cpp 归档。若使用本地源码�
 
 `ctest --preset win-debug -L core` 可单跑字幕测试，`-L session` 可单跑会话测试。设备、桌面或测试资源缺失时部分用例会跳过，检查 CTest 与 Qt Test 的跳过记录。完整运行 `local.cpu` 需要将环境变量 `MYASR_BASE_MODEL` 指向固定的 `base-q5_1` 权重，`MYASR_AUDIO_FIXTURES` 指向含六个指定 WAV 和 `reference.json` 的目录。集成测试中比较实时音频的用例还需 `MYASR_QUALITY_WAV` 指向下文同一份标注音轨。[本地夹具约定](../../../tests/local/WhisperQueue.cpp) · [集成回放](../../../tests/integration/AppScenarios.cpp)
 
+配置时若 `resources/dialogue_2000.csv` 存在，可在构建后用 `ctest --preset win-release -R '^lexicon\.corpus$' -V` 回放整份语料。测试直接加载随包词表源文件 `resources/merged-vocabulary.csv`。构建与安装将它复制为程序目录中的 `resources/vocabulary.csv`。原版和精简版 UniDic 逐句使用同一词表，比对字幕中每个命中词条的 ID、顺序及 UTF-16 起止位置。
+
 ## Release 目录包
 
 安装到空目录后运行包测试。包测试默认使用 `out/stage`，改变安装路径时需在配置时同时设置 `MYASR_PACKAGE_STAGE`。
@@ -31,7 +33,7 @@ ctest --preset win-release -L '^package$'
 ./out/stage/MyASR.exe
 ```
 
-安装调用 Qt 的 `windeployqt` 收集 QML 和插件，并验证包内资源。MSVC CRT 未能自动发现时，将 `MYASR_MSVC_CRT_DIRECTORY` 指向所选工具集 x64 Release 的 `Microsoft.VC143.CRT` 目录。程序目录包含应用、动态库、词典、VAD 权重和许可，设置、日志及下载的识别模型存放在当前用户的数据目录。
+安装调用 Qt 的 `windeployqt` 收集 QML 和插件。发布包保留 FluentWinUI3 → Fusion → Basic 样式依赖链和 D3D11 编译器，排除 DXC 及 Imagine、Material、Universal、Windows 四套可选样式。包测试在 D3D11 和软件渲染下检查工作台、颜色及词表文件对话框。MSVC CRT 未能自动发现时，将 `MYASR_MSVC_CRT_DIRECTORY` 指向所选工具集 x64 Release 的 `Microsoft.VC143.CRT` 目录。程序目录包含应用、动态库、词典、VAD 权重和许可，设置、日志及下载的识别模型存放在当前用户的数据目录。
 
 在已解锁的 Windows 桌面和 NTFS 文件系统上，可额外验证只读目录和 SSE4.2 回退。脚本创建临时包副本，修改副本 ACL 并在完成后清理。
 
@@ -40,6 +42,8 @@ ctest --preset win-release -L '^package$'
 ```
 
 ## 历史验证基线
+
+2026-12-08 使用原词表的发布包从 335.56 MiB 缩小至 176.44 MiB，随后换用合并词表的发布包为 177.92 MiB（均按未压缩文件字节数统计）。`sys.dic` 的 756,264 条记录共用 214,681 组查词字段，文件为 43,296,244 字节。使用上述 19,066 条词汇回放 60,179 条字幕，原版与精简版均有 60,129 条字幕命中，591,477 个词条 ID 和高亮范围逐一相同。
 
 2026-12-06 在 Windows 11 x64 26H2（26300.9974）、MSVC 19.44.35230、Windows SDK 10.0.26100、Qt 6.8.3 上，对生产和打包源码提交 `6bab14c` 进行了验证。Debug 非包测试 102/102、Release 全集 105/105 通过，无跳过。发布包的 D3D11 与软件渲染启动、资源校验、UniDic 查词和 Silero 推理通过。含空格及中文路径的只读副本通过了两种渲染检查，另在只加载 SSE4.2 后端时完成了推理。
 

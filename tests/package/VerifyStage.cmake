@@ -4,6 +4,8 @@ foreach(required IN ITEMS MyASR.exe qt.conf whisper.dll ggml.dll ggml-base.dll
         Qt6Core.dll Qt6Gui.dll Qt6Qml.dll Qt6Quick.dll Qt6Network.dll Qt6QuickControls2Basic.dll D3Dcompiler_47.dll
         platforms/qwindows.dll networkinformation/qnetworklistmanager.dll
         qml/QtQuick/Controls/Basic/qmldir qml/QtQuick/Controls/Basic/qtquickcontrols2basicstyleplugin.dll
+        Qt6QuickControls2Fusion.dll qml/QtQuick/Controls/Fusion/qmldir
+        qml/QtQuick/Controls/Fusion/qtquickcontrols2fusionstyleplugin.dll
         Qt6QuickControls2FluentWinUI3StyleImpl.dll
         qml/QtQuick/Controls/FluentWinUI3/qmldir
         qml/QtQuick/Controls/FluentWinUI3/qtquickcontrols2fluentwinui3styleplugin.dll
@@ -18,19 +20,26 @@ foreach(required IN ITEMS MyASR.exe qt.conf whisper.dll ggml.dll ggml-base.dll
     endif()
 endforeach()
 
+include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/OptionalQtFiles.cmake")
+foreach(relative IN LISTS myasr_optional_qt_files)
+    if(EXISTS "${stage}/${relative}")
+        message(FATAL_ERROR "Unexpected optional Qt component: ${relative}")
+    endif()
+endforeach()
+
 function(check_resource name expected)
     file(SHA256 "${stage}/${name}" actual)
     if(NOT actual STREQUAL expected)
         message(FATAL_ERROR "Incorrect ${name} SHA-256: ${actual}")
     endif()
 endfunction()
-check_resource(resources/vocabulary.csv 0b1e936855e954098e57d7c2fbb78aec85536059ae0719d4e5c19c9bcad75842)
+check_resource(resources/vocabulary.csv db1a1487c743a4f95bb7a9648b53734f44b41603b7c8ba2ae83770bfd53c603e)
 check_resource(libmecab.dll 386c08548d52c34107be504740c95288c969f2c7b48ffe61ca839de1a963d0ee)
 check_resource(resources/unidic/char.bin dd31396563d8924645b80fd3c9aa7b13ca089d7748f25553a1d6bc3f9b511ae8)
 check_resource(resources/unidic/matrix.bin 88fb99efe1075d9b8b40e01bb2751e4095f1612618f2490af776eb5ed39190a9)
 check_resource(resources/unidic/dicrc fcd17f35752de1417859a15e2e1f043d666da03f36dc632e8c0ed46887883a59)
 check_resource(resources/unidic/mecabrc 72021ae17e5680bb4bb3b570e7e792b567e4c6758c7b17b39fbc7c8c499229b3)
-check_resource(resources/unidic/sys.dic 122c4c91f026bf4b65bbe2dfd8b9f8eeb6ab56d8eb2a7287a68bca75708ba513)
+check_resource(resources/unidic/sys.dic c64b0552a5874774973a22b83a618dc0820441417b34993465b1c576b00fee0e)
 check_resource(resources/unidic/unk.dic e3b92803feeb6c2712c796b905317ec192a59729d2c1e92b2728d454169541c4)
 set(vad_model "${stage}/resources/vad/ggml-silero-v6.2.0.bin")
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/VerifyVad.cmake")

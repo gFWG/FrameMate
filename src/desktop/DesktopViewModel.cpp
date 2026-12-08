@@ -13,6 +13,10 @@ using namespace myasr::desktop;
 using namespace myasr::core;
 
 namespace {
+QString levelLabel(const myasr::lexicon::VocabularyEntry& entry) {
+    return entry.level ? QStringLiteral("N%1").arg(*entry.level) : QString{};
+}
+
 class LookupUnderlines final : public QSyntaxHighlighter {
 public:
     using QSyntaxHighlighter::QSyntaxHighlighter;
@@ -240,7 +244,7 @@ QVariantMap DesktopViewModel::dictionarySample() const {
     if (!entry) entry = dictionary_->first();
     if (!entry) return {};
     return {{"lemma", entry->lemma}, {"reading", entry->reading},
-            {"definition", entry->definition}, {"level", QStringLiteral("N%1").arg(entry->level)}};
+            {"definition", entry->definition}, {"pos1", entry->pos1}, {"level", levelLabel(*entry)}};
 }
 
 QVariantMap DesktopViewModel::wordAt(bool preview, const QString& original, int position) const {
@@ -259,7 +263,7 @@ QVariantMap DesktopViewModel::wordAt(bool preview, const QString& original, int 
     const auto definition = entry->definition.trimmed();
     if (reading.isEmpty() && definition.isEmpty()) return {};
     return {{"surface", original.mid(match->begin16, match->end16 - match->begin16)},
-        {"level", QStringLiteral("N%1").arg(entry->level)},
+        {"level", levelLabel(*entry)}, {"pos1", entry->pos1},
         {"reading", reading}, {"definition", definition}, {"preview", preview},
         {"begin16", match->begin16}, {"end16", match->end16},
         {"historyId", QVariant::fromValue(line->historyId->value)},

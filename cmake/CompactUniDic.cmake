@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.21)
+file(SHA256 "${source}" digest)
+if(NOT digest STREQUAL "122c4c91f026bf4b65bbe2dfd8b9f8eeb6ab56d8eb2a7287a68bca75708ba513")
+    message(FATAL_ERROR "Expected the original unidic-lite 1.0.8 sys.dic: ${source}")
+endif()
+execute_process(COMMAND "${generator}" "${source}" "${destination}.tmp" COMMAND_ERROR_IS_FATAL ANY)
+file(RENAME "${destination}.tmp" "${destination}")

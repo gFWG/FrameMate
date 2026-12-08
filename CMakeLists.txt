@@ -277,6 +277,19 @@ if(BUILD_TESTING)
     add_dependencies(annotation_replay myasr_lexicon_resources)
     add_test(NAME lexicon.replay COMMAND annotation_replay -o -,txt)
     set_tests_properties(lexicon.replay PROPERTIES LABELS lexicon RUN_SERIAL TRUE)
+
+    if(EXISTS "${PROJECT_SOURCE_DIR}/resources/dialogue_2000.csv")
+        add_executable(corpus_replay tests/lexicon/CorpusReplay.cpp)
+        target_link_libraries(corpus_replay PRIVATE myasr_desktop)
+        add_dependencies(corpus_replay myasr_lexicon_resources)
+        add_test(NAME lexicon.corpus COMMAND powershell.exe -NoProfile -ExecutionPolicy Bypass
+            -File "${PROJECT_SOURCE_DIR}/tests/lexicon/CorpusReplay.ps1"
+            -Executable "$<TARGET_FILE:corpus_replay>"
+            -Original "${MYASR_UNIDIC_DIRECTORY}"
+            -Compact "$<TARGET_FILE_DIR:corpus_replay>/resources/unidic"
+            -Resources "${PROJECT_SOURCE_DIR}/resources")
+        set_tests_properties(lexicon.corpus PROPERTIES LABELS lexicon)
+    endif()
 endif()
 
 if(BUILD_TESTING)

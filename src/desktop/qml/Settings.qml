@@ -906,6 +906,7 @@ Pane {
                                     }
                                     ColorDialog {
                                         id: foregroundDialog
+                                        objectName: "foregroundDialog"
                                         title: "文字颜色"
                                         selectedColor: /^#[0-9a-f]{6}$/i.test(root.value("display.foreground")) ? root.value("display.foreground") : "#ffffff"
                                         onAccepted: root.edit("display.foreground", selectedColor.toString())
@@ -1018,7 +1019,7 @@ Pane {
                                     }
                                     Button { text: "恢复随包词表"; opacity: enabled ? 1 : 0.45; enabled: !!root.value("dictionary.csvPath"); onClicked: root.edit("dictionary.csvPath", null) }
                                 }
-                                FileDialog { id: chooser; title: "选择日语词表"; nameFilters: ["CSV (*.csv)"]; onAccepted: root.edit("dictionary.csvPath", settingsStore.localPath(selectedFile)) }
+                                FileDialog { id: chooser; objectName: "vocabularyDialog"; title: "选择日语词表"; nameFilters: ["CSV (*.csv)"]; onAccepted: root.edit("dictionary.csvPath", settingsStore.localPath(selectedFile)) }
                             }
                             Label { text: "词条预览"; color: root.ink; font.bold: true }
                             Card {
@@ -1039,9 +1040,12 @@ Pane {
                                                 text: dictionaryPage.sample.lemma || "暂无词条"
                                             }
                                             Label {
+                                                objectName: "sampleReadingAndPos"
                                                 anchors.baseline: sampleLemma.baseline
                                                 color: root.ink
-                                                text: dictionaryPage.sample.reading || ""
+                                                text: [dictionaryPage.sample.reading, dictionaryPage.sample.pos1]
+                                                    .filter(value => !!value).join("  ·  ")
+                                                textFormat: Text.PlainText
                                             }
                                         }
                                         Hint {
@@ -1050,6 +1054,7 @@ Pane {
                                         }
                                     }
                                     Rectangle {
+                                        objectName: "sampleLevelBadge"
                                         visible: !!dictionaryPage.sample.level
                                         implicitWidth: levelText.implicitWidth + 14
                                         implicitHeight: 24
@@ -1071,8 +1076,12 @@ Pane {
                                     text: checked ? "CSV 格式要求 ▴" : "CSV 格式要求 ▾"
                                     Accessible.name: "CSV 格式要求"
                                 }
-                                Label { visible: csvDetails.checked; text: "id, pronBase, lemma, definition, level"; color: root.ink; font.bold: true }
-                                Hint { Layout.fillWidth: true; visible: csvDetails.checked; text: "UTF-8 编码，等级 N1–N5。文件上限 16 MiB，最多 20 万条词条。重新选择同一文件并保存即可重载。" }
+                                Hint {
+                                    Layout.fillWidth: true
+                                    visible: csvDetails.checked
+                                    text: "lemma_id,lemma,pronBase,definition,pos1\n旧格式也支持 id,pronBase,lemma,definition。"
+                                }
+                                Hint { Layout.fillWidth: true; visible: csvDetails.checked; text: "两种格式都可添加 level 尾列，填 N1–N5 或留空。读音统一显示为平假名。使用 UTF-8 编码，文件上限 16 MiB，最多 20 万条。重新选择文件并保存即可重载。" }
                             }
                         }
                         CheckBox {

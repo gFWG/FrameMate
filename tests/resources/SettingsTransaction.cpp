@@ -464,6 +464,14 @@ private slots:
                 auto* tab = root->findChild<QQuickItem*>(tabs[i]);
                 QVERIFY(tab && QMetaObject::invokeMethod(tab, "click"));
                 QCOMPARE(root->property("page").toInt(), i);
+                if (tabs[i] == "dictionaryPage") {
+                    auto* reading = root->findChild<QQuickItem*>("sampleReadingAndPos");
+                    auto* badge = root->findChild<QQuickItem*>("sampleLevelBadge");
+                    QVERIFY(reading && badge);
+                    QTRY_COMPARE(reading->property("text").toString(), QStringLiteral("ひかり  ·  名詞"));
+                    QVERIFY(reading->isVisible());
+                    QVERIFY(!badge->isVisible());
+                }
                 capture(*form, names[i] + "-" + theme);
                 if (i == 2 && !screenshots.isEmpty()) {
                     for (const QString route : {QStringLiteral("cloudFile"), QStringLiteral("cloudRealtime")}) {

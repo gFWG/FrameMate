@@ -420,6 +420,7 @@ Rectangle {
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
                         text: wordTip.hit.level || ""
+                        visible: text.length > 0
                         color: desktop.view.darkTheme ? "#a1d9b8" : "#216248"
                         font.family: "Segoe UI"
                         font.pixelSize: 11
@@ -427,7 +428,7 @@ Rectangle {
                 }
                 Text {
                     width: parent.width
-                    text: wordTip.hit.reading || ""
+                    text: [wordTip.hit.reading, wordTip.hit.pos1].filter(value => !!value).join("  ·  ")
                     visible: text.length > 0
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap

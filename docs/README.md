@@ -38,7 +38,7 @@ WASAPI 以共享模式采集默认 `eRender/eMultimedia` 端点。每段音频�
 
 `CaptionReducer` 根据 `TurnKey` 接收 `Open`、完整草稿修订、`Final` 和 `Gap`。定稿按源顺序释放，后继可先到达但须等待前驱终结，旧结果不能覆盖较新的实时字幕。空白定稿不会进入历史，相同文本的独立话轮仍各自保留。文本、未完成话轮和收件队列都有上限，协议错误或流中断由控制器处理。[归并器](../src/core/CaptionReducer.cpp) · [收件口](../src/core/ResultInbox.cpp)
 
-`HistoryStore` 跨识别会话保留每条定稿的原文、语言和源区间，按历史 ID 记录回看位置。只为已入史的日语句子分词。MeCab 的 UTF-8 字节位置映射为原文的 UTF-16 区间，悬浮命中使用 Qt 实际排版的位置。同一基本形优先选读音匹配的词条，其次按 N5 至 N1、再按文件顺序选取。异步结果携带历史 ID 和词库版本，过期结果会被丢弃。[历史](../src/core/HistoryStore.cpp) · [分词定位](../src/lexicon/Tokenizer.cpp) · [词条选择](../src/lexicon/VocabularyIndex.cpp) · [排版命中](../src/desktop/WordHitTest.cpp)
+`HistoryStore` 跨识别会话保留每条定稿的原文、语言和源区间，按历史 ID 记录回看位置。只为已入史的日语句子分词。MeCab 的 UTF-8 字节位置映射为原文的 UTF-16 区间，悬浮命中使用 Qt 实际排版的位置。基本形相同时，先按统一为平假名的读音查找。读音未命中时按基本形查找。每组候选按 N5 至 N1、无等级排序，同等级保留最早的记录。词卡展示词表提供的一级词性和可选等级。异步结果携带历史 ID 和词库版本，过期结果会被丢弃。[历史](../src/core/HistoryStore.cpp) · [分词定位](../src/lexicon/Tokenizer.cpp) · [词条选择](../src/lexicon/VocabularyIndex.cpp) · [排版命中](../src/desktop/WordHitTest.cpp)
 
 ## 设置与模型文件
 

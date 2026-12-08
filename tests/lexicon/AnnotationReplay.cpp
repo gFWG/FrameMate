@@ -5,7 +5,7 @@
 #include "resources/SettingsStore.h"
 
 #include <QAbstractTextDocumentLayout>
-#include <QCursor>
+#include <QMouseEvent>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QWheelEvent>
@@ -35,13 +35,28 @@ bool write(const QString& path, QByteArrayView value) {
 
 QRect overlayTestPlacement(QScreen& screen, int width, int height) {
     const auto area = screen.availableGeometry();
-    const auto cursor = QCursor::pos();
-    int x = area.x() + 40;
-    // A tall test overlay can otherwise raise a real Enter/Leave over the actual pointer.
-    if (area.contains(cursor) && cursor.x() >= x && cursor.x() < x + width)
-        x = std::max(area.left(), area.right() - width - 40);
-    return {x, area.y() + 50, width, height};
+    return {area.x() + 40, area.y() + 50, width, height};
 }
+
+// A real Windows mouse move or leave can otherwise replace the replay's
+// stationary pointer while it waits for annotation or for text to reflow.
+class ReplayPointer final : public QObject {
+public:
+    explicit ReplayPointer(QWindow& window) : window_(window) { window.installEventFilter(this); }
+    void move(QPoint local) {
+        QMouseEvent event(QEvent::MouseMove, local, window_.mapToGlobal(local),
+                          Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(&window_, &event);
+        QCoreApplication::processEvents();
+    }
+
+private:
+    bool eventFilter(QObject*, QEvent* event) override {
+        return event->spontaneous() && (event->type() == QEvent::MouseMove ||
+            event->type() == QEvent::Enter || event->type() == QEvent::Leave);
+    }
+    QWindow& window_;
+};
 
 QPointF charCenter(const QTextDocument& document, int position) {
     const auto block = document.findBlock(position);
@@ -83,17 +98,20 @@ private slots:
         QString error;
         const auto index = VocabularyIndex::load(resource("/resources/vocabulary.csv"), error);
         QVERIFY2(index, qPrintable(error));
-        QCOMPARE(index->records(), 8293);
-        QCOMPARE(index->lemmas(), 8049);
-        QCOMPARE(index->emptyDefinitions(), 48);
+        QCOMPARE(index->records(), 19066);
+        QCOMPARE(index->lemmas(), 19066);
+        QCOMPARE(index->emptyDefinitions(), 0);
         const auto* cat = index->find("猫", "ネコ");
         QVERIFY(cat);
-        QCOMPARE(cat->reading, QString("ネコ"));
-        QCOMPARE(cat->definition, QString("cat"));
+        QCOMPARE(cat->id, 28806ULL);
+        QCOMPARE(cat->reading, QString("ねこ"));
+        QCOMPARE(cat->pos1, QString("名詞"));
+        QVERIFY(!cat->level);
+        QVERIFY(cat->definition.startsWith("cat (esp. the domestic cat"));
         QCOMPARE(index->byId(cat->id), cat);
-        const auto* copper = index->find("銅", "アカガネ");
+        const auto* copper = index->find("銅", "ドー");
         QVERIFY(copper);
-        QCOMPARE(copper->reading, QString("アカガネ"));
+        QCOMPARE(copper->reading, QString("どー"));
     }
 
     void csvFieldsAndLimits() {
@@ -110,7 +128,10 @@ private slots:
         const auto index = VocabularyIndex::load(path, error);
         QVERIFY2(index, qPrintable(error));
         QCOMPARE(index->records(), 4);
-        QCOMPARE(index->find("銅", "アカガネ")->id, 2);
+        const auto* copper = index->find("銅", "ｱｶｶﾞﾈ");
+        QVERIFY(copper);
+        QCOMPARE(copper->id, 2ULL);
+        QCOMPARE(copper->reading, QString("あかがね"));
         QCOMPARE(index->find("銅", "unknown")->definition, QString("metal, \"copper\"\r\n<next line>"));
         QCOMPARE(index->find("猫", "ネコ")->definition, QString("cat"));
         const QList<QByteArray> invalid{
@@ -126,6 +147,14 @@ private slots:
             QVERIFY(!VocabularyIndex::load(path, error));
             QVERIFY(!error.isEmpty());
         }
+        QVERIFY(write(path, "id,pronBase,lemma,definition\n17,ｶﾀｶﾅ,片仮名,katakana\n"));
+        const auto unranked = VocabularyIndex::load(path, error);
+        QVERIFY2(unranked, qPrintable(error));
+        const auto* kana = unranked->find("片仮名", "カタカナ");
+        QVERIFY(kana);
+        QCOMPARE(kana->reading, QString("かたかな"));
+        QVERIFY(kana->pos1.isEmpty());
+        QVERIFY(!kana->level);
     }
 
     void manyHomographs() {
@@ -157,6 +186,31 @@ private slots:
                 QVERIFY2(timer.elapsed() < 1800, "repeated lookup traversed the homograph bucket");
         }
         qInfo() << "8,192 queries in a 200,000-row homograph bucket, milliseconds:" << timer.elapsed();
+    }
+
+    void mergedVocabularyFields() {
+        QTemporaryDir area;
+        const auto path = area.filePath("merged.csv");
+        const QByteArray header = "lemma_id,lemma,pronBase,definition,pos1";
+        QVERIFY(write(path, header + ",level\n"
+            "11,同,おなじ,same,形状詞,N5\n"
+            "12,同,どう,\"same, identical\",接頭辞,\n"));
+        QString error;
+        const auto index = VocabularyIndex::load(path, error);
+        QVERIFY2(index, qPrintable(error));
+        const auto* exact = index->find("同", "ドウ");
+        QVERIFY(exact);
+        QCOMPARE(exact->id, 12ULL);
+        QCOMPARE(exact->reading, QString("どう"));
+        QCOMPARE(exact->definition, QString("same, identical"));
+        QCOMPARE(exact->pos1, QString("接頭辞"));
+        QVERIFY(!exact->level);
+        QCOMPARE(index->find("同", QString{})->id, 11ULL);
+        QCOMPARE(index->byId(11)->level, std::optional<int>(5));
+
+        QVERIFY(write(path, header + ",level\n11,同,おなじ,same,形状詞,N0\n"));
+        QVERIFY(!VocabularyIndex::load(path, error));
+        QVERIFY(!error.isEmpty());
     }
 
     void nativeSpans() {
@@ -351,7 +405,9 @@ private slots:
         QTRY_COMPARE(app.snapshot().phase, Phase::Running);
 
         auto& window = app.overlay();
+        ReplayPointer pointer(window);
         window.setGeometry(overlayTestPlacement(*window.screen(), 410, 120));
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
         const auto main = window.rootObject()->findChild<QQuickItem*>("mainText");
         const auto preview = window.rootObject()->findChild<QQuickItem*>("previewText");
         QVERIFY(main && preview);
@@ -366,13 +422,17 @@ private slots:
             document->documentLayout()->documentSize();
             const auto local = item->mapToScene(charCenter(*document, renderedPosition));
             QVERIFY(QRectF(0,0,window.width(),window.height()).contains(local));
-            QTest::mouseMove(&window, local.toPoint());
+            pointer.move(local.toPoint());
         };
         QTRY_COMPARE(window.height(), std::max(100, qCeil(window.rootObject()->property("desiredHeight").toDouble())));
         move(main, 3);
         QVERIFY(tip().isEmpty());
         release.release();
-        QTRY_COMPARE(tip().value("definition").toString(), QString("cat"));
+        QTRY_COMPARE(tip().value("reading").toString(), QString("ねこ"));
+        QCOMPARE(tip().value("pos1").toString(), QString("名詞"));
+        QVERIFY(tip().value("level").toString().isEmpty());
+        const auto catDefinition = tip().value("definition").toString();
+        QVERIFY(catDefinition.startsWith("cat (esp. the domestic cat"));
         QCOMPARE(tip().value("begin16").toInt(), 3);
         const auto* marked = main->property("textDocument").value<QQuickTextDocument*>()->textDocument();
         const auto hasMark = [&](int position) {
@@ -411,7 +471,7 @@ private slots:
             move(main, 7);
             QTRY_COMPARE(tip().value("begin16").toInt(), 8);
             move(preview, 0);
-            QTRY_COMPARE(tip().value("definition").toString(), QString("cat"));
+            QTRY_COMPARE(tip().value("definition").toString(), catDefinition);
             QVERIFY(tip().value("preview").toBool());
             QCOMPARE(tip().value("begin16").toInt(), 0);
 
@@ -458,9 +518,12 @@ private slots:
         move(main, 3);
         QTRY_COMPARE(tip().value("begin16").toInt(), 3);
         const auto replacement = area.filePath("会话词表.csv");
-        QVERIFY(write(replacement, "id,pronBase,lemma,definition,level\n1,ネコ,猫,\"<b>cat</b>\n字义\",N5\n"));
+        QVERIFY(write(replacement, "id,pronBase,lemma,definition,level\n1,ﾈｺ,猫,\"<b>cat</b>\n字义\",N5\n"));
         settings.submit({{"dictionary.csvPath", replacement}}, KeyEdit::Keep, {});
         QTRY_COMPARE(tip().value("definition").toString(), QString("<b>cat</b>\n字义"));
+        QCOMPARE(tip().value("reading").toString(), QString("ねこ"));
+        QCOMPARE(tip().value("level").toString(), QString("N5"));
+        QVERIFY(tip().value("pos1").toString().isEmpty());
         app.dispatch(Visibility{false});
         QVERIFY(tip().isEmpty());
     }
@@ -487,7 +550,9 @@ private slots:
         QTRY_VERIFY(app.snapshot().captions.main && app.snapshot().captions.main->annotation);
 
         auto& window = app.overlay();
+        ReplayPointer pointer(window);
         window.setGeometry(overlayTestPlacement(*window.screen(), 410, 120));
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
         const auto main = window.rootObject()->findChild<QQuickItem*>("mainText");
         const auto pane = window.rootObject()->findChild<QQuickItem*>("mainPane");
         const auto tip = window.rootObject()->findChild<QQuickItem*>("wordTip");
@@ -500,7 +565,7 @@ private slots:
         auto* document = quick->textDocument();
         document->documentLayout()->documentSize();
         const auto center = main->mapToScene(charCenter(*document, 0)).toPoint();
-        QTest::mouseMove(&window, center);
+        pointer.move(center);
         QTRY_VERIFY(tip->isVisible());
         const auto labels = tip->findChildren<QQuickItem*>();
         const auto item = std::find_if(labels.begin(), labels.end(), [](const auto* child) {
@@ -516,24 +581,25 @@ private slots:
             QCoreApplication::sendEvent(&window, &event);
         };
 
+        const auto viewport = tip->findChild<QQuickItem*>("wordTipViewport");
+        QVERIFY(viewport && viewport->clip());
+        QTRY_VERIFY(viewport->property("contentHeight").toReal() > viewport->height());
         const auto start = textPosition();
         QVERIFY(bottom() > tip->height());
         wheel(center, -120);
         QTRY_VERIFY2(textPosition() < start, "wheel did not move the overflowing definition text");
         for (int i = 0; i < 12; ++i) wheel(center, -120);
-        const auto viewport = tip->findChild<QQuickItem*>("wordTipViewport");
-        QVERIFY(viewport && viewport->clip());
         QTRY_VERIFY(text->mapToItem(viewport, QPointF{}).y() +
                     text->property("contentHeight").toReal() <= viewport->height() + 0.01);
         QCOMPARE(viewport->property("contentY").toReal(),
                  viewport->property("contentHeight").toReal() - viewport->height());
         const auto atEnd = textPosition();
         QCOMPARE(pane->property("contentY").toReal(), 0.);
-        QTest::mouseMove(&window, center + QPoint(1, 0));
+        pointer.move(center + QPoint(1, 0));
         QCOMPARE(textPosition(), atEnd);
-        QTest::mouseMove(&window, main->mapToScene(charCenter(*document, 1)).toPoint());
+        pointer.move(main->mapToScene(charCenter(*document, 1)).toPoint());
         QTRY_VERIFY(!tip->isVisible());
-        QTest::mouseMove(&window, center);
+        pointer.move(center);
         QTRY_VERIFY(tip->isVisible());
         QCOMPARE(textPosition(), start);
 
@@ -549,7 +615,7 @@ private slots:
         QCOMPARE(window.geometry().top(), top);
         document->documentLayout()->documentSize();
         const auto catPoint = main->mapToScene(charCenter(*document, 0)).toPoint();
-        QTest::mouseMove(&window, catPoint);
+        pointer.move(catPoint);
         QTRY_COMPARE(window.property("wordTip").toMap().value("definition").toString(), QString("short"));
         QVERIFY(viewport->property("contentHeight").toReal() <= viewport->height());
         wheel(catPoint, -120);
