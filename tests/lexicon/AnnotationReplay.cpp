@@ -531,7 +531,7 @@ private slots:
     void longDefinitionWheel() {
         QTemporaryDir area;
         QStringList lines;
-        for (int line = 1; line < 12; ++line) lines.append(QStringLiteral("Definition line %1").arg(line));
+        for (int line = 1; line < 80; ++line) lines.append(QStringLiteral("Definition line %1").arg(line));
         lines.append("Last definition line");
         const auto definition = lines.join('\n');
         const auto csv = area.filePath("long.csv");
@@ -556,7 +556,8 @@ private slots:
         const auto main = window.rootObject()->findChild<QQuickItem*>("mainText");
         const auto pane = window.rootObject()->findChild<QQuickItem*>("mainPane");
         const auto tip = window.rootObject()->findChild<QQuickItem*>("wordTip");
-        QVERIFY(main && pane && tip);
+        const auto tipWindow = window.rootObject()->findChild<QQuickWindow*>("wordTipWindow");
+        QVERIFY(main && pane && tip && tipWindow);
         QTRY_COMPARE(window.rootObject()->width(), 410.);
         QTRY_COMPARE(main->property("text").toString(), QString("猫 空"));
         QTRY_COMPARE(window.height(), std::max(100, qCeil(window.rootObject()->property("desiredHeight").toDouble())));
@@ -567,6 +568,17 @@ private slots:
         const auto center = main->mapToScene(charCenter(*document, 0)).toPoint();
         pointer.move(center);
         QTRY_VERIFY(tip->isVisible());
+        QTRY_VERIFY(tipWindow->isVisible());
+        QVERIFY(tipWindow->flags().testFlag(Qt::WindowDoesNotAcceptFocus));
+        QVERIFY(tipWindow->width() <= 560);
+        QVERIFY(tipWindow->height() <= tipWindow->screen()->availableGeometry().height() / 2);
+        QVERIFY(tipWindow->screen()->availableGeometry().contains(tipWindow->geometry()));
+        QVERIFY(tipWindow->height() > window.height());
+        const auto screenshots = qEnvironmentVariable("MYASR_UI_SCREENSHOTS");
+        if (!screenshots.isEmpty()) {
+            QTest::qWait(120);
+            QVERIFY(tipWindow->grabWindow().save(QDir(screenshots).filePath("lookup-card.png")));
+        }
         const auto labels = tip->findChildren<QQuickItem*>();
         const auto item = std::find_if(labels.begin(), labels.end(), [](const auto* child) {
             return child->property("text").toString().endsWith("Last definition line");
@@ -588,7 +600,19 @@ private slots:
         QVERIFY(bottom() > tip->height());
         wheel(center, -120);
         QTRY_VERIFY2(textPosition() < start, "wheel did not move the overflowing definition text");
-        for (int i = 0; i < 12; ++i) wheel(center, -120);
+        QEvent leave(QEvent::Leave);
+        QCoreApplication::sendEvent(&window, &leave);
+        QEnterEvent enterCard(QPointF(20, 20), QPointF(20, 20), tipWindow->mapToGlobal(QPoint(20, 20)));
+        QCoreApplication::sendEvent(tipWindow, &enterCard);
+        QTest::qWait(250);
+        QVERIFY(tip->isVisible());
+        const auto beforeCardWheel = textPosition();
+        const QPoint cardPoint(20, 20);
+        QWheelEvent cardWheel(cardPoint, tipWindow->mapToGlobal(cardPoint), {}, {0, -120}, Qt::NoButton,
+                              Qt::NoModifier, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(tipWindow, &cardWheel);
+        QTRY_VERIFY(textPosition() < beforeCardWheel);
+        for (int i = 0; i < 80; ++i) wheel(center, -120);
         QTRY_VERIFY(text->mapToItem(viewport, QPointF{}).y() +
                     text->property("contentHeight").toReal() <= viewport->height() + 0.01);
         QCOMPARE(viewport->property("contentY").toReal(),

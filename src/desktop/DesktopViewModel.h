@@ -24,6 +24,7 @@ public:
     Q_INVOKABLE QVariantMap wordAtPoint(bool preview, const QString& original, QObject* textItem, QPointF point);
     Q_INVOKABLE void markLookupWords(QQuickTextDocument* document, bool preview);
     Q_INVOKABLE QVariantMap dictionarySample() const;
+    Q_INVOKABLE QRectF screenWorkArea(QPointF globalPoint) const;
     enum Command { Previous = 1, Next, Live, ToggleVisible, Settings, Quit, Retry };
     Q_ENUM(Command)
     Q_INVOKABLE void command(int action) { emit requested(static_cast<Command>(action)); }

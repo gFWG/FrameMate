@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Window
 import MyASR.Desktop 1.0
 
 Rectangle {
@@ -14,10 +15,25 @@ Rectangle {
     readonly property real previewX: parent ? Math.max(0, Math.min(parent.width - previewWidth, parent.width * previewLeftFraction)) : 0
     readonly property real previewY: parent ? Math.max(0, Math.min(parent.height - height, previewAnchorTop + previewVerticalOffset)) : 0
     property var previewWordTip: ({})
+    Timer {
+        id: previewTipClose
+        interval: 220
+        onTriggered: if (!tipHover.hovered) root.previewWordTip = ({})
+    }
     property var host: preview ? null : overlayHost
+    function validatePreviewTip() {
+        if (previewWordTip.reading === undefined) return
+        const pane = previewWordTip.preview ? previewPane : mainPane
+        const hit = desktop.wordAt(!!previewWordTip.preview, pane.value, previewWordTip.begin16)
+        if (hit.reading === undefined || hit.begin16 !== previewWordTip.begin16) {
+            previewWordTip = ({})
+            return
+        }
+        previewWordTip = Object.assign({}, hit, { x: previewWordTip.x, y: previewWordTip.y })
+    }
     Connections {
         target: desktop
-        function onWordContextChanged() { root.previewWordTip = ({}) }
+        function onWordContextChanged() { root.validatePreviewTip() }
     }
     readonly property bool compactToolbar: width < 420
     implicitHeight: desiredHeight
@@ -43,7 +59,22 @@ Rectangle {
     }
     Menu {
         id: menu
+        objectName: "captionMenu"
         popupType: Popup.Window
+        property bool workbenchPending: false
+        property bool dismissalComplete: true
+        function deliverWorkbench() {
+            Qt.callLater(() => {
+                if (!menu.workbenchPending || !menu.dismissalComplete) return
+                menu.workbenchPending = false
+                desktop.command(Commands.Settings)
+            })
+        }
+        onAboutToShow: dismissalComplete = false
+        onClosed: {
+            dismissalComplete = true
+            if (workbenchPending) deliverWorkbench()
+        }
         onOpened: if (root.host) root.host.presentCaptionMenu(contentItem, Qt.size(implicitWidth, implicitHeight))
         font.family: "Microsoft YaHei UI"
         font.pixelSize: 14
@@ -61,7 +92,14 @@ Rectangle {
             border.color: desktop.view.darkTheme ? "#49554e" : "#d6dfda"
         }
         MenuItem { objectName: "hideMenuItem"; text: "隐藏浮窗"; onTriggered: desktop.command(Commands.ToggleVisible) }
-        MenuItem { objectName: "settingsMenuItem"; text: "打开工作台"; onTriggered: desktop.command(Commands.Settings) }
+        MenuItem {
+            objectName: "settingsMenuItem"
+            text: "打开工作台"
+            onTriggered: {
+                menu.workbenchPending = true
+                if (menu.dismissalComplete) menu.deliverWorkbench()
+            }
+        }
         MenuItem { objectName: "quitMenuItem"; text: "退出"; onTriggered: desktop.command(Commands.Quit) }
     }
     Row {
@@ -116,7 +154,7 @@ Rectangle {
         contentHeight: document.height
         onValueChanged: {
             contentY = 0
-            root.previewWordTip = ({})
+            if (root.previewWordTip.preview === pane.secondary) root.previewWordTip = ({})
             if (root.host) root.host.invalidateWordHover()
         }
         onXChanged: if (root.host) root.host.invalidateWordHover()
@@ -155,7 +193,7 @@ Rectangle {
             text: pane.value
             color: desktop.view.foreground
             font: pane.secondary
-                  ? Qt.font({ family: "Yu Gothic UI", pixelSize: 12 })
+                  ? desktop.view.secondaryFont
                   : desktop.view.font
             wrapMode: TextEdit.Wrap
             textFormat: TextEdit.PlainText
@@ -217,12 +255,13 @@ Rectangle {
                 function updateTip() {
                     if (!hovered) {
                         if (!document.activeFocus)
-                            root.previewWordTip = ({})
+                            previewTipClose.restart()
                         return
                     }
+                    previewTipClose.stop()
                     const hit = desktop.wordAtPoint(pane.secondary, pane.value, document, point.position)
                     if (hit.reading === undefined) {
-                        root.previewWordTip = ({})
+                        previewTipClose.restart()
                         return
                     }
                     const location = document.mapToItem(root, point.position.x, point.position.y)
@@ -230,6 +269,21 @@ Rectangle {
                 }
                 onHoveredChanged: updateTip()
                 onPointChanged: updateTip()
+            }
+            WheelHandler {
+                enabled: root.previewEditable
+                onWheel: (event) => {
+                    const hit = desktop.wordAtPoint(pane.secondary, pane.value, document, Qt.point(event.x, event.y))
+                    if (hit.reading === undefined || hit.begin16 !== root.previewWordTip.begin16 ||
+                            tipViewport.contentHeight <= tipViewport.height) {
+                        event.accepted = false
+                        return
+                    }
+                    const delta = event.pixelDelta.y || event.angleDelta.y / 120 * 48
+                    tipViewport.contentY = Math.max(0, Math.min(tipViewport.contentHeight - tipViewport.height,
+                                                                tipViewport.contentY - delta))
+                    event.accepted = true
+                }
             }
         }
     }
@@ -368,84 +422,134 @@ Rectangle {
             onClicked: menu.popup(mapToItem(root, 0, height))
         }
     }
-    Rectangle {
-        id: wordTip
-        objectName: "wordTip"
-        readonly property var hit: root.host ? root.host.wordTip : root.previewWordTip
-        readonly property string wordKey: hit.reading === undefined ? "" :
-            [hit.historyId, hit.version, hit.begin16, hit.end16, hit.preview].join("/")
-        onWordKeyChanged: tipViewport.contentY = 0
-        visible: wordKey.length > 0
-        z: 2
-        x: Math.max(4, Math.min((hit.x || 0) + 12, root.width - width - 4))
-        y: {
-            const mouseY = hit.y || 0
-            const below = mouseY + 16
-            return below + height < root.height - 4 ? below : Math.max(4, mouseY - height - 8)
+    Window {
+        id: tipWindow
+        objectName: "wordTipWindow"
+        transientParent: root.Window.window
+        flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus
+               | (root.preview ? 0 : Qt.WindowStaysOnTopHint)
+        color: "transparent"
+        readonly property rect screenWork: desktop.screenWorkArea(anchor)
+        readonly property rect work: {
+            if (!root.preview || !root.Window.window) return screenWork
+            const w = root.Window.window
+            const left = Math.max(screenWork.x, w.x)
+            const top = Math.max(screenWork.y, w.y)
+            const right = Math.min(screenWork.x + screenWork.width, w.x + w.width)
+            const bottom = Math.min(screenWork.y + screenWork.height, w.y + w.height)
+            return Qt.rect(left, top, Math.max(1, right - left), Math.max(1, bottom - top))
         }
-        width: Math.min(root.width - 8, 320, Math.max(130, tipText.implicitWidth + 20, tipHeader.implicitWidth + 20))
-        height: Math.min(root.height - 8, tipContent.implicitHeight + 14)
-        color: desktop.view.darkTheme ? "#202b25" : "#f8faf8"
-        border.color: desktop.view.darkTheme ? "#718077" : "#a9b9ae"
-        radius: 6
-        Flickable {
-            id: tipViewport
-            objectName: "wordTipViewport"
-            anchors.fill: parent
-            anchors.margins: 7
-            anchors.leftMargin: 10
-            anchors.rightMargin: 10
-            contentWidth: width
-            contentHeight: tipContent.implicitHeight
-            interactive: false
-            clip: true
-            ScrollIndicator.vertical: ScrollIndicator {
-                active: tipViewport.contentHeight > tipViewport.height
+        readonly property point anchor: {
+            // mapToGlobal does not itself notify bindings when an ancestor moves.
+            const windowX = root.Window.window ? root.Window.window.x : 0
+            const windowY = root.Window.window ? root.Window.window.y : 0
+            const localX = root.x
+            const localY = root.y
+            return root.mapToGlobal(wordTip.hit.x || 0, wordTip.hit.y || 0)
+        }
+        x: Math.round(Math.max(work.x, Math.min(anchor.x + 12, work.x + work.width - width)))
+        y: Math.round(anchor.y + 16 + height <= work.y + work.height
+                      ? Math.max(work.y, anchor.y + 16)
+                      : Math.max(work.y, Math.min(anchor.y - height - 8, work.y + work.height - height)))
+        width: wordTip.width
+        height: wordTip.height
+        visible: wordTip.wordKey.length > 0 && root.visible && !!root.Window.window && root.Window.window.visible
+                 && (!root.preview || (root.Window.window.active && root.Window.window.visibility !== Window.Minimized))
+        Rectangle {
+            id: wordTip
+            objectName: "wordTip"
+            readonly property var hit: root.host ? root.host.wordTip : root.previewWordTip
+            readonly property string wordKey: hit.reading === undefined ? "" :
+                [hit.historyId, hit.version, hit.begin16, hit.end16, hit.preview].join("/")
+            onWordKeyChanged: tipViewport.contentY = 0
+            visible: tipWindow.visible
+            width: Math.min(tipWindow.work.width, 560, Math.max(130, tipText.implicitWidth + 20,
+                            tipHeadword.implicitWidth + tipLevel.implicitWidth + 29, tipReading.implicitWidth + 20))
+            height: Math.min(tipWindow.screenWork.height / 2, tipWindow.work.height, tipContent.implicitHeight + 14)
+            HoverHandler {
+                id: tipHover
+                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                onHoveredChanged: {
+                    if (hovered) previewTipClose.stop()
+                    else if (root.previewEditable) previewTipClose.restart()
+                }
             }
-            Column {
-                id: tipContent
-                width: tipViewport.width
-                spacing: 3
-                Row {
-                    id: tipHeader
-                    spacing: 9
-                    Text {
-                        text: wordTip.hit.surface || ""
-                        textFormat: Text.PlainText
-                        color: desktop.view.darkTheme ? "#f2f7f2" : "#263a2e"
-                        font.family: "Yu Gothic UI"
-                        font.pixelSize: 15
-                        font.weight: Font.DemiBold
+            WheelHandler {
+                onWheel: (event) => {
+                    const delta = event.pixelDelta.y || event.angleDelta.y / 120 * 48
+                    tipViewport.contentY = Math.max(0, Math.min(tipViewport.contentHeight - tipViewport.height,
+                                                                tipViewport.contentY - delta))
+                    event.accepted = true
+                }
+            }
+            color: desktop.view.darkTheme ? "#202b25" : "#f8faf8"
+            border.color: desktop.view.darkTheme ? "#718077" : "#a9b9ae"
+            radius: 6
+            Flickable {
+                id: tipViewport
+                objectName: "wordTipViewport"
+                anchors.fill: parent
+                anchors.margins: 7
+                anchors.leftMargin: 10
+                anchors.rightMargin: 10
+                contentWidth: width
+                contentHeight: tipContent.implicitHeight
+                interactive: false
+                clip: true
+                ScrollIndicator.vertical: ScrollIndicator {
+                    active: tipViewport.contentHeight > tipViewport.height
+                }
+                Column {
+                    id: tipContent
+                    width: tipViewport.width
+                    spacing: 3
+                    Row {
+                        id: tipHeader
+                        width: parent.width
+                        spacing: 9
+                        Text {
+                            id: tipHeadword
+                            width: Math.min(implicitWidth, Math.max(0, tipHeader.width - tipLevel.implicitWidth - tipHeader.spacing))
+                            wrapMode: Text.WrapAnywhere
+                            text: wordTip.hit.surface || ""
+                            textFormat: Text.PlainText
+                            color: desktop.view.darkTheme ? "#f2f7f2" : "#263a2e"
+                            font.family: "Yu Gothic UI"
+                            font.pointSize: desktop.view.lookupFontSize + 2
+                            font.weight: Font.DemiBold
+                        }
+                        Text {
+                            id: tipLevel
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: wordTip.hit.level || ""
+                            visible: text.length > 0
+                            color: desktop.view.darkTheme ? "#a1d9b8" : "#216248"
+                            font.family: "Segoe UI"
+                            font.pointSize: Math.max(1, desktop.view.lookupFontSize - 2)
+                        }
                     }
                     Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: wordTip.hit.level || ""
+                        id: tipReading
+                        width: parent.width
+                        text: [wordTip.hit.reading, wordTip.hit.pos1].filter(value => !!value).join("  ·  ")
                         visible: text.length > 0
-                        color: desktop.view.darkTheme ? "#a1d9b8" : "#216248"
-                        font.family: "Segoe UI"
-                        font.pixelSize: 11
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        color: desktop.view.darkTheme ? "#b7c2bc" : "#52615b"
+                        font.family: "Yu Gothic UI"
+                        font.pointSize: desktop.view.lookupFontSize
                     }
-                }
-                Text {
-                    width: parent.width
-                    text: [wordTip.hit.reading, wordTip.hit.pos1].filter(value => !!value).join("  ·  ")
-                    visible: text.length > 0
-                    textFormat: Text.PlainText
-                    wrapMode: Text.Wrap
-                    color: desktop.view.darkTheme ? "#b7c2bc" : "#52615b"
-                    font.family: "Yu Gothic UI"
-                    font.pixelSize: 12
-                }
-                Text {
-                    id: tipText
-                    width: parent.width
-                    text: wordTip.hit.definition || ""
-                    visible: text.length > 0
-                    textFormat: Text.PlainText
-                    wrapMode: Text.Wrap
-                    color: desktop.view.darkTheme ? "#f2f7f2" : "#263a2e"
-                    font.family: "Microsoft YaHei UI"
-                    font.pixelSize: 13
+                    Text {
+                        id: tipText
+                        width: parent.width
+                        text: wordTip.hit.definition || ""
+                        visible: text.length > 0
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        color: desktop.view.darkTheme ? "#f2f7f2" : "#263a2e"
+                        font.family: "Microsoft YaHei UI"
+                        font.pointSize: desktop.view.lookupFontSize
+                    }
                 }
             }
         }

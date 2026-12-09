@@ -817,6 +817,22 @@ Pane {
                                         }
                                         color: /^#[0-9a-f]{6}$/i.test(root.value("display.foreground")) ? root.value("display.foreground") : desktop.view.foreground
                                     }
+                                    Label {
+                                        objectName: "secondaryAppearanceSample"
+                                        width: parent.width
+                                        wrapMode: Text.WrapAnywhere
+                                        text: "次の字幕をここに表示します。"
+                                        font: settingsStore.previewFont(root.value("display.fontFamilies") || [], root.value("display.secondaryFontSizePt") || 14)
+                                        color: /^#[0-9a-f]{6}$/i.test(root.value("display.foreground")) ? root.value("display.foreground") : desktop.view.foreground
+                                    }
+                                    Label {
+                                        objectName: "lookupAppearanceSample"
+                                        width: parent.width
+                                        wrapMode: Text.WrapAnywhere
+                                        text: "単語の説明をここに表示します。"
+                                        font: settingsStore.previewFont(root.value("display.fontFamilies") || [], root.value("display.lookupFontSizePt") || 12)
+                                        color: /^#[0-9a-f]{6}$/i.test(root.value("display.foreground")) ? root.value("display.foreground") : desktop.view.foreground
+                                    }
                                 }
                             }
                             Rectangle {
@@ -876,14 +892,40 @@ Pane {
                                 Rectangle { Layout.fillWidth: true; height: 1; color: root.line }
                                 RowLayout {
                                     Layout.fillWidth: true
-                                    Label { text: "字号"; color: root.ink; Layout.fillWidth: true }
+                                    Label { text: "主字幕字号"; color: root.ink; Layout.fillWidth: true }
                                     Label { text: Math.round(root.value("display.fontSizePt")) + " pt"; color: root.ink }
                                     Slider {
-                                        Accessible.name: "字号"
+                                        Accessible.name: "主字幕字号"
                                         Layout.preferredWidth: 126
                                         from: 8; to: 72
                                         value: root.value("display.fontSizePt") || 20
                                         onMoved: root.edit("display.fontSizePt", Math.round(value))
+                                    }
+                                }
+                                Rectangle { Layout.fillWidth: true; height: 1; color: root.line }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Label { text: "次字幕字号"; color: root.ink; Layout.fillWidth: true }
+                                    Label { text: Math.round(root.value("display.secondaryFontSizePt")) + " pt"; color: root.ink }
+                                    Slider {
+                                        Accessible.name: "次字幕字号"
+                                        Layout.preferredWidth: 126
+                                        from: 8; to: 72
+                                        value: root.value("display.secondaryFontSizePt") || 14
+                                        onMoved: root.edit("display.secondaryFontSizePt", Math.round(value))
+                                    }
+                                }
+                                Rectangle { Layout.fillWidth: true; height: 1; color: root.line }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Label { text: "词典内容字号"; color: root.ink; Layout.fillWidth: true }
+                                    Label { text: Math.round(root.value("display.lookupFontSizePt")) + " pt"; color: root.ink }
+                                    Slider {
+                                        Accessible.name: "词典内容字号"
+                                        Layout.preferredWidth: 126
+                                        from: 8; to: 72
+                                        value: root.value("display.lookupFontSizePt") || 12
+                                        onMoved: root.edit("display.lookupFontSizePt", Math.round(value))
                                     }
                                 }
                                 Rectangle { Layout.fillWidth: true; height: 1; color: root.line }

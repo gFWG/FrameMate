@@ -1,4 +1,5 @@
 #include "resources/SettingsStore.h"
+#include "resources/SettingsCodec.h"
 #include "resources/ModelStore.h"
 #include "desktop/DesktopViewModel.h"
 #include "lexicon/VocabularyIndex.h"
@@ -34,6 +35,8 @@ private slots:
         store.load();
         QTRY_VERIFY(store.ready());
         QVERIFY(!store.needsRepair());
+        QCOMPARE(store.values()["display.secondaryFontSizePt"].toDouble(),14.);
+        QCOMPARE(store.values()["display.lookupFontSizePt"].toDouble(),12.);
         for(const auto& route:QStringList{"local","cloudFile","cloudRealtime"}) {
             const auto prefix="segmentation."+route+".";
             QCOMPARE(store.values()[prefix+"vadEnabled"].toBool(),false);
@@ -53,7 +56,8 @@ private slots:
         QVERIFY(file.open(QIODevice::ReadOnly));
         QCOMPARE(file.readAll(),old);
         file.close();
-        store.submit({{"segmentation.cloudFile.endSilenceMs",900},{"display.theme","dark"}},KeyEdit::Keep,{});
+        store.submit({{"segmentation.cloudFile.endSilenceMs",900},{"display.theme","dark"},
+                      {"display.secondaryFontSizePt",18},{"display.lookupFontSizePt",16}},KeyEdit::Keep,{});
         QTRY_COMPARE(app.snapshot().revision,1ULL);
         QVERIFY(file.open(QIODevice::ReadOnly));
         const auto root=QJsonDocument::fromJson(file.readAll()).object();
@@ -66,6 +70,18 @@ private slots:
         QCOMPARE(segmentation["cloudRealtime"].toObject()["fixedWindowMs"].toInt(),4000);
         QCOMPARE(root["extra"].toObject()["x"].toInt(),1);
         QCOMPARE(root["display"].toObject()["theme"].toString(),QString("dark"));
+        QCOMPARE(root["display"].toObject()["secondaryFontSizePt"].toInt(),18);
+        QCOMPARE(root["display"].toObject()["lookupFontSizePt"].toInt(),16);
+        QCOMPARE(app.snapshot().display.secondaryFontSizePt,18.);
+        QCOMPARE(app.snapshot().display.lookupFontSizePt,16.);
+    }
+    void displayFontSizeValidation() {
+        for(const auto& field:QStringList{"display.fontSizePt","display.secondaryFontSizePt","display.lookupFontSizePt"}) {
+            QVERIFY(codec::valid(field,8));
+            QVERIFY(codec::valid(field,72));
+            QVERIFY(!codec::valid(field,7));
+            QVERIFY(!codec::valid(field,73));
+        }
     }
     void segmentationRepairAndNestedExtensions() {
         QTemporaryDir dir;
@@ -334,6 +350,14 @@ private slots:
         click(displayTab);
         QVERIFY(QMetaObject::invokeMethod(root,"edit",Q_ARG(QVariant,"display.fontSizePt"),Q_ARG(QVariant,28)));
         QTRY_COMPARE(sample->property("font").value<QFont>().pointSizeF(),28.);
+        auto* secondarySample=root->findChild<QQuickItem*>("secondaryAppearanceSample");
+        auto* lookupSample=root->findChild<QQuickItem*>("lookupAppearanceSample");
+        QVERIFY(secondarySample && lookupSample);
+        QVERIFY(QMetaObject::invokeMethod(root,"edit",Q_ARG(QVariant,"display.secondaryFontSizePt"),Q_ARG(QVariant,18)));
+        QVERIFY(QMetaObject::invokeMethod(root,"edit",Q_ARG(QVariant,"display.lookupFontSizePt"),Q_ARG(QVariant,16)));
+        QTRY_COMPARE(secondarySample->property("font").value<QFont>().pointSizeF(),18.);
+        QTRY_COMPARE(lookupSample->property("font").value<QFont>().pointSizeF(),16.);
+        QCOMPARE(sample->property("font").value<QFont>().pointSizeF(),28.);
         auto* warning = root->findChild<QQuickItem*>("contrastWarning");
         auto* restoreContrast = root->findChild<QQuickItem*>("restoreContrast");
         QVERIFY(warning && restoreContrast);

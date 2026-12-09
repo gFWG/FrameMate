@@ -5,12 +5,19 @@
 #include <QFont>
 #include <QGuiApplication>
 #include <QQuickTextDocument>
+#include <QScreen>
 #include <QStyleHints>
 #include <QSyntaxHighlighter>
 #include <QTextBlock>
 #include <windows.h>
 using namespace myasr::desktop;
 using namespace myasr::core;
+
+QRectF DesktopViewModel::screenWorkArea(QPointF globalPoint) const {
+    auto* screen = QGuiApplication::screenAt(globalPoint.toPoint());
+    if (!screen) screen = QGuiApplication::primaryScreen();
+    return screen ? QRectF(screen->availableGeometry()) : QRectF(0, 0, 1920, 1080);
+}
 
 namespace {
 QString levelLabel(const myasr::lexicon::VocabularyEntry& entry) {
@@ -167,6 +174,8 @@ void DesktopViewModel::refresh(const SessionSnapshot& s,bool settingsRepairRequi
     font.setPointSizeF(s.display.fontSizePt);
     font.setWeight(QFont::DemiBold);
     font.setLetterSpacing(QFont::PercentageSpacing, 101.5);
+    QFont secondaryFont(families);
+    secondaryFont.setPointSizeF(s.display.secondaryFontSizePt);
     const bool repair = settingsRepairRequired && !s.loaded;
     const bool sizeIssue = showFileSizeIssue(s);
     const bool error = repair || sizeIssue || (s.phase == Phase::Waiting &&
@@ -210,7 +219,8 @@ void DesktopViewModel::refresh(const SessionSnapshot& s,bool settingsRepairRequi
         {"visible", s.visible}, {"status", settingsRepairRequired && !s.loaded ?
             QStringLiteral("设置需要修复，请打开设置") : sessionStatus(s)}, {"route", route(s.route)},
         {"model", QString::fromStdString(s.model)}, {"device", QString::fromStdString(s.endpointName)},
-        {"fontSize", s.display.fontSizePt},
+        {"fontSize", s.display.fontSizePt}, {"secondaryFont", secondaryFont},
+        {"lookupFontSize", s.display.lookupFontSizePt},
         {"foreground", QString::fromStdString(s.display.foreground)}, {"background", background},
         {"font", font}, {"target", s.pendingTarget ?
             route(s.pendingTarget->route) + " " + QString::fromStdString(s.pendingTarget->model) : QString()}

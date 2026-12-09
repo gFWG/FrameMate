@@ -32,10 +32,12 @@ signals:
 protected:
     bool nativeEvent(const QByteArray&, void*, qintptr*) override;
     bool event(QEvent*) override;
+    bool eventFilter(QObject*, QEvent*) override;
 private:
     void layout();
     void followScreen(QScreen*);
-    void rehitWord();
+    QVariantMap wordAtPointer();
+    bool rehitWord();
     bool scrollWordTip(QWheelEvent&);
     void setWordTip(QVariantMap);
     struct CaptionHitTarget {
@@ -46,10 +48,12 @@ private:
     struct RenderState;
     std::shared_ptr<RenderState> render_;
     DesktopViewModel& model_;
-    QTimer layoutTimer_, hoverTimer_;
+    QTimer layoutTimer_, hoverTimer_, hoverLeaveTimer_;
     std::array<CaptionHitTarget, 2> captionTargets_;
     QQuickItem* wordTipViewport_{};
+    QQuickWindow* wordTipWindow_{};
     std::optional<QPointF> pointerGlobal_;
+    std::optional<QPointF> wordGlobal_;
     QVariantMap wordTip_;
     bool inSizeMove_{};
     QMetaObject::Connection screenGeometry_;

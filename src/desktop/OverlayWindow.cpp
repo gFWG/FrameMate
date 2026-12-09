@@ -101,6 +101,8 @@ OverlayWindow::OverlayWindow(DesktopViewModel& model)
     connect(&layoutTimer_, &QTimer::timeout, this, &OverlayWindow::layout);
     hoverTimer_.setSingleShot(true);
     connect(&hoverTimer_, &QTimer::timeout, this, &OverlayWindow::rehitWord);
+    hoverLeaveTimer_.setSingleShot(true);
+    connect(&hoverLeaveTimer_, &QTimer::timeout, this, &OverlayWindow::clearWordHover);
     connect(&model_, &DesktopViewModel::wordContextChanged, this, &OverlayWindow::invalidateWordHover);
     connect(this, &QWindow::widthChanged, this, &OverlayWindow::layoutLater);
     connect(this, &QWindow::screenChanged, this, &OverlayWindow::followScreen);
@@ -127,7 +129,12 @@ bool OverlayWindow::initialize() {
     captionTargets_[0].text = rootObject()->findChild<QQuickItem*>("mainText");
     captionTargets_[1].viewport = rootObject()->findChild<QQuickItem*>("previewPane");
     captionTargets_[1].text = rootObject()->findChild<QQuickItem*>("previewText");
-    wordTipViewport_ = rootObject()->findChild<QQuickItem*>("wordTipViewport");
+    wordTipWindow_ = rootObject()->findChild<QQuickWindow*>("wordTipWindow");
+    if (wordTipWindow_) {
+        wordTipWindow_->installEventFilter(this);
+        wordTipViewport_ = wordTipWindow_->findChild<QQuickItem*>("wordTipViewport");
+    }
+    if (!wordTipViewport_) wordTipViewport_ = rootObject()->findChild<QQuickItem*>("wordTipViewport");
     create();
     layout();
     return true;
@@ -139,15 +146,27 @@ void OverlayWindow::setWordTip(QVariantMap tip) {
 }
 void OverlayWindow::clearWordHover() {
     pointerGlobal_.reset();
+    wordGlobal_.reset();
     hoverTimer_.stop();
+    hoverLeaveTimer_.stop();
     setWordTip({});
 }
 void OverlayWindow::invalidateWordHover() {
-    setWordTip({});
+    if (!wordTip_.isEmpty()) {
+        auto candidate = wordAtPointer();
+        for (const auto* key : {"historyId", "version", "begin16", "end16", "preview"}) {
+            if (wordTip_.value(key) != candidate.value(key)) {
+                candidate.clear();
+                break;
+            }
+        }
+        setWordTip(std::move(candidate));
+    }
+    // Let layout and the model settle before acquiring a new target.
     if (pointerGlobal_) hoverTimer_.start(0);
 }
-void OverlayWindow::rehitWord() {
-    if (!isVisible() || !pointerGlobal_ || !rootObject()) return;
+QVariantMap OverlayWindow::wordAtPointer() {
+    if (!isVisible() || !pointerGlobal_ || !rootObject()) return {};
     const auto point = mapFromGlobal(*pointerGlobal_);
     QVariantMap tip;
     if (rootObject()->contains(point)) {
@@ -168,7 +187,19 @@ void OverlayWindow::rehitWord() {
             }
         }
     }
-    setWordTip(std::move(tip));
+    return tip;
+}
+bool OverlayWindow::rehitWord() {
+    auto tip = wordAtPointer();
+    const bool hit = !tip.isEmpty();
+    if (hit) wordGlobal_ = pointerGlobal_;
+    if (!hit && !wordTip_.isEmpty()) {
+        if (!hoverLeaveTimer_.isActive()) hoverLeaveTimer_.start(220);
+    } else {
+        hoverLeaveTimer_.stop();
+        setWordTip(std::move(tip));
+    }
+    return hit;
 }
 bool OverlayWindow::scrollWordTip(QWheelEvent& event) {
     if (!wordTipViewport_) return false;
@@ -180,8 +211,7 @@ bool OverlayWindow::scrollWordTip(QWheelEvent& event) {
     if (!pixels) return false;
     // Verify the hit at the wheel location before claiming the event from the caption.
     pointerGlobal_ = mapToGlobal(event.position());
-    rehitWord();
-    if (wordTip_.isEmpty()) return false;
+    if (!rehitWord()) return false;
     const auto last = wordTipViewport_->property("contentHeight").toReal() - wordTipViewport_->height();
     if (last <= 0) return false;
     const auto current = wordTipViewport_->property("contentY").toReal();
@@ -244,14 +274,18 @@ bool OverlayWindow::event(QEvent* e) {
     const bool handled = QQuickView::event(e);
     switch (e->type()) {
     case QEvent::MouseMove:
+        hoverLeaveTimer_.stop();
         pointerGlobal_ = mapToGlobal(static_cast<QMouseEvent*>(e)->position());
         rehitWord();
         break;
     case QEvent::Enter:
+        hoverLeaveTimer_.stop();
         pointerGlobal_ = mapToGlobal(static_cast<QEnterEvent*>(e)->position());
         hoverTimer_.start(0);
         break;
     case QEvent::Leave:
+        hoverLeaveTimer_.start(220);
+        break;
     case QEvent::Hide:
         clearWordHover();
         break;
@@ -270,6 +304,31 @@ bool OverlayWindow::event(QEvent* e) {
         SetWindowPos(hwnd,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_FRAMECHANGED);
     }
     return handled;
+}
+bool OverlayWindow::eventFilter(QObject* watched, QEvent* e) {
+    if (watched == wordTipWindow_) {
+        switch (e->type()) {
+        case QEvent::Enter:
+            if (wordGlobal_) pointerGlobal_ = wordGlobal_;
+            hoverLeaveTimer_.stop();
+            break;
+        case QEvent::MouseMove:
+            hoverLeaveTimer_.stop();
+            break;
+        case QEvent::Leave:
+            hoverLeaveTimer_.start(220);
+            break;
+        case QEvent::PlatformSurface:
+            if (static_cast<QPlatformSurfaceEvent*>(e)->surfaceEventType() == QPlatformSurfaceEvent::SurfaceCreated) {
+                const auto hwnd = reinterpret_cast<HWND>(wordTipWindow_->winId());
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW);
+                SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            }
+            break;
+        default: break;
+        }
+    }
+    return QQuickView::eventFilter(watched, e);
 }
 bool OverlayWindow::nativeEvent(const QByteArray& kind, void* message, qintptr* result) {
     auto* msg = static_cast<MSG*>(message);

@@ -46,7 +46,8 @@ QVariantMap fields(const SettingsView& s) {
         {"recognition.realtimeModelId",QString::fromStdString(s.realtimeModel)},
         {"dictionary.csvPath",QVariant{}},
         {"display.historyLimit",int(d.historyLimit)},{"display.fontFamilies",fonts},
-        {"display.fontSizePt",d.fontSizePt},{"display.foreground",QString::fromStdString(d.foreground)},
+        {"display.fontSizePt",d.fontSizePt},{"display.secondaryFontSizePt",d.secondaryFontSizePt},
+        {"display.lookupFontSizePt",d.lookupFontSizePt},{"display.foreground",QString::fromStdString(d.foreground)},
         {"display.background",QString::fromStdString(d.background)},
         {"display.backgroundOpacity",d.backgroundOpacity},{"display.theme",QString::fromStdString(d.theme)}, {"display.geometry",QVariant{}}};
     const auto addSegmentation=[&](const QString& route,const SegmentationSettings& value) {
@@ -115,7 +116,7 @@ bool valid(const QString& name,const QJsonValue& v) {
     }
     if(name=="display.theme") return v.isString() && QStringList{"system","light","dark"}.contains(v.toString());
     if(name=="display.historyLimit") return range(v,1,50,true);
-    if(name=="display.fontSizePt") return range(v,8,72);
+    if(name=="display.fontSizePt" || name=="display.secondaryFontSizePt" || name=="display.lookupFontSizePt") return range(v,8,72);
     if(name=="display.backgroundOpacity") return range(v,0,1);
     if(name=="display.background" || name=="display.foreground") {
         static const QRegularExpression color("^#[a-fA-F0-9]{6}$");
@@ -169,6 +170,8 @@ SessionSettings decode(const QJsonObject& root) {
     d.fontFamilies.clear();
     for(auto f:get("display.fontFamilies").toArray()) d.fontFamilies.push_back(f.toString().toStdString());
     d.fontSizePt=get("display.fontSizePt").toDouble();
+    d.secondaryFontSizePt=get("display.secondaryFontSizePt").toDouble();
+    d.lookupFontSizePt=get("display.lookupFontSizePt").toDouble();
     d.foreground=str("display.foreground");
     d.background=str("display.background");
     d.backgroundOpacity=get("display.backgroundOpacity").toDouble();

@@ -1,10 +1,12 @@
 #include "desktop/AppComposition.h"
+#include "desktop/DesktopViewModel.h"
 #include <QGuiApplication>
 #include <QColor>
 #include <QDir>
 #include <algorithm>
 #include <QScreen>
 #include <QScopeGuard>
+#include <QStyleHints>
 #include <QQuickItem>
 #include <QtTest>
 #include <windows.h>
@@ -16,6 +18,91 @@ class DesktopReplay : public QObject {
 public:
     bool foregroundUnavailable = false;
 private slots:
+    void menuWorkbench() {
+        AppComposition app({}, std::chrono::steady_clock::now, []{ return false; });
+        QVERIFY(app.start());
+        auto window = std::make_unique<QWindow>();
+        auto* workbench = window.get();
+        app.setSettingsWindow(std::move(window));
+        auto& overlay = app.overlay();
+        QTRY_VERIFY(overlay.isExposed());
+        auto* menu = overlay.rootObject()->findChild<QObject*>("captionMenu");
+        auto* item = overlay.rootObject()->findChild<QQuickItem*>("settingsMenuItem");
+        QSignalSpy commands(&app.desktop(), &DesktopViewModel::requested);
+        QVERIFY(menu);
+        QVERIFY(item);
+        bool deliveredWhileClosed = true;
+        connect(&app.desktop(), &DesktopViewModel::requested, this, [&](DesktopViewModel::Command command) {
+            if (command == DesktopViewModel::Settings)
+                deliveredWhileClosed = deliveredWhileClosed && menu->property("dismissalComplete").toBool()
+                                       && !menu->property("visible").toBool();
+        });
+        const auto openMenu = [&] {
+            QTest::mouseClick(&overlay, Qt::RightButton, {}, QPoint(overlay.width() - 8, overlay.height() - 8));
+            return QTest::qWaitFor([&] {
+                return item->isVisible() && item->window() && item->window() != &overlay;
+            }, 5000);
+        };
+        const auto chooseWorkbench = [&] {
+            auto* popup = item->window();
+            const auto rect = QRectF(item->mapToScene(QPointF()), item->size());
+            QTest::mouseClick(popup, Qt::LeftButton, {}, rect.center().toPoint());
+        };
+        QVERIFY2(openMenu(), "Initial menu opening failed");
+        QVERIFY(QMetaObject::invokeMethod(menu, "close"));
+        QTRY_VERIFY(menu->property("dismissalComplete").toBool());
+        QTest::qWait(QGuiApplication::styleHints()->mouseDoubleClickInterval() + 50);
+        QVERIFY2(openMenu(), "Menu reopening after dismissal failed");
+        chooseWorkbench();
+        QTRY_COMPARE(commands.size(), 1);
+        QTRY_VERIFY(workbench->isVisible());
+        workbench->showMaximized();
+        QTRY_VERIFY(workbench->windowStates().testFlag(Qt::WindowMaximized));
+        QVERIFY2(openMenu(), "Menu reopening with maximized workbench failed");
+        chooseWorkbench();
+        QTRY_COMPARE(commands.size(), 2);
+        QTRY_VERIFY(workbench->windowStates().testFlag(Qt::WindowMaximized));
+        workbench->setWindowStates(Qt::WindowMaximized | Qt::WindowMinimized);
+        QTRY_VERIFY(workbench->windowStates().testFlag(Qt::WindowMinimized));
+        QVERIFY2(openMenu(), "Menu reopening with minimized workbench failed");
+        chooseWorkbench();
+        QTRY_COMPARE(commands.size(), 3);
+        QTRY_VERIFY(!workbench->windowStates().testFlag(Qt::WindowMinimized));
+        QVERIFY(workbench->windowStates().testFlag(Qt::WindowMaximized));
+        QVERIFY(deliveredWhileClosed);
+    }
+    void menuWorkbenchForeground() {
+        AppComposition app({}, std::chrono::steady_clock::now, []{ return false; });
+        QVERIFY(app.start());
+        auto window = std::make_unique<QWindow>();
+        auto* workbench = window.get();
+        workbench->resize(400, 250);
+        app.setSettingsWindow(std::move(window));
+        workbench->show();
+        QTRY_VERIFY(workbench->isExposed());
+        QWindow cover;
+        cover.resize(500, 350);
+        cover.setPosition(workbench->position());
+        cover.show();
+        QTRY_VERIFY(cover.isExposed());
+        const auto coverHwnd = reinterpret_cast<HWND>(cover.winId());
+        SetForegroundWindow(coverHwnd);
+        if (!QTest::qWaitFor([&]{ return GetForegroundWindow() == coverHwnd; }, 500)) {
+            foregroundUnavailable = true;
+            QSKIP("Windows did not grant foreground activation to the covering window.");
+        }
+        auto& overlay = app.overlay();
+        QTRY_VERIFY(overlay.isExposed());
+        auto* item = overlay.rootObject()->findChild<QQuickItem*>("settingsMenuItem");
+        QVERIFY(item);
+        QTest::mouseClick(&overlay, Qt::RightButton, {}, QPoint(overlay.width() - 8, overlay.height() - 8));
+        QTRY_VERIFY(item->isVisible() && item->window() && item->window() != &overlay);
+        auto* popup = item->window();
+        const auto rect = QRectF(item->mapToScene(QPointF()), item->size());
+        QTest::mouseClick(popup, Qt::LeftButton, {}, rect.center().toPoint());
+        const auto workbenchHwnd = reinterpret_cast<HWND>(workbench->winId());
+        QTRY_COMPARE(GetForegroundWindow(), workbenchHwnd);
+    }
     void menuExit_data() {
         QTest::addColumn<bool>("toolbar");
         QTest::addColumn<int>("screenIndex");
@@ -410,7 +497,8 @@ int main(int argc, char** argv) {
     DesktopReplay replay;
     const int result = QTest::qExec(&replay,argc,argv);
     // Surface the separate foreground proof as skipped in CTest as well as QtTest.
-    if (result == 0 && replay.foregroundUnavailable && app.arguments().value(1) == "foregroundClick")
+    if (result == 0 && replay.foregroundUnavailable &&
+        (app.arguments().value(1) == "foregroundClick" || app.arguments().value(1) == "menuWorkbenchForeground"))
         return 77;
     return result;
 }

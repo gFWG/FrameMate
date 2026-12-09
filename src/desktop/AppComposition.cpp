@@ -17,6 +17,7 @@
 #include <QStyleHints>
 #include <QQmlEngine>
 #include <QTimer>
+#include <windows.h>
 
 static void initDesktopResources() { Q_INIT_RESOURCE(desktop_qml); }
 using namespace myasr::desktop;
@@ -133,9 +134,16 @@ struct AppComposition::Impl {
             }
             if (settings->windowStates().testFlag(Qt::WindowMinimized))
                 settings->setWindowStates(settings->windowStates() & ~Qt::WindowMinimized);
-            settings->show();
+            if (!settings->isVisible()) settings->show();
             settings->raise();
             settings->requestActivate();
+            QTimer::singleShot(100, &app, [window = QPointer<QWindow>(settings.get())] {
+                if (!window || !window->isVisible()) return;
+                const auto hwnd = reinterpret_cast<HWND>(window->winId());
+                if (GetForegroundWindow() == hwnd) return;
+                FLASHWINFO flash{sizeof(FLASHWINFO), hwnd, FLASHW_TRAY | FLASHW_TIMERNOFG, 0, 0};
+                FlashWindowEx(&flash);
+            });
             break;
         }
     }
