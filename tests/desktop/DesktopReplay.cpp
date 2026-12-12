@@ -432,6 +432,22 @@ private:
         QVERIFY(preview);
         QTRY_COMPARE(preview->property("text").toString(), QString("D"));
         QCOMPARE(main->property("text").toString(), QString("B"));
+        auto* returnLive = app.overlay().rootObject()->findChild<QQuickItem*>("returnLive");
+        QVERIFY(returnLive);
+        QTRY_VERIFY(returnLive->isEnabled());
+        if (!screenshots.isEmpty()) {
+            QTest::mouseMove(&app.overlay(), returnLive->mapToScene(returnLive->boundingRect().center()).toPoint());
+            QTRY_VERIFY(returnLive->isVisible());
+            QTest::qWait(100);
+            QVERIFY(app.overlay().grabWindow().save(QDir(screenshots).filePath("overlay-history.png")));
+        }
+        click(returnLive);
+        QTRY_COMPARE(main->property("text").toString(), QString("D"));
+        QVERIFY(!app.snapshot().captions.selected);
+        click(previous);
+        QTRY_COMPARE(main->property("text").toString(), QString("C"));
+        click(previous);
+        QTRY_COMPARE(main->property("text").toString(), QString("B"));
         auto* next = app.overlay().rootObject()->findChild<QQuickItem*>("next");
         QVERIFY(next);
         click(next);

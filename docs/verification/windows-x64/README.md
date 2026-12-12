@@ -22,6 +22,8 @@ CMake 默认下载并校验固定的 whisper.cpp 归档。若使用本地源码�
 
 `ctest --preset win-debug -L core` 可单跑字幕测试，`-L session` 可单跑会话测试。设备、桌面或测试资源缺失时部分用例会跳过，检查 CTest 与 Qt Test 的跳过记录。完整运行 `local.cpu` 需要将环境变量 `MYASR_BASE_MODEL` 指向固定的 `base-q5_1` 权重，`MYASR_AUDIO_FIXTURES` 指向含六个指定 WAV 和 `reference.json` 的目录。集成测试中比较实时音频的用例还需 `MYASR_QUALITY_WAV` 指向下文同一份标注音轨。[本地夹具约定](../../../tests/local/WhisperQueue.cpp) · [集成回放](../../../tests/integration/AppScenarios.cpp)
 
+在已解锁的桌面上，配置时加 `-DMYASR_OCR_NATIVE_TESTS=ON` 并重新编译，可用 `ctest --preset win-debug -L native -V` 运行交互测试。这些测试会移动鼠标、点击并切换前台窗口，运行期间请勿操作桌面。`settings.screen_picker` 在每块显示器上验证吸管取色。`ocr.capture.app.d3d11` 和 `ocr.capture.app.software` 使用 `resources/test_pic/5.png` 与 `6.png`，覆盖静止画面手动刷新、查词及连续翻页。完成后可用 `cmake --preset win-x64 -DMYASR_OCR_NATIVE_TESTS=OFF` 恢复默认测试范围。
+
 配置时若 `resources/dialogue_2000.csv` 存在，可在构建后用 `ctest --preset win-release -R '^lexicon\.corpus$' -V` 回放整份语料。测试直接加载随包词表源文件 `resources/merged-vocabulary.csv`。构建与安装将它复制为程序目录中的 `resources/vocabulary.csv`。原版和精简版 UniDic 逐句使用同一词表，比对字幕中每个命中词条的 ID、顺序及 UTF-16 起止位置。
 
 ## Release 目录包

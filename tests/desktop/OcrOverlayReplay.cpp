@@ -147,6 +147,8 @@ int main(int argc, char** argv) {
     app.desktop().setDictionary({1}, vocabulary);
     desktop::OcrOverlayWindow overlay(app.desktop());
     int toggles = 0;
+    int refreshes = 0;
+    QObject::connect(&overlay, &desktop::OcrOverlayWindow::refreshRequested, &overlay, [&] { ++refreshes; });
     QObject::connect(&overlay, &desktop::OcrOverlayWindow::toggleRequested, &overlay, [&] {
         ++toggles;
         overlay.setContentVisible(!overlay.contentVisible());
@@ -180,6 +182,12 @@ int main(int argc, char** argv) {
         if (!click(gameHwnd, empty) || !waitUntil([&] { return toggles == round * 2 + 2 && overlay.contentVisible(); })) return 14;
         if (shared->gameClicks || GetForegroundWindow() != gameHwnd) return 15;
     }
+    const auto refreshCenter = QPointF(overlay.refreshRect().center()) * overlay.devicePixelRatio();
+    const QPoint refreshPoint = roi.topLeft() + refreshCenter.toPoint();
+    if (!SetCursorPos(refreshPoint.x(), refreshPoint.y()) ||
+        !waitUntil([&] { return overlay.showButton(); }) ||
+        !click(gameHwnd, refreshPoint) || !waitUntil([&] { return refreshes == 1; }) ||
+        toggles != 40 || shared->gameClicks) return 33;
     if (!capture(QString::fromLatin1(renderer) + "-redrawn", gameHwnd, DWORD(game.processId()))) return 16;
     bool hit = false;
     QPoint hitPoint;

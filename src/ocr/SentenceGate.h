@@ -30,6 +30,10 @@ public:
     // the caller must clear its previously displayed sentence.
     bool observe(TimePoint time, bool changed);
 
+    // Request immediate recognition of the latest observed frame. A running
+    // inference completes first and its older result will be discarded.
+    bool refresh(TimePoint time);
+
     // No deadline is exposed while the worker is busy. After a completion,
     // schedule the returned deadline even if no further frames arrive.
     std::optional<TimePoint> deadline() const;

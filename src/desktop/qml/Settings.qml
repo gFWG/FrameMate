@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Controls.Basic as Basic
 import QtQuick.Layouts
 import QtQuick.Dialogs
 import MyASR.Desktop 1.0
@@ -41,7 +42,7 @@ Pane {
     readonly property bool dark: theme === "dark" || (theme === "system" && Qt.styleHints.colorScheme === Qt.Dark)
     readonly property color ink: dark ? "#f1f6f4" : "#182523"
     readonly property color muted: dark ? "#afbfba" : "#586762"
-    readonly property color disabledInk: dark ? "#97a39c" : "#68766f"
+    readonly property color disabledInk: dark ? "#a1b2ac" : "#596a63"
     readonly property color surface: dark ? "#242e2f" : "#ffffff"
     readonly property color line: dark ? "#3b4949" : "#d7dfdc"
     readonly property color accent: dark ? "#82dcb9" : "#116e57"
@@ -89,29 +90,10 @@ Pane {
         desktop.selectHistory(entry.id)
         page = 0
     }
-    function fieldPage(name) {
-        if (name.indexOf("ocr.") === 0) return 5
-        if (name === "display.historyLimit") return 1
-        if (name.startsWith("dictionary.") || name.startsWith("display.lookup")) return 4
-        return 0
-    }
-    function pageEdits() {
-        const selected = ({})
-        for (const name of Object.keys(edits))
-            if (settingsStore.needsRepair || fieldPage(name) === page || name === "display.theme")
-                selected[name] = edits[name]
-        return selected
-    }
-    function savePage() {
-        submittedEdits = pageEdits()
-        submittedKey = (page === 0 || settingsStore.needsRepair) && keyIntent !== "keep"
-        settingsStore.save(submittedEdits, submittedKey ? keyIntent : "keep", submittedKey ? secret.text : "", repairConfirmed)
-    }
-    function cancelPage() {
-        const remaining = Object.assign({}, edits)
-        for (const name of Object.keys(pageEdits())) delete remaining[name]
-        edits = remaining
-        if (page === 0 || settingsStore.needsRepair) { keyIntent = "keep"; formGeneration++ }
+    function saveAll() {
+        submittedEdits = edits
+        submittedKey = keyIntent !== "keep"
+        settingsStore.save(submittedEdits, keyIntent, keyIntent === "set" ? secret.text : "", repairConfirmed)
     }
     Component.onCompleted: { reset(); page = ocrMode ? 5 : 0 }
     Connections { target: settingsStore; function onSaved() {
@@ -140,13 +122,12 @@ Pane {
         }
     }
     property bool storeReady: settingsStore.ready
-    readonly property bool hasChanges: hasPageChanges
-    readonly property bool hasPageChanges: Object.keys(pageEdits()).length > 0 || ((page === 0 || settingsStore.needsRepair) && keyIntent !== "keep")
+    readonly property bool hasChanges: Object.keys(edits).length > 0 || keyIntent !== "keep"
     readonly property string problem: settingsStore.saving ? "" : settingsStore.problem
     readonly property bool showSaveBar: hasChanges || !!problem || settingsStore.needsRepair || settingsStore.saving
     onStoreReadyChanged: if (storeReady) reset()
 
-    component RetryButton: Button {
+    component RetryButton: WorkbenchButton {
         text: "重试"
         visible: desktop.view.canRetryRecognition === true
         enabled: visible && settingsStore.ready && !settingsStore.saving
@@ -171,7 +152,7 @@ Pane {
         name: "info"
         color: root.muted
     }
-    component PageButton: Button {
+    component PageButton: Basic.Button {
         id: pageButton
         required property int pageIndex
         required property string glyph
@@ -347,7 +328,7 @@ Pane {
             PageButton { objectName: "historyPage"; pageIndex: 1; glyph: "history"; text: "语音历史" }
             PageButton { objectName: "dictionaryPage"; pageIndex: 4; glyph: "book-open"; text: "日语查词" }
             Item { Layout.fillHeight: !root.compactNavigation; Layout.fillWidth: root.compactNavigation }
-            Button {
+            Basic.Button {
                 id: themeButton
                 Layout.fillWidth: !root.compactNavigation
                 Layout.preferredWidth: root.compactNavigation ? 36 : -1
@@ -355,6 +336,13 @@ Pane {
                 objectName: "themeChoice"
                 Accessible.name: "界面主题"
                 flat: true
+                enabled: settingsStore.ready && !settingsStore.saving
+                background: Rectangle {
+                    radius: 5
+                    color: themeButton.hovered || themeButton.down ? root.palette.alternateBase : "transparent"
+                    border.width: themeButton.visualFocus ? 1 : 0
+                    border.color: root.accent
+                }
                 horizontalPadding: root.compactNavigation ? 8 : 12
                 contentItem: RowLayout {
                     spacing: 11
@@ -365,12 +353,45 @@ Pane {
                     Label { visible: !root.compactNavigation; text: root.theme === "light" ? "浅色" : root.theme === "dark" ? "深色" : "跟随系统"; color: root.ink; font.pixelSize: 13; Layout.fillWidth: true }
                 }
                 onClicked: themeMenu.open()
-                Menu {
+                Basic.Menu {
                     id: themeMenu
+                    objectName: "themeMenu"
+                    palette: root.palette
+                    padding: 4
+                    width: 134
                     y: root.compactNavigation ? themeButton.height : -height
-                    MenuItem { text: "跟随系统"; checkable: true; checked: root.theme === "system"; onTriggered: root.edit("display.theme", "system") }
-                    MenuItem { text: "浅色"; checkable: true; checked: root.theme === "light"; onTriggered: root.edit("display.theme", "light") }
-                    MenuItem { text: "深色"; checkable: true; checked: root.theme === "dark"; onTriggered: root.edit("display.theme", "dark") }
+                    background: Rectangle { radius: 7; color: root.surface; border.color: root.line }
+                    component ThemeItem: Basic.MenuItem {
+                        id: option
+                        required property string mode
+                        checkable: true
+                        checked: root.theme === mode
+                        onTriggered: root.edit("display.theme", mode)
+                        implicitHeight: 34
+                        indicator: null
+                        leftPadding: 10
+                        rightPadding: 10
+                        background: Rectangle {
+                            radius: 4
+                            color: option.highlighted || option.hovered ? root.accent : "transparent"
+                        }
+                        contentItem: RowLayout {
+                            Label {
+                                Layout.fillWidth: true
+                                color: option.highlighted || option.hovered ? root.palette.highlightedText : root.ink
+                                text: option.text
+                                font.pixelSize: 13
+                            }
+                            WorkbenchIcon {
+                                visible: option.checked
+                                name: "check"
+                                color: option.highlighted || option.hovered ? root.palette.highlightedText : root.accent
+                            }
+                        }
+                    }
+                    ThemeItem { text: "跟随系统"; mode: "system" }
+                    ThemeItem { text: "浅色"; mode: "light" }
+                    ThemeItem { text: "深色"; mode: "dark" }
                 }
             }
         }
@@ -424,7 +445,7 @@ Pane {
                             }
                             Hint { visible: root.page === 4; text: "语音字幕与窗口 OCR 共用" }
                             Item { Layout.fillWidth: true }
-                            NumberField { visible: root.page === 1; Layout.fillWidth: false; title: "保留"; field: "display.historyLimit"; minimum: 1; maximum: 50; unit: "条" }
+                            NumberField { visible: root.page === 1; enabled: settingsStore.ready && !settingsStore.saving; Layout.fillWidth: false; title: "保留"; field: "display.historyLimit"; minimum: 1; maximum: 50; unit: "条" }
                             RetryButton { objectName: "retryRecognition"; visible: root.page === 0 && desktop.view.canRetryRecognition === true }
                             WorkbenchButton {
                                 objectName: "desktopView"
@@ -625,20 +646,20 @@ Pane {
                                             currentIndex: model.indexOf(root.value(field))
                                             onActivated: root.edit(field, model[currentIndex])
                                         }
-                                        Button {
+                                        WorkbenchButton {
                                             objectName: "downloadModel"
                                             visible: modelActions.local && !(modelActions.status.installed || []).includes(modelActions.selected) && !modelActions.status.download
                                             text: "下载模型"
                                             enabled: !!modelActions.status.canInstall
                                             onClicked: modelStore.install(modelActions.selected)
                                         }
-                                        Button {
+                                        WorkbenchButton {
                                             objectName: "cancelModel"
                                             visible: modelActions.local && !!modelActions.status.download
                                             text: "取消下载"
                                             onClicked: modelStore.cancel()
                                         }
-                                        Button {
+                                        WorkbenchButton {
                                             objectName: "deleteModel"
                                             visible: modelActions.local && (modelActions.status.installed || []).includes(modelActions.selected) && !modelActions.status.download
                                             text: "删除模型"
@@ -670,7 +691,7 @@ Pane {
                                             text: root.keyIntent === "clear" ? "保存后清除密钥" : root.keyIntent === "set" ? "已输入新密钥" : settingsStore.hasKey ? "已配置" : "未配置"
                                         }
                                     }
-                                    Button {
+                                    WorkbenchButton {
                                         objectName: "editCloudKey"
                                         visible: !recognitionPageContent.editingKey
                                         text: root.keyIntent === "clear" ? "撤销清除" : settingsStore.hasKey ? "更改密钥" : "配置密钥"
@@ -684,7 +705,7 @@ Pane {
                                         }
                                     }
                                 }
-                                TextField {
+                                Basic.TextField {
                                     id: secret
                                     objectName: "cloudKey"
                                     visible: !modelActions.local && recognitionPageContent.editingKey
@@ -692,6 +713,14 @@ Pane {
                                     echoMode: TextInput.Password
                                     placeholderText: "输入新密钥，保留原值请留空"
                                     placeholderTextColor: root.muted
+                                    color: root.ink
+                                    selectionColor: root.accent
+                                    selectedTextColor: root.palette.highlightedText
+                                    background: Rectangle {
+                                        color: root.surface
+                                        radius: 5
+                                        border.color: secret.activeFocus ? root.accent : root.line
+                                    }
                                     onTextEdited: root.keyIntent = text.length ? "set" : "keep"
                                     Connections { target: root; function onFormGenerationChanged() { secret.clear() } }
                                 }
@@ -699,7 +728,7 @@ Pane {
                                     Layout.fillWidth: true
                                     visible: !modelActions.local && recognitionPageContent.editingKey
                                     spacing: 8
-                                    Button {
+                                    WorkbenchButton {
                                         objectName: "cancelCloudKey"
                                         text: "取消"
                                         onClicked: {
@@ -708,7 +737,7 @@ Pane {
                                             recognitionPageContent.editingKey = false
                                         }
                                     }
-                                    Button {
+                                    WorkbenchButton {
                                         objectName: "clearCloudKey"
                                         visible: settingsStore.hasKey
                                         text: "清除密钥"
@@ -732,7 +761,7 @@ Pane {
                                         spacing: 3
                                         Label { Layout.fillWidth: true; text: "按语音停顿断句"; color: root.ink }
                                     }
-                                    Switch {
+                                    WorkbenchSwitch {
                                         id: vadSwitch
                                         Accessible.name: "按语音停顿断句"
                                         checked: root.value(segmentationCard.prefix + "vadEnabled") === true
@@ -891,8 +920,8 @@ Pane {
                             RowLayout {
                                 id: contrastNotice
                                 anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: 12; rightMargin: 12 }
-                                Label {
-                                    font.family: "Segoe MDL2 Assets"
+                                WorkbenchIcon {
+                                    name: "circle-alert"
                                     color: root.dark ? "#f3cb7c" : "#865916"
                                 }
                                 Label {
@@ -902,9 +931,10 @@ Pane {
                                     text: "文字对比度低"
                                     color: root.dark ? "#f3cb7c" : "#865916"
                                 }
-                                Button {
+                                WorkbenchButton {
                                     flat: true
                                     text: "使用高对比配色"
+                                    enabled: !settingsStore.saving
                                     objectName: "restoreContrast"
                                     onClicked: {
                                         root.edit("display.foreground", "#FFFFFF")
@@ -926,7 +956,7 @@ Pane {
                                 RowLayout {
                                     Layout.fillWidth: true
                                     Label { font.pixelSize: 15; text: "词表"; color: root.ink; font.weight: Font.DemiBold; Layout.fillWidth: true }
-                                    Button { visible: !!root.value("dictionary.csvPath"); text: "恢复随包词表"; flat: true; onClicked: root.edit("dictionary.csvPath", null) }
+                                    WorkbenchButton { visible: !!root.value("dictionary.csvPath"); text: "恢复随包词表"; flat: true; onClicked: root.edit("dictionary.csvPath", null) }
                                     WorkbenchButton { glyph: "folder-open"; text: "选择 CSV…"; onClicked: chooser.open() }
                                 }
                                 RowLayout {
@@ -1031,7 +1061,7 @@ Pane {
                                     }
                                 }
                             }
-                            Button {
+                            WorkbenchButton {
                                 id: csvDetails
                                 visible: !!root.value("dictionary.csvPath") || !!settingsStore.dictionaryMessage
                                 flat: true
@@ -1067,16 +1097,21 @@ Pane {
                         Layout.fillWidth: true
                         visible: root.hasChanges || settingsStore.needsRepair || settingsStore.saving
                         Item { Layout.fillWidth: true }
-                        Button { text: "取消更改"; enabled: root.hasPageChanges && !settingsStore.saving; onClicked: root.cancelPage() }
+                        WorkbenchButton {
+                            objectName: "discardSettings"
+                            text: "取消全部更改"
+                            enabled: root.hasChanges && !settingsStore.saving
+                            onClicked: root.reset()
+                        }
                         WorkbenchButton {
                             objectName: "saveSettings"
-                   glyph: "check"
-                            text: settingsStore.saving ? "正在保存…" : "保存更改"
+                            glyph: "check"
+                            text: settingsStore.saving ? "正在保存…" : "保存全部更改"
                             highlighted: true
                             enabled: settingsStore.ready && !settingsStore.saving
-                                     && (root.hasPageChanges || settingsStore.needsRepair)
+                                     && (root.hasChanges || settingsStore.needsRepair)
                                      && (!settingsStore.needsRepair || root.repairConfirmed)
-                            onClicked: root.savePage()
+                            onClicked: root.saveAll()
                         }
                     }
                 }

@@ -8,17 +8,17 @@ Basic.Button {
     property color ink: flat ? palette.accent : palette.text
     property int iconSize: 16
     property bool compact: false
-    readonly property color contentColor: highlighted ? palette.highlightedText : ink
+    readonly property color contentColor: !enabled ? palette.text : highlighted ? palette.highlightedText : ink
     implicitWidth: contentItem.implicitWidth + leftPadding + rightPadding
     implicitHeight: highlighted ? 36 : 33
     horizontalPadding: compact ? 6 : highlighted ? 21 : flat ? 8 : 12
     verticalPadding: 0
     font.pixelSize: 13
     font.weight: highlighted ? Font.DemiBold : Font.Normal
-    opacity: enabled ? 1 : 0.48
     background: Rectangle {
         radius: 6
-        color: button.highlighted ? (button.down ? Qt.darker(button.palette.accent, 1.14)
+        color: !button.enabled ? button.palette.alternateBase
+                : button.highlighted ? (button.down ? Qt.darker(button.palette.accent, 1.14)
                 : button.hovered ? Qt.lighter(button.palette.accent, 1.09) : button.palette.accent)
                 : button.hovered || button.down ? button.palette.alternateBase
                 : button.flat ? "transparent" : button.palette.base

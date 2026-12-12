@@ -161,6 +161,11 @@ struct OcrController::Impl {
                 overlay->setContentVisible(show);
             });
             connect(overlay.get(),&OcrOverlayWindow::pauseRequested,&q,&OcrController::togglePause);
+            connect(overlay.get(),&OcrOverlayWindow::refreshRequested,&q,[this] {
+                if (!active || latest.isNull() || !gate.refresh(Clock::now())) return;
+                clearPage();
+                schedule();
+            });
             connect(overlay.get(),&OcrOverlayWindow::calibrateRequested,&q,&OcrController::calibrate);
             overlay->setStyle(style);
         }

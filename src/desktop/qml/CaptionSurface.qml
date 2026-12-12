@@ -340,21 +340,14 @@ Rectangle {
     }
     component ActionButton: Button {
         id: control
-        property bool usesGlyph: false
+        property string glyph: ""
         focusPolicy: Qt.NoFocus
         hoverEnabled: true
-        contentItem: Text {
-            text: control.text
-            color: root.foregroundColor
+        contentItem: Item { }
+        background: OverlayButtonVisual {
+            glyph: control.glyph
+            highlighted: control.down || control.hovered
             opacity: control.enabled ? 1 : 0.38
-            font.pixelSize: 12
-            font.family: control.usesGlyph ? "Segoe MDL2 Assets" : "Segoe UI"
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-        }
-        background: Rectangle {
-            radius: 4
-            color: control.down || control.hovered ? Qt.rgba(0.5, 0.56, 0.53, 0.24) : "transparent"
         }
     }
     component NavButton: ActionButton {
@@ -396,25 +389,20 @@ Rectangle {
         id: actions
         objectName: "overlayActions"
         anchors { top: parent.top; topMargin: root.compactToolbar ? 38 : 10; right: parent.right; rightMargin: 17 }
-        width: 168; height: 25
+        width: 133; height: 25
         spacing: 2
         visible: root.hovered
         ActionButton {
-            text: "回到实时"; opacity: desktop.view.live === true ? 1 : 0
+            objectName: "returnLive"
+            glyph: "corner-up-left"; Accessible.name: "回到实时"; opacity: desktop.view.live === true ? 1 : 0
             enabled: desktop.view.live === true
-            width: 60; height: 25
-            background: Rectangle {
-                radius: 4
-                color: parent.down || parent.hovered ? Qt.rgba(0.5, 0.56, 0.53, 0.24) : "transparent"
-                border.color: root.foregroundColor
-                border.width: 1
-            }
+            width: 25; height: 25
             onClicked: desktop.command(Commands.Live)
         }
-        NavButton { objectName: "previous"; usesGlyph: true; text: "\uE76B"; Accessible.name: "上一句"; enabled: desktop.view.previous; commandId: Commands.Previous }
-        NavButton { objectName: "next"; usesGlyph: true; text: "\uE76C"; Accessible.name: "下一句"; enabled: desktop.view.next; commandId: Commands.Next }
+        NavButton { objectName: "previous"; glyph: "chevron-left"; Accessible.name: "上一句"; enabled: desktop.view.previous; commandId: Commands.Previous }
+        NavButton { objectName: "next"; glyph: "chevron-right"; Accessible.name: "下一句"; enabled: desktop.view.next; commandId: Commands.Next }
         ActionButton {
-            usesGlyph: true; text: "\uE7C2"; Accessible.name: "移动浮窗"; width: 25; height: 25
+            glyph: "move"; Accessible.name: "移动浮窗"; width: 25; height: 25
             onPressed: if (root.host) root.host.moveOverlay()
             MouseArea {
                 anchors.fill: parent
@@ -439,7 +427,7 @@ Rectangle {
         }
         ActionButton {
             objectName: "captionMenuButton"
-            usesGlyph: true; text: "\uE712"; Accessible.name: "浮窗选项"; width: 25; height: 25
+            glyph: "menu"; Accessible.name: "浮窗选项"; width: 25; height: 25
             onClicked: menu.popup(mapToItem(root, 0, height))
         }
     }

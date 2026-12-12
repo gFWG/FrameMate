@@ -108,12 +108,6 @@ bool OcrLayout::render(const ocr::Page& page,const OcrStyle& style,double dpr,
     return true;
 }
 
-bool OcrLayout::intersects(const QRectF& area) const {
-    return std::any_of(targets_.begin(),targets_.end(),[&](const Target& target) {
-        return target.bounds.adjusted(-3,-3,3,5).intersects(area);
-    });
-}
-
 std::pair<int,int> OcrLayout::hit(QPointF pixel) const {
     for (size_t i=0; i<targets_.size(); ++i) {
         const auto& target=targets_[i];

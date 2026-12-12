@@ -60,6 +60,8 @@ Basic.SpinBox {
         text: control.displayText
         font.pixelSize: 13
         color: control.form.ink
+        selectionColor: control.form.accent
+        selectedTextColor: control.form.palette.highlightedText
         verticalAlignment: Text.AlignVCenter
         validator: control.validator
         inputMethodHints: Qt.ImhFormattedNumbersOnly

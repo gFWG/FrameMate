@@ -128,12 +128,7 @@ Rectangle {
                 WorkbenchButton { objectName: swatch.key + "Cancel"; text: "取消"; Basic.DialogButtonBox.buttonRole: Basic.DialogButtonBox.RejectRole }
                 WorkbenchButton { objectName: swatch.key + "Accept"; text: "确定"; enabled: hexInput.acceptableInput; highlighted: true; Basic.DialogButtonBox.buttonRole: Basic.DialogButtonBox.AcceptRole }
             }
-            onOpened: {
-                hue = selectedColor.hsvHue < 0 ? 0 : selectedColor.hsvHue
-                saturation = selectedColor.hsvSaturation
-                brightness = selectedColor.hsvValue
-                hexInput.text = swatch.colorHex(selectedColor)
-            }
+            onOpened: setColor(selectedColor)
             onSelectedColorChanged: if (swatch.previewing)
                 editor.form.edit(swatch.key, swatch.colorHex(selectedColor))
             onAccepted: {
@@ -147,6 +142,13 @@ Rectangle {
             function updateColor() {
                 selectedColor = Qt.hsva(hue, saturation, brightness, 1)
                 hexInput.text = swatch.colorHex(selectedColor)
+            }
+            function setColor(color, editingHex = false) {
+                selectedColor = color
+                hue = selectedColor.hsvHue < 0 ? 0 : selectedColor.hsvHue
+                saturation = selectedColor.hsvSaturation
+                brightness = selectedColor.hsvValue
+                if (!editingHex) hexInput.text = swatch.colorHex(selectedColor)
             }
             contentItem: ColumnLayout {
                 spacing: 12
@@ -244,17 +246,80 @@ Rectangle {
                         objectName: swatch.key + "HexInput"
                         Layout.fillWidth: true
                         color: editor.ink
+                        selectionColor: editor.form.accent
+                        selectedTextColor: editor.form.palette.highlightedText
                         selectByMouse: true
                         maximumLength: 7
+                        background: Rectangle {
+                            radius: 5
+                            color: editor.form.surface
+                            border.color: hexInput.activeFocus ? editor.form.accent : editor.form.line
+                        }
                         validator: RegularExpressionValidator { regularExpression: /#?[0-9a-fA-F]{6}/ }
                         onTextEdited: {
                             if (!acceptableInput) return
-                            picker.selectedColor = text.startsWith("#") ? text : "#" + text
-                            picker.hue = picker.selectedColor.hsvHue < 0 ? 0 : picker.selectedColor.hsvHue
-                            picker.saturation = picker.selectedColor.hsvSaturation
-                            picker.brightness = picker.selectedColor.hsvValue
+                            picker.setColor(text.startsWith("#") ? text : "#" + text, true)
                         }
                         onEditingFinished: text = swatch.colorHex(picker.selectedColor)
+                    }
+                    Rectangle {
+                        id: screenPicker
+                        objectName: swatch.key + "ScreenPicker"
+                        Layout.preferredWidth: 34
+                        Layout.preferredHeight: 34
+                        radius: 5
+                        color: editor.form.surface
+                        border.color: pickerMouse.containsMouse || activeFocus ? editor.form.accent : editor.form.line
+                        Accessible.role: Accessible.Button
+                        Accessible.name: "从屏幕取色，按住并拖动，松开选取，Esc 取消"
+                        property color original: "white"
+                        property bool selecting: false
+                        property bool moved: false
+                        function sample() {
+                            const color = desktop.screenColorAtCursor()
+                            if (color) picker.setColor(color)
+                        }
+                        function cancel() {
+                            if (!selecting) return
+                            selecting = false
+                            picker.setColor(original)
+                        }
+                        Keys.onEscapePressed: event => {
+                            if (selecting) { cancel(); event.accepted = true }
+                            else event.accepted = false
+                        }
+                        Timer {
+                            interval: 33
+                            repeat: true
+                            running: screenPicker.selecting && screenPicker.moved
+                            onTriggered: screenPicker.sample()
+                        }
+                        WorkbenchIcon { anchors.centerIn: parent; name: "pipette"; size: 17; color: editor.ink }
+                        MouseArea {
+                            id: pickerMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.CrossCursor
+                            onPressed: {
+                                screenPicker.forceActiveFocus()
+                                screenPicker.original = picker.selectedColor
+                                screenPicker.selecting = true
+                                screenPicker.moved = false
+                            }
+                            onPositionChanged: {
+                                if (screenPicker.selecting && pressed) {
+                                    screenPicker.moved = true
+                                }
+                            }
+                            onReleased: {
+                                if (screenPicker.selecting && screenPicker.moved) screenPicker.sample()
+                                screenPicker.selecting = false
+                            }
+                            onCanceled: screenPicker.cancel()
+                        }
+                        ToolTip.visible: pickerMouse.containsMouse && !screenPicker.selecting
+                        ToolTip.text: "按住并拖动到屏幕取色，松开选取，Esc 取消"
+                        ToolTip.delay: 500
                     }
                 }
             }

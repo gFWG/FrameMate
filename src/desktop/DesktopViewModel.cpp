@@ -18,6 +18,17 @@ QRectF DesktopViewModel::screenWorkArea(QPointF globalPoint) const {
     if (!screen) screen = QGuiApplication::primaryScreen();
     return screen ? QRectF(screen->availableGeometry()) : QRectF(0, 0, 1920, 1080);
 }
+QString DesktopViewModel::screenColorAtCursor() const {
+    // Use the same native coordinate space for both calls across mixed-DPI screens.
+    POINT point{};
+    if (!GetCursorPos(&point)) return {};
+    const auto screen = GetDC(nullptr);
+    if (!screen) return {};
+    const auto pixel = GetPixel(screen, point.x, point.y);
+    ReleaseDC(nullptr, screen);
+    if (pixel == CLR_INVALID) return {};
+    return QColor(GetRValue(pixel), GetGValue(pixel), GetBValue(pixel)).name();
+}
 namespace {
 QString levelLabel(const myasr::lexicon::VocabularyEntry& entry) {
     return entry.level ? QStringLiteral("N%1").arg(*entry.level) : QString{};

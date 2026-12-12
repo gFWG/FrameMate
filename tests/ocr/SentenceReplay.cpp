@@ -85,12 +85,34 @@ void stale() {
     check(!gate.observe(origin + 3s, true), "stopped gate must ignore frames");
     check(!gate.takeReady(origin + 4s), "stopped gate must not schedule");
 }
+
+void refresh() {
+    SentenceGate gate;
+    check(!gate.refresh(origin), "stopped gate must ignore refresh");
+    gate.beginRun();
+    check(!gate.refresh(origin), "refresh requires a captured frame");
+    gate.observe(origin, true);
+    auto first = gate.takeReady(origin + 250ms);
+    check(first && gate.complete(*first, true), "initial recognition failed");
+    check(gate.refresh(origin + 300ms), "refresh should accept unchanged frame");
+    check(!gate.hasResult(), "refresh invalidates previous recognition");
+    auto second = gate.takeReady(origin + 300ms);
+    check(second && second->revision != first->revision, "refresh must schedule immediately");
+    check(gate.refresh(origin + 301ms), "refresh should queue behind running inference");
+    check(!gate.complete(*second, true), "refresh must reject an older in-flight result");
+    auto third = gate.takeReady(origin + 301ms);
+    check(third && third->revision != second->revision, "queued refresh must run after completion");
+    gate.stop();
+    check(!gate.complete(*third, true), "refresh cannot publish after stop");
+    check(!gate.refresh(origin + 302ms), "stopped gate must reject refresh");
+}
 }
 
 int main(int argc, char** argv) {
     if (argc != 2) return 2;
     if (std::string_view(argv[1]) == "stability") stability();
     else if (std::string_view(argv[1]) == "stale") stale();
+    else if (std::string_view(argv[1]) == "refresh") refresh();
     else return 2;
     return 0;
 }

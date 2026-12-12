@@ -83,6 +83,7 @@ qt_add_resources(myasr_desktop desktop_qml
     FILES src/desktop/qml/Overlay.qml src/desktop/qml/CaptionSurface.qml
           src/desktop/qml/SettingsEntry.qml src/desktop/qml/Settings.qml src/desktop/qml/WordTip.qml
           src/desktop/qml/OcrSurface.qml src/desktop/qml/StyleEditor.qml src/desktop/qml/CaptionEffects.qml
+          src/desktop/qml/OverlayButtonVisual.qml
           src/desktop/qml/PreviewBackdrop.qml src/desktop/qml/images/coast.png
           src/desktop/qml/WorkbenchButton.qml src/desktop/qml/WorkbenchIcon.qml
           src/desktop/qml/WorkbenchCombo.qml src/desktop/qml/WorkbenchSwitch.qml src/desktop/qml/WorkbenchNumber.qml
@@ -315,6 +316,11 @@ if(BUILD_TESTING)
 
     include(cmake/OcrInputTest.cmake)
     include(cmake/OcrOverlayTest.cmake)
+    if(MYASR_OCR_NATIVE_TESTS)
+        add_test(NAME settings.screen_picker COMMAND settings_transaction colorPickerTransactions -o -,txt)
+        set_tests_properties(settings.screen_picker PROPERTIES LABELS "settings;desktop;native"
+            RUN_SERIAL TRUE ENVIRONMENT "MYASR_NATIVE_PICKER_TEST=1" TIMEOUT 45)
+    endif()
 endif()
 
 include(cmake/OcrCapture.cmake)

@@ -145,6 +145,7 @@ void OcrOverlayWindow::suspend() {
     hide();
     screenPx_={};
     hovering_=false;
+    hoveredButton_={};
     emit buttonChanged();
     setPage({},{});
 }
@@ -167,18 +168,11 @@ void OcrOverlayWindow::setPage(ocr::Page page,std::vector<core::Annotation> anno
 void OcrOverlayWindow::reflow() {
     dismissTip();
     layout_.render(page_,style_,devicePixelRatio(),words_);
-    // Prefer the upper corner, then the end of a short last line.
-    const auto scale=devicePixelRatio();
-    button_=[&] {
-        for (int w:{32,24}) {
-            for (int y:{0,std::max(0,height()-26)}) {
-                const QRect candidate(width()-w,y,w,26);
-                if (!layout_.intersects(QRectF(candidate.topLeft()*scale,candidate.size()*scale)))
-                    return candidate;
-            }
-        }
-        return QRect(width()-24,0,24,26);
-    }();
+    // Keep both targets in place while recognition clears and replaces the page.
+    const int w=std::clamp((width()-2)/2,0,25);
+    const int h=std::min(height(),25);
+    button_=QRect(width()-w,0,w,h);
+    refresh_=QRect(width()-2*w-2,0,w,h);
     emit buttonChanged();
     draw();
 }
@@ -194,8 +188,15 @@ void OcrOverlayWindow::dismissTip() {
     emit wordTipChanged();
 }
 void OcrOverlayWindow::point(QPointF local) {
-    if (!hovering_) { hovering_=true; emit buttonChanged(); }
+    const QRect hovered=QRectF(button_).contains(local) ? button_ :
+                        QRectF(refresh_).contains(local) ? refresh_ : QRect{};
+    if (!hovering_ || hoveredButton_!=hovered) {
+        hovering_=true;
+        hoveredButton_=hovered;
+        emit buttonChanged();
+    }
     if (!content_ || menu_->isVisible()) return;
+    if (!hovered.isEmpty()) { dismissTip(); return; }
     const auto [row,pos]=layout_.hit(local*devicePixelRatio());
     QVariantMap word;
     if (row>=0 && row<int(words_.size()))
@@ -214,6 +215,7 @@ void OcrOverlayWindow::point(QPointF local) {
 }
 void OcrOverlayWindow::leave() {
     hovering_=false;
+    hoveredButton_={};
     emit buttonChanged();
     leaveTimer_.start(220);
 }
@@ -240,6 +242,7 @@ void OcrOverlayWindow::click(QPointF local,bool right) {
     if (right) { openMenu(local); return; }
     if (menu_->isVisible()) { menu_->hide(); return; }
     if (showButton() && QRectF(button_).contains(local)) { openMenu(local); return; }
+    if (showButton() && QRectF(refresh_).contains(local)) { emit refreshRequested(); return; }
     if (content_ && layout_.hit(local*devicePixelRatio()).first>=0) return;
     emit toggleRequested();
 }

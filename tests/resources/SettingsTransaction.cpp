@@ -8,6 +8,7 @@
 #include <QFontDatabase>
 #include <QDir>
 #include <QQuickItem>
+#include <QScopeGuard>
 #include <QQmlContext>
 #include <QSemaphore>
 #include <QScreen>
@@ -26,7 +27,7 @@ using namespace myasr::resources;
 class SettingsTransaction : public QObject {
     Q_OBJECT
 private slots:
-    void ocrSettingsAndDraftIsolation() {
+    void ocrSettingsAndSharedDraft() {
         QTemporaryDir dir;
         QFile file(dir.filePath("settings.json"));
         QVERIFY(file.open(QIODevice::WriteOnly));
@@ -66,13 +67,12 @@ private slots:
         controller.setOcrMode(true);
         QCOMPARE(root->property("page").toInt(),5);
         QVERIFY(QMetaObject::invokeMethod(root,"edit",Q_ARG(QVariant,"ocr.foreground"),Q_ARG(QVariant,"#112233")));
-        QVERIFY(QMetaObject::invokeMethod(root,"savePage"));
+        QVERIFY(QMetaObject::invokeMethod(root,"saveAll"));
         QTRY_COMPARE(store.pending(),0);
         QCOMPARE(store.values()["ocr.foreground"].toString(),QStringLiteral("#112233"));
-        QCOMPARE(app.snapshot().route,Route::Local);
-        const auto edits=root->property("edits").toMap();
-        QCOMPARE(edits.value("recognition.route").toString(),QStringLiteral("cloudFile"));
-        QVERIFY(!edits.contains("ocr.foreground"));
+        QCOMPARE(app.snapshot().route,Route::CloudFile);
+        QCOMPARE(saved.count(),2);
+        QVERIFY(!root->property("hasChanges").toBool());
         QVERIFY(codec::valid("display.mode","ocr"));
         QVERIFY(!codec::valid("display.mode","unexpected"));
         QVERIFY(!codec::valid("ocr.fontSizePt",73));
@@ -551,9 +551,18 @@ private slots:
         auto* historyTab = root->findChild<QQuickItem*>("historyPage");
         QVERIFY(historyTab && QMetaObject::invokeMethod(historyTab, "click"));
         QVERIFY(QMetaObject::invokeMethod(root,"edit",Q_ARG(QVariant,"display.historyLimit"),Q_ARG(QVariant,20)));
+        QVERIFY(QMetaObject::invokeMethod(root, "edit", Q_ARG(QVariant, "ocr.fontSizePt"), Q_ARG(QVariant, 73)));
+        QVERIFY(root->setProperty("keyIntent", QStringLiteral("clear")));
         auto save=root->findChild<QQuickItem*>("saveSettings");
         QVERIFY(save && save->property("enabled").toBool());
         QVERIFY(QMetaObject::invokeMethod(save,"click"));
+        QTRY_COMPARE(store.pending(), 0);
+        QVERIFY(!store.problem().isEmpty());
+        QCOMPARE(app.snapshot().revision, 0ULL);
+        QVERIFY(root->property("hasChanges").toBool());
+        QCOMPARE(root->property("keyIntent").toString(), QStringLiteral("clear"));
+        QVERIFY(QMetaObject::invokeMethod(root, "edit", Q_ARG(QVariant, "ocr.fontSizePt"), Q_ARG(QVariant, 24)));
+        QVERIFY(QMetaObject::invokeMethod(save, "click"));
         QTRY_COMPARE(app.snapshot().revision,1ULL);
         QCOMPARE(app.snapshot().display.historyLimit,20u);
         QTRY_COMPARE(store.pending(),0);
@@ -562,7 +571,9 @@ private slots:
         QCOMPARE(json["display"].toObject()["historyLimit"].toInt(),20);
         QCOMPARE(json["extra"].toInt(),4);
         QCOMPARE(json["recognition"].toObject()["future"].toInt(),5);
-        QCOMPARE(json["cloud"].toObject()["apiKey"].toString(),"fixture");
+        QCOMPARE(json["ocr"].toObject()["fontSizePt"].toInt(), 24);
+        QVERIFY(json["cloud"].toObject()["apiKey"].toString().isEmpty());
+        QCOMPARE(root->property("keyIntent").toString(), QStringLiteral("keep"));
     }
     void workbenchStyleControls() {
         QTemporaryDir dir;
@@ -617,18 +628,33 @@ private slots:
         QTRY_COMPARE(root->property("edits").toMap().value("ocr.letterSpacing").toDouble(), 0.5);
         QVERIFY(click("shadow"));
         QVERIFY(click("dictionaryPage"));
-        QVERIFY(!item("saveSettings")->isVisible());
+        QVERIFY(item("saveSettings")->isVisible());
         QVERIFY(click("lookupUnderline"));
+        QVERIFY(click("historyPage"));
+        QVERIFY(QMetaObject::invokeMethod(root, "edit", Q_ARG(QVariant, "display.historyLimit"), Q_ARG(QVariant, 19)));
+        QVERIFY(click("livePage"));
+        QVERIFY(QMetaObject::invokeMethod(root, "edit", Q_ARG(QVariant, "display.fontSizePt"), Q_ARG(QVariant, 27)));
+        QSignalSpy saved(&store, &SettingsStore::saved);
         QVERIFY(click("saveSettings"));
         QTRY_COMPARE(store.pending(), 0);
+        QCOMPARE(saved.size(), 1);
+        QCOMPARE(store.values()["display.historyLimit"].toInt(), 19);
+        QCOMPARE(store.values()["display.fontSizePt"].toInt(), 27);
         QVERIFY(!store.values()["display.lookupUnderline"].toBool());
-        QVERIFY(store.values()["ocr.shadow"].toBool());
         QVERIFY(click("ocrPage"));
         QVERIFY(!item("shadow")->property("checked").toBool());
-        QVERIFY(click("saveSettings"));
-        QTRY_COMPARE(store.pending(), 0);
+        QVERIFY(!item("saveSettings")->isVisible());
         QCOMPARE(store.values()["ocr.letterSpacing"].toDouble(), 0.5);
         QVERIFY(!store.values()["ocr.shadow"].toBool());
+        QVERIFY(click("shadow"));
+        QVERIFY(click("dictionaryPage"));
+        QVERIFY(click("lookupUnderline"));
+        QVERIFY(click("historyPage"));
+        QVERIFY(click("discardSettings"));
+        QVERIFY(!root->property("hasChanges").toBool());
+        QVERIFY(!item("lookupUnderline")->property("checked").toBool());
+        QVERIFY(click("ocrPage"));
+        QVERIFY(!item("shadow")->property("checked").toBool());
         QVERIFY(click("livePage"));
         QVERIFY(item("shadow")->property("checked").toBool());
         QCOMPARE(item("display.letterSpacing")->property("value").toInt(), 0);
@@ -705,6 +731,33 @@ private slots:
             QTRY_COMPARE(root->size(), QSizeF(980, 680));
             auto* save = root->findChild<QQuickItem*>("saveSettings");
             QVERIFY(save && !save->isEnabled());
+            auto* route = root->findChild<QQuickItem*>("recognitionRoute");
+            QVERIFY(route);
+            route->forceActiveFocus();
+            QTest::keyClick(form, Qt::Key_Space);
+            auto* popup = route->property("popup").value<QObject*>();
+            QVERIFY(popup);
+            QTRY_VERIFY(popup->property("visible").toBool());
+            QTest::keyClick(form, Qt::Key_Down);
+            auto* list = popup->property("contentItem").value<QQuickItem*>();
+            QVERIFY(list);
+            QTRY_COMPARE(list->property("currentIndex").toInt(), 1);
+            auto* option = list->property("currentItem").value<QQuickItem*>();
+            QVERIFY(option);
+            auto* label = option->property("contentItem").value<QQuickItem*>();
+            auto* background = option->property("background").value<QQuickItem*>();
+            QVERIFY(label && background);
+            QCOMPARE(label->property("text").toString(), QStringLiteral("云端分段"));
+            QCOMPARE(background->property("color").value<QColor>(), root->property("accent").value<QColor>());
+            QCOMPARE(label->property("color").value<QColor>(), theme == "dark" ? QColor("#0a3729") : QColor("#ffffff"));
+            capture(*form, "dropdown-" + theme);
+            QTest::keyClick(form, Qt::Key_Escape);
+            QTRY_VERIFY(!popup->property("visible").toBool());
+            QCOMPARE(route->property("currentIndex").toInt(), 0);
+            auto* themeChoice = root->findChild<QQuickItem*>("themeChoice");
+            QVERIFY(themeChoice && QMetaObject::invokeMethod(themeChoice, "click"));
+            capture(*form, "theme-" + theme);
+            QTest::keyClick(form, Qt::Key_Escape);
             for (int i = 0; i < tabs.size(); ++i) {
                 auto* tab = root->findChild<QQuickItem*>(tabs[i]);
                 QVERIFY(tab && QMetaObject::invokeMethod(tab, "click"));
@@ -765,7 +818,7 @@ private slots:
         capture(*form, "voice-outline");
         QCOMPARE(plain.size(), outlined.size());
         QVERIFY2(plain != outlined, "Changing the outline must repaint the caption");
-        QVERIFY(QMetaObject::invokeMethod(root, "cancelPage"));
+        QVERIFY(QMetaObject::invokeMethod(root, "reset"));
         auto* move = preview->findChild<QQuickItem*>("previewMoveHandle");
         QVERIFY(move);
         QTest::mouseMove(form, preview->mapToScene(preview->boundingRect().center()).toPoint());
@@ -970,6 +1023,7 @@ private slots:
         QCOMPARE(dialog->property("selectedColor").value<QColor>(), QColor(original));
         QQuickItem* hexInput = nullptr;
         QQuickItem* colorPicker = nullptr;
+        QQuickItem* screenPicker = nullptr;
         QQuickWindow* popup = nullptr;
         for (auto* window : QGuiApplication::topLevelWindows()) {
             auto* quick = qobject_cast<QQuickWindow*>(window);
@@ -979,16 +1033,80 @@ private slots:
                 auto* item = pending.takeLast();
                 if (item->objectName() == "display.foregroundHexInput") { hexInput = item; popup = quick; }
                 if (item->objectName() == "display.foregroundColorField") colorPicker = item;
+                if (item->objectName() == "display.foregroundScreenPicker") screenPicker = item;
                 pending.append(item->childItems());
             }
             if (hexInput) break;
         }
-        QVERIFY(hexInput && colorPicker);
+        QVERIFY(hexInput && colorPicker && screenPicker);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QTRY_VERIFY(screenPicker->width() > 0 && screenPicker->height() > 0);
+        // Popup.opened can precede the layout pass that centers the dialog.
+        QSignalSpy frames(popup, &QQuickWindow::frameSwapped);
+        popup->update();
+        QTRY_VERIFY(frames.size() > 0);
         const auto screenshots = qEnvironmentVariable("MYASR_UI_SCREENSHOTS");
         if (!screenshots.isEmpty()) {
             QVERIFY(QDir().mkpath(screenshots));
             QVERIFY(popup->grabWindow().save(QDir(screenshots).filePath("color-picker.png")));
         }
+        const auto screenPickerPos = screenPicker->mapToScene(QPointF(screenPicker->width() / 2, screenPicker->height() / 2)).toPoint();
+        if (qEnvironmentVariableIsSet("MYASR_NATIVE_PICKER_TEST")) {
+            const auto cursor = QCursor::pos();
+            const auto restoreCursor = qScopeGuard([&] { QCursor::setPos(cursor); });
+            int index = 0;
+            for (auto* screen : QGuiApplication::screens()) {
+                QQuickWindow target;
+                target.setFlags(Qt::Tool | Qt::WindowDoesNotAcceptFocus | Qt::WindowStaysOnTopHint | Qt::FramelessWindowHint);
+                target.setScreen(screen);
+                target.setGeometry(QRect(screen->availableGeometry().topLeft() + QPoint(15, 15), QSize(80, 80)));
+                const QColor expected(32, 103, 128 + index++);
+                target.setColor(expected);
+                target.show();
+                QTRY_VERIFY(target.isExposed());
+                const auto center = screenPicker->mapToScene(screenPicker->boundingRect().center()).toPoint();
+                QCursor::setPos(popup->mapToGlobal(center));
+                POINT point{};
+                QVERIFY(GetCursorPos(&point));
+                QVERIFY(WindowFromPoint(point) == reinterpret_cast<HWND>(popup->winId()));
+                INPUT mouse{};
+                mouse.type = INPUT_MOUSE;
+                mouse.mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+                QVERIFY(SendInput(1, &mouse, sizeof(INPUT)) == 1);
+                mouse.mi.dwFlags = MOUSEEVENTF_LEFTUP;
+                auto release = qScopeGuard([&] { SendInput(1, &mouse, sizeof(INPUT)); });
+                QTRY_VERIFY(screenPicker->property("selecting").toBool());
+                QCursor::setPos(target.geometry().center());
+                QTRY_VERIFY(screenPicker->property("moved").toBool());
+                QTRY_COMPARE(dialog->property("selectedColor").value<QColor>(), expected);
+                QVERIFY(SendInput(1, &mouse, sizeof(INPUT)) == 1);
+                release.dismiss();
+                QTRY_VERIFY(!screenPicker->property("selecting").toBool());
+                QCOMPARE(hexInput->property("text").toString(), expected.name().toUpper());
+                QCOMPARE(root->property("edits").toMap().value("display.foreground").toString(), expected.name().toUpper());
+                QCOMPARE(store.values()["display.foreground"].toString(), original);
+                qInfo() << "Screen picker passed on display" << index << "at scale" << target.devicePixelRatio();
+            }
+            QVERIFY(QMetaObject::invokeMethod(cancel, "click"));
+            QTRY_VERIFY(!dialog->property("visible").toBool());
+            QVERIFY(QMetaObject::invokeMethod(button, "click"));
+            QTRY_VERIFY(dialog->property("visible").toBool());
+        }
+        QTest::mousePress(popup, Qt::LeftButton, Qt::NoModifier, screenPickerPos);
+        QVERIFY(screenPicker->property("selecting").toBool());
+        QTest::mouseMove(popup, screenPickerPos + QPoint(10, 0));
+        QTRY_VERIFY(screenPicker->property("moved").toBool());
+        QVERIFY(dialog->setProperty("selectedColor", QColor("#123456")));
+        QTest::keyClick(popup, Qt::Key_Escape);
+        QVERIFY(!screenPicker->property("selecting").toBool());
+        QCOMPARE(dialog->property("selectedColor").value<QColor>(), QColor(original));
+        QVERIFY(dialog->property("visible").toBool());
+        QTest::mouseRelease(popup, Qt::LeftButton, Qt::NoModifier, screenPickerPos + QPoint(10, 0));
+        QTest::keyClick(popup, Qt::Key_Escape);
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QVERIFY(!root->property("edits").toMap().contains("display.foreground"));
+        QVERIFY(QMetaObject::invokeMethod(button, "click"));
+        QTRY_VERIFY(dialog->property("visible").toBool());
         QTest::mouseClick(popup, Qt::LeftButton, Qt::NoModifier,
                           colorPicker->mapToScene(QPointF(colorPicker->width() * .3, colorPicker->height() * .3)).toPoint());
         QTRY_VERIFY(dialog->property("selectedColor").value<QColor>() != QColor(original));

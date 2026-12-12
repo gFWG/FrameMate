@@ -220,6 +220,26 @@ int main(int argc, char** argv) {
     const auto expectedRenderer = argc >= 3 && QByteArray(argv[2]) == "software" ?
         QSGRendererInterface::Software : QSGRendererInterface::Direct3D11;
     if (overlay->rendererInterface()->graphicsApi() != expectedRenderer) {qWarning("renderer mismatch"); return 21;}
+    // The target stays static. A manual refresh must still run recognition and rebuild the layout.
+    const auto center = QPointF(overlay->refreshRect().center()) * overlay->devicePixelRatio();
+    const POINT refreshPoint{first.x + qRound(center.x()), first.y + qRound(center.y())};
+    if (!SetCursorPos(refreshPoint.x, refreshPoint.y) ||
+        !waitUntil([&] { return overlay->showButton() && overlay->hoveredButton() == overlay->refreshRect(); })) {
+        qWarning() << "Refresh target unavailable" << overlay->refreshRect() << overlay->hoveredButton();
+        return 32;
+    }
+    QSignalSpy refresh(overlay, &myasr::desktop::OcrOverlayWindow::refreshRequested);
+    GetWindowThreadProcessId(WindowFromPoint(refreshPoint), &pid);
+    if (pid != GetCurrentProcessId() || GetForegroundWindow() != gameHwnd ||
+        SendInput(2, click, sizeof(INPUT)) != 2 || !waitUntil([&] { return refresh.size() == 1; })) {
+        qWarning("Refresh click did not reach the overlay");
+        return 33;
+    }
+    if (!waitUntil([&] { return overlay->hasLayout(); }, 10000) ||
+        !overlay->contentVisible() || GetForegroundWindow() != gameHwnd) {
+        qWarning().noquote() << "No layout after manual refresh" << ocr.status();
+        return 34;
+    }
     // Find an actual dictionary word without hardcoding the tokenizer's choice.
     int probe=0;
     if (!waitUntil([&] {

@@ -26,7 +26,6 @@ public:
     bool render(const ocr::Page&, const OcrStyle&, double dpr,
                 const std::vector<core::Annotation>& annotations);
     std::pair<int,int> hit(QPointF pixel) const;
-    bool intersects(const QRectF& area) const;
     const QImage& image() const { return image_; }
     double sizePx() const { return px_; }
 private:

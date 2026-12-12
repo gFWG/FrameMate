@@ -11,6 +11,8 @@ class OcrOverlayWindow final : public QQuickView {
     Q_PROPERTY(QVariantMap wordTip READ wordTip NOTIFY wordTipChanged)
     Q_PROPERTY(bool showButton READ showButton NOTIFY buttonChanged)
     Q_PROPERTY(QRect buttonRect READ buttonRect NOTIFY buttonChanged)
+    Q_PROPERTY(QRect refreshRect READ refreshRect NOTIFY buttonChanged)
+    Q_PROPERTY(QRect hoveredButton READ hoveredButton NOTIFY buttonChanged)
 public:
     explicit OcrOverlayWindow(DesktopViewModel&);
     ~OcrOverlayWindow() override;
@@ -22,6 +24,8 @@ public:
     bool contentVisible() const { return content_; }
     bool showButton() const { return hovering_ && content_; }
     QRect buttonRect() const { return button_; }
+    QRect refreshRect() const { return refresh_; }
+    QRect hoveredButton() const { return hoveredButton_; }
     QVariantMap wordTip() const { return tip_; }
     bool hasLayout() const { return !layout_.image().isNull(); }
     Q_INVOKABLE void menuAction(int action);
@@ -30,6 +34,7 @@ signals:
     void buttonChanged();
     void toggleRequested();
     void pauseRequested();
+    void refreshRequested();
     void calibrateRequested();
 protected:
     bool nativeEvent(const QByteArray&,void*,qintptr*) override;
@@ -58,7 +63,7 @@ private:
     std::vector<core::Annotation> words_;
     OcrLayout layout_;
     OcrStyle style_;
-    QRect screenPx_,button_;
+    QRect screenPx_,button_,refresh_,hoveredButton_;
     bool content_{true}, hovering_{};
 };
 }

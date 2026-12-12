@@ -6,21 +6,30 @@ Item {
     id: surface
     readonly property bool preview: false
 
-    Rectangle {
+    OverlayButtonVisual {
         objectName: "ocrMenuButton"
         visible: ocrHost.showButton
         x: ocrHost.buttonRect.x
         y: ocrHost.buttonRect.y
         width: ocrHost.buttonRect.width
         height: ocrHost.buttonRect.height
-        radius: 6
-        color: "#db202b25"
-        Text {
-            anchors.centerIn: parent
-            text: "⋯"
-            font.pixelSize: 20
-            color: "white"
-        }
+        glyph: "menu"
+        highlighted: ocrHost.hoveredButton === ocrHost.buttonRect
+        Accessible.name: "浮窗选项"
+        Accessible.role: Accessible.Button
+    }
+
+    OverlayButtonVisual {
+        objectName: "ocrRefreshButton"
+        visible: ocrHost.showButton
+        x: ocrHost.refreshRect.x
+        y: ocrHost.refreshRect.y
+        width: ocrHost.refreshRect.width
+        height: ocrHost.refreshRect.height
+        glyph: "refresh-cw"
+        highlighted: ocrHost.hoveredButton === ocrHost.refreshRect
+        Accessible.name: "刷新识别"
+        Accessible.role: Accessible.Button
     }
 
     WordTip {

@@ -31,6 +31,14 @@ bool SentenceGate::observe(TimePoint time, bool changed) {
     return true;
 }
 
+bool SentenceGate::refresh(TimePoint time) {
+    if (!active_ || !lastChange_) return false;
+    ++revision_;
+    lastChange_ = time - quietPeriod_;
+    hasResult_ = false;
+    return true;
+}
+
 std::optional<SentenceGate::TimePoint> SentenceGate::deadline() const {
     if (!active_ || inFlight_ || !lastChange_ || revision_ == submitted_) return {};
     return *lastChange_ + quietPeriod_;
