@@ -208,17 +208,34 @@ private:
     bool pressed_{};
 };
 
+QScreen* selectionScreen(QRect client) {
+    RECT rect{client.x(), client.y(), client.x() + client.width(), client.y() + client.height()};
+    MONITORINFO info{sizeof(info)};
+    if (GetMonitorInfoW(MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST), &info)) {
+        // On Windows Qt scales screen sizes but preserves native screen origins.
+        for (auto* screen : QGuiApplication::screens()) {
+            if (screen->geometry().topLeft() == winRect(info.rcMonitor).topLeft()) return screen;
+        }
+    }
+    return QGuiApplication::primaryScreen();
+}
+
 class SelectionWindow : public QWindow {
 public:
     using Done = std::function<void(QRect)>;
     SelectionWindow(QRect physicalClient, Done done)
-        : client_(physicalClient), done_(std::move(done)), backing_(this) {
+        : QWindow(selectionScreen(physicalClient)), client_(physicalClient),
+          done_(std::move(done)), backing_(this) {
         setFlags(Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::WindowDoesNotAcceptFocus);
         QSurfaceFormat format;
         format.setAlphaBufferSize(8);
         setFormat(format);
         setCursor(Qt::CrossCursor);
-        resize(physicalClient.size());
+        // Create on the target screen in Qt logical units. Creating on the
+        // primary screen first can let a deferred DPI change undo SetWindowPos.
+        const auto origin = screen()->geometry().topLeft();
+        const auto dpr = screen()->devicePixelRatio();
+        setGeometry(QRect(origin + (physicalClient.topLeft() - origin) / dpr, physicalClient.size() / dpr));
         create();
         const auto hwnd = reinterpret_cast<HWND>(winId());
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW);
@@ -353,9 +370,11 @@ struct GameCapture::Impl {
     std::vector<std::unique_ptr<PickerWindow>> pickers;
     std::optional<WindowIdentity> hovered;
     QRect client, bounds, roi;
+    // Keep the original client-relative selection even when there is no
+    // usable screen ROI at the current aspect ratio.
     QRect calibratedArea;
     QSize calibratedSize;
-    bool enabled{}, hasCalibration{}, requesting{}, failed{};
+    bool enabled{}, requesting{}, failed{};
     quint64 epoch{};
     quint64 geometryVersion{};
     quint64 selectionVersion{};
@@ -508,9 +527,10 @@ struct GameCapture::Impl {
         ++selectionVersion;
         selector.reset();
         chosen.reset();
-        requesting = hasCalibration = failed = false;
+        requesting = failed = false;
         timer.stop();
-        client = bounds = roi = {};
+        client = bounds = roi = calibratedArea = {};
+        calibratedSize = {};
         tell(QStringLiteral("请选择游戏窗口"));
         emit q.changed();
     }
@@ -581,14 +601,13 @@ struct GameCapture::Impl {
                     return;
                 }
                 if (selected.isEmpty()) {
-                    tell(hasCalibration ? QStringLiteral("已取消框选") : QStringLiteral("请框选对白区域"));
-                    if (!hasCalibration) emit q.initialSelectionCancelled();
+                    tell(q.calibrated() ? QStringLiteral("已取消框选") : QStringLiteral("请框选对白区域"));
+                    if (!q.calibrated()) emit q.initialSelectionCancelled();
                     poll();
                     return;
                 }
                 calibratedArea = selected.translated(-now.topLeft());
                 calibratedSize = now.size();
-                hasCalibration = true;
                 failed = false;
                 roi = selected;
                 emit q.changed();
@@ -620,7 +639,7 @@ struct GameCapture::Impl {
         client = newClient;
         bounds = newBounds;
         if (requesting) { beginSelection(); return; }
-        if (!hasCalibration) {
+        if (calibratedSize.isEmpty()) {
             stop();
             if (!message.contains(QStringLiteral("重新框选"))) tell(QStringLiteral("请框选对白区域"));
             return;
@@ -630,11 +649,16 @@ struct GameCapture::Impl {
         // DPI virtualization and integer client sizes can each round by a
         // physical pixel. Four pixels accommodates both edges after scaling.
         if (std::abs(oldRatio-newRatio) * client.height() > 4.0) {
-            hasCalibration = false;
-            roi = {};
-            stop();
-            tell(QStringLiteral("窗口比例已改变，请重新框选"));
-            emit q.changed();
+            // A game can briefly fill the monitor before restoring its own
+            // aspect ratio. Stop immediately, but retain the original selection
+            // so recovery never depends on the duration of the transition.
+            if (!roi.isEmpty()) {
+                roi = {};
+                stop();
+                tell(QStringLiteral("等待窗口尺寸稳定"));
+            } else {
+                tell(QStringLiteral("窗口比例已改变，请重新框选"));
+            }
             return;
         }
         // Project the original half-open edges with exact ratios. Even at
@@ -668,7 +692,7 @@ struct GameCapture::Impl {
             else if (capture) capture->setCrop(roi, bounds, geometryVersion);
             emit q.changed();
         }
-        if (!enabled || !chosen || !hasCalibration) return;
+        if (!enabled || !chosen || roi.isEmpty()) return;
         if (failed) return;
         if (!capture) start();
         else capture->setCrop(roi, bounds, geometryVersion);
@@ -763,7 +787,7 @@ int GameCapture::selected() const {
     });
     return it == d->windows.end() ? -1 : int(it - d->windows.begin());
 }
-bool GameCapture::calibrated() const { return d->hasCalibration; }
+bool GameCapture::calibrated() const { return !d->roi.isEmpty(); }
 QString GameCapture::status() const { return d->message; }
 bool GameCapture::running() const { return bool(d->capture); }
 QRect GameCapture::screenRect() const { return d->roi; }

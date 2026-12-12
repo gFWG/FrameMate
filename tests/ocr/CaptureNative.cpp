@@ -4,6 +4,7 @@
 #include <QGuiApplication>
 #include <QProcess>
 #include <QScopeGuard>
+#include <QScreen>
 #include <QTest>
 #include <QWindow>
 #include <functional>
@@ -300,10 +301,52 @@ int main(int argc, char** argv) {
     ShowWindow(game, SW_RESTORE);
     SetForegroundWindow(game);
     if (!waitUntil([&] { return capture.running(); })) return 14;
+    const QRect beforeTransition = capture.screenRect();
     GetWindowRect(game, &before);
     SetWindowPos(game, nullptr, 0, 0, before.right-before.left+100, before.bottom-before.top,
                  SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE);
     if (!waitUntil([&] { return !capture.calibrated() && !capture.running(); })) return 15;
+    if (!waitUntil([&] { return capture.status().contains(QStringLiteral("重新框选")); }) ||
+        !capture.screenRect().isEmpty() || capture.running()) return 28;
+    // Hold the intermediate aspect ratio over multiple polls, then restore it.
+    // The old selection must still be available, with no rounding drift.
+    const int previousFrames = frames;
+    SetWindowPos(game, nullptr, 0, 0, before.right-before.left, before.bottom-before.top,
+                 SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE);
+    if (!waitUntil([&] {
+            return capture.running() && capture.calibrated() && capture.screenRect() == beforeTransition &&
+                   frames > previousFrames && captured.size() == beforeTransition.size();
+        })) return 29;
+
+    // Exercise the picker-to-selector handoff on a maximized secondary display.
+    // A delayed Qt DPI change used to shrink the selector after it was shown.
+    for (auto* screen : app.screens()) {
+        if (screen == app.primaryScreen()) continue;
+        capture.clear();
+        const QPoint pos = screen->geometry().topLeft() + QPoint(40, 40);
+        SetWindowPos(game, nullptr, pos.x(), pos.y(), 0, 0, SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE);
+        ShowWindow(game, SW_MAXIMIZE);
+        if (!waitUntil([&] { return IsZoomed(game) && GetForegroundWindow() == game; })) return 30;
+        RECT client{};
+        GetClientRect(game, &client);
+        POINT topLeft{8, 8}, bottomRight{client.right - 9, client.bottom - 9};
+        ClientToScreen(game, &topLeft);
+        ClientToScreen(game, &bottomRight);
+        pickResult = -1;
+        capture.startPicking();
+        if (!click(topLeft) || !waitUntil([&] { return pickResult == 1 && !capture.picking(); }) ||
+            capture.targetTitle() != title) return 31;
+        QTest::qWait(300);
+        const HWND selector = WindowFromPoint(topLeft);
+        DWORD pid{};
+        GetWindowThreadProcessId(selector, &pid);
+        if (pid != GetCurrentProcessId() || WindowFromPoint(bottomRight) != selector) {
+            qWarning() << "Incomplete maximized selector on" << screen->name() << screen->devicePixelRatio();
+            return 32;
+        }
+        if (!rightClick(game, bottomRight) || !waitUntil([&] { return initialCancels == 2; })) return 33;
+        break;
+    }
     PostMessageW(game, WM_CLOSE, 0, 0);
     if (!waitUntil([&] { return capture.selected() < 0 && !capture.running(); })) return 16;
     capture.setEnabled(false);
