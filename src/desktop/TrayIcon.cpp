@@ -1,4 +1,5 @@
 #include "desktop/TrayIcon.h"
+#include "desktop/OcrController.h"
 #include <QGuiApplication>
 #include <QIcon>
 #include <windowsx.h>
@@ -58,7 +59,8 @@ void TrayIcon::addIcon() {
 }
 void TrayIcon::refresh() {
     if (!hwnd_) return;
-    auto tip = (QStringLiteral("MyASR · ")+model_.view().value("status").toString()).toStdWString();
+    const auto status=ocr_ && ocr_->ocrMode() ? "OCR · "+ocr_->status() : model_.view().value("status").toString();
+    auto tip = (QStringLiteral("MyASR · ")+status).toStdWString();
     if (tip == data_.szTip) return;
     StringCchCopyNW(data_.szTip,ARRAYSIZE(data_.szTip),tip.c_str(),ARRAYSIZE(data_.szTip)-1);
     Shell_NotifyIconW(NIM_MODIFY,&data_);
@@ -70,13 +72,20 @@ void TrayIcon::menu(std::optional<POINT> anchor) {
     auto entry = [&](UINT id,const wchar_t* label,bool enabled=true) {
         AppendMenuW(popup, MF_STRING|(enabled ? MF_ENABLED : MF_GRAYED),id,label);
     };
-    entry(0,view.value("status").toString().toStdWString().c_str(),false);
-    AppendMenuW(popup,MF_SEPARATOR,0,nullptr);
-    entry(DesktopViewModel::Previous,L"上一句",view.value("previous").toBool());
-    entry(DesktopViewModel::Next,L"下一句",view.value("next").toBool());
-    entry(DesktopViewModel::Live,L"回到实时",view.value("live").toBool());
-    AppendMenuW(popup,MF_SEPARATOR,0,nullptr);
-    entry(DesktopViewModel::ToggleVisible,view.value("visible").toBool()?L"隐藏浮窗":L"显示浮窗");
+    const bool ocrMode=ocr_ && ocr_->ocrMode();
+    if (ocrMode) {
+        entry(0,ocr_->status().toStdWString().c_str(),false);
+        AppendMenuW(popup,MF_SEPARATOR,0,nullptr);
+        entry(DesktopViewModel::ToggleVisible,ocr_->paused()?L"继续识别":L"暂停识别",ocr_->calibrated());
+    } else {
+        entry(0,view.value("status").toString().toStdWString().c_str(),false);
+        AppendMenuW(popup,MF_SEPARATOR,0,nullptr);
+        entry(DesktopViewModel::Previous,L"上一句",view.value("previous").toBool());
+        entry(DesktopViewModel::Next,L"下一句",view.value("next").toBool());
+        entry(DesktopViewModel::Live,L"回到实时",view.value("live").toBool());
+        AppendMenuW(popup,MF_SEPARATOR,0,nullptr);
+        entry(DesktopViewModel::ToggleVisible,view.value("visible").toBool()?L"隐藏浮窗":L"显示浮窗");
+    }
     entry(DesktopViewModel::Settings,L"打开工作台");
     entry(DesktopViewModel::Quit,L"退出");
     POINT point = anchor.value_or(POINT{});

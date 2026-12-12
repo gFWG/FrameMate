@@ -16,6 +16,8 @@ public:
 
     void analyze(core::HistoryId id, core::DictVersion version, std::string original,
                  std::shared_ptr<const VocabularyIndex> index);
+    void analyzeText(std::string original, std::shared_ptr<const VocabularyIndex> index,
+                     std::function<void(Analysis)> completed);
     bool busy() const { return busy_; }
     bool finishShutdown(std::function<void()> returned);
 

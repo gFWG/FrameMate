@@ -19,6 +19,7 @@ public:
     }
     void dispatch(const Effect& e) {
         if(auto p=std::get_if<PrepareEndpoint>(&e)) {
+            ++preparations;
             run=p->run;
             format.epoch=run.generation;
             base=0;
@@ -78,7 +79,7 @@ public:
     EndpointFormat format{0,16000,1,SampleEncoding::SignedPcm,16,16,0,2};
     RunKey run{};
     uint64_t base{};
-    int starts{},packets{};
+    int preparations{},starts{},packets{};
     bool processor{},holdDrain{},realtime{},vad{};
 };
 }

@@ -13,6 +13,10 @@ Pane {
     property bool repairConfirmed: false
     property int formGeneration: 0
     property int page: 0
+    readonly property bool ocrMode: ocrController ? ocrController.ocrMode : false
+    property var submittedEdits: ({})
+    property bool submittedKey: false
+    onOcrModeChanged: page = ocrMode ? 5 : 0
     readonly property bool compactNavigation: width <= 635
     readonly property int navigationWidth: compactNavigation ? 49 : width <= 780 ? 132 : 158
     readonly property int navigationPadding: compactNavigation ? 4 : width <= 780 ? 6 : 9
@@ -65,8 +69,42 @@ Pane {
         edits = delta
     }
     function selectEntry(entry) { desktop.selectHistory(entry.id); page = 0 }
+    function fieldPage(name) {
+        if (name.indexOf("ocr.") === 0) return 5
+        if (name.indexOf("dictionary.") === 0) return 4
+        if (name.indexOf("display.") === 0) return 3
+        return 2
+    }
+    function pageEdits() {
+        const selected = ({})
+        for (const name of Object.keys(edits))
+            if ((!ocrMode && name.indexOf("ocr.") !== 0) ||
+                (ocrMode && (fieldPage(name) === page || name === "display.theme"))) selected[name] = edits[name]
+        return selected
+    }
+    function savePage() {
+        submittedEdits = pageEdits()
+        submittedKey = !ocrMode && keyIntent !== "keep"
+        settingsStore.save(submittedEdits, submittedKey ? keyIntent : "keep", submittedKey ? secret.text : "", repairConfirmed)
+    }
+    function cancelPage() {
+        const remaining = Object.assign({}, edits)
+        for (const name of Object.keys(pageEdits())) delete remaining[name]
+        edits = remaining
+        if (!ocrMode) { keyIntent = "keep"; formGeneration++ }
+    }
     Component.onCompleted: reset()
-    Connections { target: settingsStore; function onSaved() { root.reset() } }
+    Connections { target: settingsStore; function onSaved() {
+        const remaining = Object.assign({}, root.edits)
+        for (const name of Object.keys(root.submittedEdits))
+            if (JSON.stringify(remaining[name]) === JSON.stringify(root.submittedEdits[name])) delete remaining[name]
+        root.base = settingsStore.values
+        root.edits = remaining
+        if (root.submittedKey) { root.keyIntent = "keep"; root.formGeneration++ }
+        root.submittedEdits = ({})
+        root.submittedKey = false
+        root.repairConfirmed = false
+    } }
     Connections { target: desktop; function onWordContextChanged() { root.wordRevision++ } }
     Connections {
         target: root.Window.window
@@ -82,8 +120,10 @@ Pane {
         }
     }
     property bool storeReady: settingsStore.ready
-    readonly property bool hasChanges: Object.keys(edits).length > 0 || keyIntent !== "keep"
+    readonly property bool hasChanges: hasPageChanges
+    readonly property bool hasPageChanges: Object.keys(pageEdits()).length > 0 || (!ocrMode && keyIntent !== "keep")
     readonly property bool showSaveBar: page >= 2 || hasChanges
+                                        || (settingsStore.message || "").indexOf("当前模式未记住") >= 0
                                         || settingsStore.needsRepair || settingsStore.saving
     onStoreReadyChanged: if (storeReady) reset()
 
@@ -265,12 +305,20 @@ Pane {
             Layout.topMargin: root.height < 370 ? 4 : 16
             Layout.bottomMargin: root.height < 370 ? 4 : 10
             spacing: root.height < 370 ? 2 : 3
-            Label { visible: !root.compactNavigation; text: "工作区"; color: root.muted; font.pixelSize: 12; font.weight: Font.DemiBold; Layout.leftMargin: 12; Layout.bottomMargin: 6 }
-            PageButton { objectName: "livePage"; pageIndex: 0; glyph: "\ue7f0"; text: "实时字幕" }
-            PageButton { objectName: "historyPage"; pageIndex: 1; glyph: "\ue81c"; text: "字幕历史" }
+            RowLayout {
+                Layout.fillWidth: true
+                visible: !!ocrController
+                spacing: 2
+                Button { objectName: "voiceMode"; Layout.fillWidth: true; Layout.minimumWidth: 0; leftPadding: 2; rightPadding: 2; text: root.compactNavigation ? "语" : "语音"; Accessible.name: "语音模式"; highlighted: !root.ocrMode; onClicked: ocrController.setOcrMode(false) }
+                Button { objectName: "ocrMode"; Layout.fillWidth: true; Layout.minimumWidth: 0; leftPadding: 2; rightPadding: 2; text: root.compactNavigation ? "图" : "OCR"; Accessible.name: "OCR 模式"; highlighted: root.ocrMode; onClicked: ocrController.setOcrMode(true) }
+            }
+            Label { visible: !root.compactNavigation && !root.ocrMode; text: "工作区"; color: root.muted; font.pixelSize: 12; font.weight: Font.DemiBold; Layout.leftMargin: 12; Layout.bottomMargin: 6 }
+            PageButton { visible: !root.ocrMode; objectName: "livePage"; pageIndex: 0; glyph: "\ue7f0"; text: "实时字幕" }
+            PageButton { visible: !root.ocrMode; objectName: "historyPage"; pageIndex: 1; glyph: "\ue81c"; text: "字幕历史" }
             Label { visible: !root.compactNavigation; text: "设置"; color: root.muted; font.pixelSize: 12; font.weight: Font.DemiBold; Layout.topMargin: 21; Layout.leftMargin: 12; Layout.bottomMargin: 6 }
-            PageButton { objectName: "recognitionPage"; pageIndex: 2; glyph: "\ue9d9"; text: "语音识别" }
-            PageButton { objectName: "appearancePage"; pageIndex: 3; glyph: "\ue8d2"; text: "字幕外观" }
+            PageButton { visible: !root.ocrMode; objectName: "recognitionPage"; pageIndex: 2; glyph: "\ue9d9"; text: "语音识别" }
+            PageButton { visible: !root.ocrMode; objectName: "appearancePage"; pageIndex: 3; glyph: "\ue8d2"; text: "字幕外观" }
+            PageButton { visible: root.ocrMode; objectName: "ocrPage"; pageIndex: 5; glyph: "\ue722"; text: "窗口识别" }
             PageButton { objectName: "dictionaryPage"; pageIndex: 4; glyph: "\ue736"; text: "日语查词" }
             Item { Layout.fillHeight: true }
             Rectangle { Layout.fillWidth: true; height: 1; color: root.line }
@@ -336,7 +384,7 @@ Pane {
                             Layout.fillWidth: true
                             Layout.bottomMargin: root.page === 0 ? -10 : -5
                             Heading {
-                                text: ["实时字幕", "字幕历史", "语音识别", "字幕外观", "日语查词"][root.page]
+                                text: ["实时字幕", "字幕历史", "语音识别", "字幕外观", "日语查词", "窗口识别"][root.page]
                             }
                             Rectangle {
                                 visible: root.page === 0
@@ -390,7 +438,7 @@ Pane {
                             UiIcon { visible: root.page === 0; text: "\ue767"; font.pixelSize: 15 }
                             Hint {
                                 Layout.fillWidth: true
-                                text: [desktop.view.device || "默认播放设备", "本次运行 · 已保留 " + root.history.length + " 条定稿 · 上限 " + (root.value("display.historyLimit") || 10) + " 条", "设置识别方式、语言与断句。", "调整浮窗中的文字与背景。", "在已定稿的日语字幕上悬停、聚焦或点选词语。"][root.page]
+                                text: [desktop.view.device || "默认播放设备", "本次运行 · 已保留 " + root.history.length + " 条定稿 · 上限 " + (root.value("display.historyLimit") || 10) + " 条", "设置识别方式、语言与断句。", "调整浮窗中的文字与背景。", root.ocrMode ? "设置日语查词。" : "在已定稿的日语字幕上悬停、聚焦或点选词语。", "本地识别横排日文对白。每次选窗后需重新框选。"][root.page]
                             }
                         }
                         ColumnLayout {
@@ -884,9 +932,9 @@ Pane {
                                         id: fontNames
                                         Accessible.name: "字体与回退顺序"
                                         Layout.preferredWidth: Math.min(260, root.width / 3)
-                                        text: (root.base["display.fontFamilies"] || []).join(", ")
+                                        text: (root.value("display.fontFamilies") || []).join(", ")
                                         onTextEdited: root.edit("display.fontFamilies", text.split(",").map(f => f.trim()).filter(f => f.length))
-                                        Connections { target: root; function onFormGenerationChanged() { fontNames.text = (root.base["display.fontFamilies"] || []).join(", ") } }
+                                        Connections { target: root; function onFormGenerationChanged() { fontNames.text = (root.value("display.fontFamilies") || []).join(", ") } }
                                     }
                                 }
                                 Rectangle { Layout.fillWidth: true; height: 1; color: root.line }
@@ -1126,6 +1174,94 @@ Pane {
                                 Hint { Layout.fillWidth: true; visible: csvDetails.checked; text: "两种格式都可添加 level 尾列，填 N1–N5 或留空。读音统一显示为平假名。使用 UTF-8 编码，文件上限 16 MiB，最多 20 万条。重新选择文件并保存即可重载。" }
                             }
                         }
+                        ColumnLayout {
+                            visible: root.page === 5 && root.ocrMode
+                            Layout.fillWidth: true
+                            spacing: 14
+                            Card {
+                                Label { text: "游戏窗口"; color: root.ink; font.weight: Font.DemiBold }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    ComboBox {
+                                        objectName: "ocrWindows"
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        displayText: currentIndex < 0 ? "选择游戏窗口" : currentText
+                                        model: ocrController ? ocrController.windows : []
+                                        currentIndex: ocrController ? ocrController.selected : -1
+                                        onActivated: if (ocrController) ocrController.selectWindow(currentIndex)
+                                        Accessible.name: "选择游戏窗口"
+                                    }
+                                    Button { objectName: "refreshOcrWindows"; text: "刷新"; onClicked: if (ocrController) ocrController.refreshWindows() }
+                                }
+                                RowLayout {
+                                    Button { objectName: "calibrateOcr"; text: "框选对白"; enabled: !!ocrController && ocrController.selected >= 0; onClicked: ocrController.calibrate() }
+                                    Button { objectName: "pauseOcr"; text: ocrController && ocrController.paused ? "继续识别" : "暂停识别"; enabled: !!ocrController && ocrController.calibrated; onClicked: ocrController.togglePause() }
+                                }
+                                Hint { Layout.fillWidth: true; text: ocrController ? ocrController.status : "请选择窗口" }
+                                Hint {
+                                    Layout.fillWidth: true
+                                    text: ocrController && ocrController.calibrated
+                                          ? "点浮窗空白处切换原画，再点恢复。右键打开菜单。请用键盘或在框外点击推进游戏。"
+                                          : "点击「框选对白」，在游戏中拖出一个矩形，只框正文。右键取消。"
+                                }
+                            }
+                            Card {
+                                Label { text: "文字样式"; color: root.ink; font.weight: Font.DemiBold }
+                                Hint { Layout.fillWidth: true; text: "字体按顺序回退，字号为磅值。颜色格式为 #RRGGBB。" }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Label { text: "字体"; color: root.ink }
+                                    TextField {
+                                        objectName: "ocrFontFamilies"
+                                        Layout.fillWidth: true
+                                        text: (root.value("ocr.fontFamilies") || []).join(", ")
+                                        onTextEdited: root.edit("ocr.fontFamilies", text.split(",").map(f => f.trim()).filter(f => f.length))
+                                    }
+                                }
+                                NumberField { Layout.fillWidth: true; title: "字号"; field: "ocr.fontSizePt"; minimum: 8; maximum: 72 }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Label { text: "文字颜色"; color: root.ink }
+                                    TextField { objectName: "ocrForeground"; Accessible.name: "OCR 文字颜色"; Layout.fillWidth: true; maximumLength: 7; text: root.value("ocr.foreground") || ""; onTextEdited: root.edit("ocr.foreground", text) }
+                                    Button {
+                                        Accessible.name: "选择 OCR 文字颜色"
+                                        Layout.preferredWidth: 44
+                                        Layout.preferredHeight: 30
+                                        onClicked: ocrForegroundDialog.open()
+                                        background: Rectangle { radius: 4; color: /^#[0-9a-f]{6}$/i.test(root.value("ocr.foreground")) ? root.value("ocr.foreground") : root.surface; border.color: root.line }
+                                    }
+                                    ColorDialog {
+                                        id: ocrForegroundDialog
+                                        objectName: "ocrForegroundDialog"
+                                        title: "OCR 文字颜色"
+                                        selectedColor: /^#[0-9a-f]{6}$/i.test(root.value("ocr.foreground")) ? root.value("ocr.foreground") : "#ffffff"
+                                        onAccepted: root.edit("ocr.foreground", selectedColor.toString())
+                                    }
+                                }
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    implicitHeight: ocrPreview.implicitHeight + 24
+                                    radius: 6
+                                    color: "#28313b"
+                                    Text {
+                                        id: ocrPreview
+                                        anchors.centerIn: parent
+                                        width: parent.width - 28
+                                        text: "山の向こうに、朝の光が見える。"
+                                        elide: Text.ElideRight
+                                        color: /^#[0-9a-f]{6}$/i.test(root.value("ocr.foreground")) ? root.value("ocr.foreground") : "#ffffff"
+                                        style: Text.Outline
+                                        styleColor: color.hslLightness > 0.61 ? "#161226" : "#ffffff"
+                                        font: {
+                                            const sample = settingsStore.previewFont(root.value("ocr.fontFamilies") || [], root.value("ocr.fontSizePt") || 20)
+                                            sample.weight = Font.Bold
+                                            return sample
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         CheckBox {
                             visible: settingsStore.needsRepair
                             checked: root.repairConfirmed
@@ -1143,7 +1279,7 @@ Pane {
                                       ? "有未保存的更改"
                                       : settingsStore.message || (settingsStore.saving ? "正在保存…" : settingsStore.needsRepair ? "设置需要修复" : "设置已保存")
                             }
-                            Button { text: "取消更改"; opacity: enabled ? 1 : 0.45; enabled: root.hasChanges && !settingsStore.saving; onClicked: root.reset() }
+                            Button { text: "取消更改"; opacity: enabled ? 1 : 0.45; enabled: root.hasPageChanges && !settingsStore.saving; onClicked: root.cancelPage() }
                             RetryButton {
                                 objectName: "retryRecognition"
                                 visible: root.page === 2 && desktop.view.canRetryRecognition === true
@@ -1154,9 +1290,9 @@ Pane {
                                 opacity: enabled ? 1 : 0.45
                                 highlighted: true
                                 enabled: settingsStore.ready && !settingsStore.saving
-                                         && (root.hasChanges || settingsStore.needsRepair)
+                                         && (root.hasPageChanges || settingsStore.needsRepair)
                                          && (!settingsStore.needsRepair || root.repairConfirmed)
-                                onClicked: settingsStore.save(root.edits, root.keyIntent, secret.text, root.repairConfirmed)
+                                onClicked: root.savePage()
                             }
                         }
                     }

@@ -6,6 +6,8 @@
 
 `MYASR_MECAB_ROOT` 指向包含 `mecab.h`、`libmecab.lib` 和 `libmecab.dll` 的解包目录。`MYASR_UNIDIC_DIRECTORY` 指向原始 `unidic_lite/dicdir`，其中需要 `mecabrc`、`dicrc`、`char.bin`、`matrix.bin`、`sys.dic` 和 `unk.dic`。保留两个发行包的 `BSD` 及词典的 `AUTHORS` 供打包。构建会从固定版本的 `sys.dic` 生成 MyASR 专用词典，同一组词性、细分类、基本形和基本形发音共享一份记录。`myasr_lexicon_resources` 将生成的词典、其余分词资源、原生库和默认词表复制到可执行文件旁。
 
+OCR 使用 ONNX Runtime 1.23.2、OpenCV 4.12.0 和固定的 PP-OCRv6 Small 模型。在联网环境运行 `pwsh -NoProfile -File tools/PrepareOcrExperiment.ps1`，下载、校验并解包到 `out/ocr-deps`。已准备缓存时可加 `-Offline` 重新校验。CMake 的 `MYASR_OCR_EXPERIMENT_ROOT` 可指向相同结构的缓存，默认使用该目录。配置阶段校验固定模型和运行时 DLL 摘要。构建自动将 OCR 动态库、依赖和模型复制到 Debug 或 Release 程序目录。正常启动不加载 OCR 专用 DLL，切换到 OCR 时才按程序目录加载。
+
 在已加载 x64 开发环境的 PowerShell 中，从仓库根目录执行以下命令。依赖路径按本机安装位置调整。
 
 ```powershell
@@ -33,7 +35,7 @@ ctest --preset win-release -L '^package$'
 ./out/stage/MyASR.exe
 ```
 
-安装调用 Qt 的 `windeployqt` 收集 QML 和插件。发布包保留 FluentWinUI3 → Fusion → Basic 样式依赖链和 D3D11 编译器，排除 DXC 及 Imagine、Material、Universal、Windows 四套可选样式。包测试在 D3D11 和软件渲染下检查工作台、颜色及词表文件对话框。MSVC CRT 未能自动发现时，将 `MYASR_MSVC_CRT_DIRECTORY` 指向所选工具集 x64 Release 的 `Microsoft.VC143.CRT` 目录。程序目录包含应用、动态库、词典、VAD 权重和许可，设置、日志及下载的识别模型存放在当前用户的数据目录。
+安装调用 Qt 的 `windeployqt` 收集 QML 和插件。发布包保留 FluentWinUI3 → Fusion → Basic 样式依赖链和 D3D11 编译器，排除 DXC 及 Imagine、Material、Universal、Windows 四套可选样式。包测试在 D3D11 和软件渲染下检查工作台、颜色及词表文件对话框，并加载 OCR 模块执行自检。MSVC CRT 未能自动发现时，将 `MYASR_MSVC_CRT_DIRECTORY` 指向所选工具集 x64 Release 的 `Microsoft.VC143.CRT` 目录。程序目录包含应用、动态库、词典、VAD 和 OCR 权重及许可，设置、日志及下载的语音识别模型存放在当前用户的数据目录。
 
 在已解锁的 Windows 桌面和 NTFS 文件系统上，可额外验证只读目录和 SSE4.2 回退。脚本创建临时包副本，修改副本 ACL 并在完成后清理。
 

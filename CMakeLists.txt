@@ -69,6 +69,11 @@ add_library(myasr_desktop STATIC
     src/desktop/DesktopViewModel.cpp
     src/desktop/HistoryView.cpp
     src/desktop/OverlayWindow.cpp
+    src/desktop/OcrLayout.cpp
+    src/desktop/OcrOverlayWindow.cpp
+    src/desktop/OcrController.cpp
+    src/ocr/SentenceGate.cpp
+    src/ocr/StrokeChange.cpp
     src/desktop/TrayIcon.cpp
     src/desktop/DesktopAvailability.cpp
 )
@@ -76,7 +81,8 @@ qt_add_resources(myasr_desktop desktop_qml
     PREFIX "/desktop"
     BASE src/desktop/qml
     FILES src/desktop/qml/Overlay.qml src/desktop/qml/CaptionSurface.qml
-          src/desktop/qml/SettingsEntry.qml src/desktop/qml/Settings.qml
+          src/desktop/qml/SettingsEntry.qml src/desktop/qml/Settings.qml src/desktop/qml/WordTip.qml
+          src/desktop/qml/OcrSurface.qml
           src/desktop/qml/PreviewBackdrop.qml src/desktop/qml/images/caption-landscape.jpg
           src/desktop/qml/images/myasr.ico
 )
@@ -300,6 +306,15 @@ if(BUILD_TESTING)
     target_compile_options(app_scenarios PRIVATE /utf-8)
     add_test(NAME integration.app COMMAND app_scenarios -o -,txt)
     set_tests_properties(integration.app PROPERTIES LABELS integration RUN_SERIAL TRUE TIMEOUT 120)
+    foreach(case IN ITEMS ocrStartup ocrExclusive)
+        add_test(NAME integration.${case} COMMAND app_scenarios ${case} -o -,txt)
+        set_tests_properties(integration.${case} PROPERTIES LABELS "ocr;integration" RUN_SERIAL TRUE TIMEOUT 45)
+    endforeach()
+
+    include(cmake/OcrInputTest.cmake)
+    include(cmake/OcrOverlayTest.cmake)
 endif()
 
+include(cmake/OcrCapture.cmake)
+include(cmake/OcrExperiment.cmake)
 include(cmake/DeployWindows.cmake)

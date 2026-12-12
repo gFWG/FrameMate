@@ -2,6 +2,8 @@
 
 一段声音的路径是 WASAPI 回环采集 → 下混和重采样 → 所选识别路线 → 字幕归并 → Qt Quick 浮窗。日语查词在定稿进入历史后异步执行。安装与操作见[使用指南](../README.md)。
 
+[日语对白 OCR 浮窗](ocr-overlay/README.md) 与语音模式互斥。生产入口在读取设置前关闭语音准入，确认模式后再启动对应会话。切换模式时等待原会话归还资源。OCR 通过 [GameCapture](../src/ocr/GameCapture.cpp) 捕获选定窗口，由 [OcrController](../src/desktop/OcrController.cpp) 等待整框稳定，再在工作线程调用本地模型和当前帧修补。OCR 和语音共用词表、分词器和词卡，OCR 结果不进入语音历史。详见[实现与验证](ocr-overlay/T3-T6.md)。
+
 ## 入口与模块
 
 - `src/desktop/main.cpp` 创建应用、用户数据目录和 WinHTTP 传输，`AppRuntime` 组合设置、模型、诊断、界面和识别路线。`AppComposition` 在 GUI 线程执行控制器产生的效果，协调后台工作者与界面。生产运行和离线集成回放共享组合层。[入口](../src/desktop/main.cpp) · [运行时组合](../src/desktop/AppRuntime.cpp) · [效果分发](../src/desktop/AppComposition.cpp)

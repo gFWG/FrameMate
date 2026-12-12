@@ -30,7 +30,7 @@ public:
                   ValidateDictionary validate={});
     ~SettingsStore() override;
     void load();
-    bool installForm(ModelStore* models=nullptr);
+    bool installForm(ModelStore* models=nullptr, QObject* ocrController=nullptr);
     bool ready() const;
     bool needsRepair() const;
     bool saving() const;
@@ -41,6 +41,7 @@ public:
     QVariantMap values() const;
     QVariantMap options() const;
     void saveGeometry(const Geometry&);
+    Q_INVOKABLE void saveMode(QString mode);
     void submit(QVariantMap changes, KeyEdit, QString key, bool repair=false);
     Q_INVOKABLE void save(QVariantMap changes, QString intent, QString key, bool repair);
     Q_INVOKABLE QFont previewFont(QStringList families,double points) const;

@@ -45,6 +45,9 @@ QString readSettings(const QString& path,QJsonObject& disk) {
     if(root.contains("schemaVersion") && root["schemaVersion"]!=QJsonValue(1) && root["schemaVersion"]!=QJsonValue(2))
         return QStringLiteral("设置文件版本不受支持");
     const auto defaults=codec::defaults();
+    const bool missingOcrFonts=codec::field(root,"ocr.fontFamilies").isUndefined();
+    const bool missingOcrSize=codec::field(root,"ocr.fontSizePt").isUndefined();
+    const bool missingOcrColor=codec::field(root,"ocr.foreground").isUndefined();
     QString issue;
     if(!root.contains("schemaVersion") || root["schemaVersion"]==QJsonValue(1)) {
         if(root.contains("segmentation") && !root["segmentation"].isObject())
@@ -66,7 +69,7 @@ QString readSettings(const QString& path,QJsonObject& disk) {
     for(auto group=defaults.begin();group!=defaults.end();++group) {
         if(!group.value().isObject()) continue;
         auto fields=group.value().toObject();
-        if(root.contains(group.key()) && !root[group.key()].isObject() && group.key()!="display")
+        if(root.contains(group.key()) && !root[group.key()].isObject())
             issue=QStringLiteral("无效设置组：")+group.key();
         for(auto it=fields.begin();it!=fields.end();++it) {
             const auto name=group.key()+"."+it.key();
@@ -86,7 +89,7 @@ QString readSettings(const QString& path,QJsonObject& disk) {
             }
             const auto value=codec::field(root,name);
             if(!codec::valid(name,value)) {
-                if(!value.isUndefined() && group.key()!="display") {
+                if(!value.isUndefined() && (group.key()!="display" || name=="display.mode")) {
                     issue=QStringLiteral("无效字段：")+name;
                     if(name=="recognition.language") {
                         const auto detail=codec::cloudIssue(root);
@@ -97,6 +100,9 @@ QString readSettings(const QString& path,QJsonObject& disk) {
             }
         }
     }
+    if(missingOcrFonts) codec::assign(root,"ocr.fontFamilies",codec::field(root,"display.fontFamilies"));
+    if(missingOcrSize) codec::assign(root,"ocr.fontSizePt",codec::field(root,"display.fontSizePt"));
+    if(missingOcrColor) codec::assign(root,"ocr.foreground",codec::field(root,"display.foreground"));
     const auto languageIssue=codec::cloudIssue(root);
     if(!languageIssue.isEmpty()) {
         issue=languageIssue;
@@ -136,6 +142,8 @@ struct SettingsStore::Impl {
     // GUI-thread state.
     quint64 nextId{},formId{};
     QSet<quint64> accepted;
+    QHash<quint64,QVariantMap> acceptedChanges;
+    QVariantMap ocrValues;
     std::mutex candidatesMutex;
     QHash<quint64,DictionaryCandidate> candidates;
     bool formInstalled{};
@@ -153,6 +161,7 @@ struct SettingsStore::Impl {
     void accept(QVariantMap changes, KeyEdit intent,QString key,bool explicitSave) {
         const auto id=++nextId;
         accepted.insert(id);
+        acceptedChanges.insert(id,changes);
         if(explicitSave) {
             formId=id;
             problem.clear();
@@ -255,6 +264,10 @@ SettingsStore::SettingsStore(AppComposition& app,QString path,bool lockHeld,Vali
     connect(&app,&AppComposition::sessionChanged,this,&SettingsStore::changed);
     connect(&app,&AppComposition::saveSucceeded,this,[this](quint64 id){
         if(!d->accepted.remove(id)) return;
+        const auto changes=d->acceptedChanges.take(id);
+        for(auto it=changes.begin();it!=changes.end();++it)
+            if(it.key()=="display.mode" || it.key().startsWith("ocr.")) d->ocrValues[it.key()]=it.value();
+        if(changes.contains("display.mode")) d->problem.clear();
         DictionaryCandidate candidate;
         {
             std::lock_guard lock(d->candidatesMutex);
@@ -273,8 +286,10 @@ SettingsStore::SettingsStore(AppComposition& app,QString path,bool lockHeld,Vali
     });
     connect(&app,&AppComposition::saveFailed,this,[this](quint64 id,QString message,bool revoked){
         if(!d->accepted.remove(id)) return;
+        const auto changes=d->acceptedChanges.take(id);
         if(id==d->formId) d->formId=0;
         d->problem=std::move(message);
+        if(changes.contains("display.mode")) d->problem+=QStringLiteral("。当前模式未记住，下次启动将使用上次成功保存的模式。");
         if(revoked) d->problem+=QStringLiteral("。本次运行已撤销密钥，磁盘可能仍有旧值，请重试清除。");
         emit changed();
     });
@@ -302,6 +317,8 @@ void SettingsStore::load() {
         auto saved=codec::decode(d->disk);
         const auto source=codec::field(d->disk,"dictionary.csvPath").toString();
         auto values=codec::fields(saved);
+        for(const auto& field:QStringList{"display.mode","ocr.fontFamilies","ocr.fontSizePt","ocr.foreground"})
+            values[field]=codec::field(d->disk,field).toVariant();
         const bool hasValidatedKey=!saved.cloudKey.empty();
         if(error.isEmpty()) d->app.inbox().post(SettingsLoaded{std::move(saved)});
         else d->publishInitial=true;
@@ -310,6 +327,8 @@ void SettingsStore::load() {
             d->ready=true;
             d->repair=!error.isEmpty();
             d->repairValues=values;
+            for(const auto& field:QStringList{"display.mode","ocr.fontFamilies","ocr.fontSizePt","ocr.foreground"})
+                d->ocrValues[field]=values.value(field);
             d->repairHasKey=d->repair && hasValidatedKey;
             d->app.setSettingsRepairRequired(d->repair);
             d->problem=error;
@@ -335,13 +354,14 @@ void SettingsStore::load() {
         });
     });
 }
-bool SettingsStore::installForm(ModelStore* models) {
+bool SettingsStore::installForm(ModelStore* models, QObject* ocrController) {
     auto window=std::make_unique<QQuickView>();
     window->setTitle(QStringLiteral("MyASR"));
     window->setResizeMode(QQuickView::SizeRootObjectToView);
     window->rootContext()->setContextProperty("desktop",&d->app.desktop());
     window->rootContext()->setContextProperty("settingsStore",this);
     window->rootContext()->setContextProperty("modelStore",static_cast<QObject*>(models));
+    window->rootContext()->setContextProperty("ocrController",ocrController);
     window->setSource(QUrl("qrc:/desktop/Settings.qml"));
     if(window->status()!=QQuickView::Ready) return false;
     d->formInstalled=true;
@@ -376,6 +396,7 @@ QString SettingsStore::message() const {
         if(!state.loaded) return QStringLiteral("正在读取设置");
         return {};
     }
+    if(d->ocrValues.value("display.mode").toString()=="ocr") return QStringLiteral("已保存");
     if(state.phase==Phase::Waiting) return QStringLiteral("已保存，等待就绪。")+
         desktop::sessionStatus(state);
     if(state.phase==Phase::Preparing || state.phase==Phase::Starting || state.phase==Phase::Draining)
@@ -385,14 +406,19 @@ QString SettingsStore::message() const {
 }
 QVariantMap SettingsStore::values() const {
     const auto saved=d->app.snapshot().saved;
-    if(saved) return codec::fields(*saved);
-    return d->repairValues.isEmpty()?codec::fields({}):d->repairValues;
+    auto result=saved ? codec::fields(*saved) : d->repairValues.isEmpty()?codec::fields({}):d->repairValues;
+    for(auto it=d->ocrValues.begin();it!=d->ocrValues.end();++it) result[it.key()]=it.value();
+    return result;
 }
 QVariantMap SettingsStore::options() const {return codec::options();}
 void SettingsStore::saveGeometry(const Geometry& g) {
     if(!ready() || d->repair || !d->app.snapshot().loaded) return;
     d->accept({{"display.geometry",QVariantMap{{"screenName",QString::fromStdString(g.screenName)},
         {"leftDip",g.leftDip},{"bottomGapDip",g.bottomGapDip},{"widthDip",g.widthDip}}}},KeyEdit::Keep,{},false);
+}
+void SettingsStore::saveMode(QString mode) {
+    if(!ready() || d->repair || !d->app.snapshot().loaded) return;
+    d->accept({{"display.mode",std::move(mode)}},KeyEdit::Keep,{},false);
 }
 void SettingsStore::submit(QVariantMap changes,KeyEdit intent,QString key,bool repair) {
     if(!ready() || (d->repair && (!repair || saving()))) return;

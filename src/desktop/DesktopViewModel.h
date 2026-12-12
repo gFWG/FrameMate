@@ -20,8 +20,10 @@ public:
     void refresh(const core::SessionSnapshot&,bool settingsRepairRequired=false);
     void refreshHistory(const core::HistoryStore&);
     void setDictionary(core::DictVersion, std::shared_ptr<const lexicon::VocabularyIndex>);
+    QVariantMap lookup(const QString& original, const core::Annotation&, int position) const;
     Q_INVOKABLE QVariantMap wordAt(bool preview, const QString& original, int position) const;
     Q_INVOKABLE QVariantMap wordAtPoint(bool preview, const QString& original, QObject* textItem, QPointF point);
+    Q_INVOKABLE QVariantMap wordAtCursor(bool preview, const QString& original, QQuickTextDocument* document, int position);
     Q_INVOKABLE void markLookupWords(QQuickTextDocument* document, bool preview);
     Q_INVOKABLE QVariantMap dictionarySample() const;
     Q_INVOKABLE QRectF screenWorkArea(QPointF globalPoint) const;

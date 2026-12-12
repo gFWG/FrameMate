@@ -2,6 +2,7 @@
 #include "resources/SettingsCodec.h"
 #include "resources/ModelStore.h"
 #include "desktop/DesktopViewModel.h"
+#include "desktop/OcrController.h"
 #include "lexicon/VocabularyIndex.h"
 #include <QFile>
 #include <QDir>
@@ -23,6 +24,85 @@ using namespace myasr::resources;
 class SettingsTransaction : public QObject {
     Q_OBJECT
 private slots:
+    void ocrSettingsAndDraftIsolation() {
+        QTemporaryDir dir;
+        QFile file(dir.filePath("settings.json"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("{\"schemaVersion\":2,\"display\":{\"fontFamilies\":[\"Meiryo\"],\"fontSizePt\":23,\"foreground\":\"#AABBCC\"}}");
+        file.close();
+        AppComposition app;
+        SettingsStore store(app,file.fileName());
+        auto& controller=app.ocr();
+        controller.restore(false);
+        QVERIFY(store.installForm(nullptr,&controller));
+        store.load();
+        QTRY_VERIFY(store.ready() && app.snapshot().loaded);
+        QCOMPARE(store.values()["display.mode"].toString(),QStringLiteral("voice"));
+        QCOMPARE(store.values()["ocr.fontFamilies"].toStringList(),QStringList{"Meiryo"});
+        QCOMPARE(store.values()["ocr.fontSizePt"].toDouble(),23.);
+        QCOMPARE(store.values()["ocr.foreground"].toString(),QStringLiteral("#AABBCC"));
+        QSignalSpy saved(&store,&SettingsStore::saved);
+        store.saveMode("ocr");
+        store.submit({{"ocr.fontSizePt",25}},KeyEdit::Keep,{});
+        QTRY_COMPARE(store.pending(),0);
+        QCOMPARE(saved.count(),1);
+        QCOMPARE(store.values()["display.mode"].toString(),QStringLiteral("ocr"));
+        QCOMPARE(store.values()["ocr.fontSizePt"].toDouble(),25.);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto disk=QJsonDocument::fromJson(file.readAll()).object();
+        QCOMPARE(disk["display"].toObject()["mode"].toString(),QStringLiteral("ocr"));
+        QCOMPARE(disk["ocr"].toObject()["fontSizePt"].toInt(),25);
+        file.close();
+        QQuickView* form=nullptr;
+        for(auto* window:QGuiApplication::allWindows()) {
+            auto* candidate=qobject_cast<QQuickView*>(window);
+            if(candidate && candidate->rootObject() && candidate->rootObject()->objectName()=="workbench") form=candidate;
+        }
+        QVERIFY(form);
+        auto* root=form->rootObject();
+        QVERIFY(QMetaObject::invokeMethod(root,"edit",Q_ARG(QVariant,"recognition.route"),Q_ARG(QVariant,"cloudFile")));
+        controller.setOcrMode(true);
+        QCOMPARE(root->property("page").toInt(),5);
+        QVERIFY(QMetaObject::invokeMethod(root,"edit",Q_ARG(QVariant,"ocr.foreground"),Q_ARG(QVariant,"#112233")));
+        QVERIFY(QMetaObject::invokeMethod(root,"savePage"));
+        QTRY_COMPARE(store.pending(),0);
+        QCOMPARE(store.values()["ocr.foreground"].toString(),QStringLiteral("#112233"));
+        QCOMPARE(app.snapshot().route,Route::Local);
+        const auto edits=root->property("edits").toMap();
+        QCOMPARE(edits.value("recognition.route").toString(),QStringLiteral("cloudFile"));
+        QVERIFY(!edits.contains("ocr.foreground"));
+        QVERIFY(codec::valid("display.mode","ocr"));
+        QVERIFY(!codec::valid("display.mode","unexpected"));
+        QVERIFY(!codec::valid("ocr.fontSizePt",73));
+        QVERIFY(!codec::valid("ocr.foreground","red"));
+    }
+    void ocrModeFailureAndRepair() {
+        QTemporaryDir dir;
+        const auto path=dir.filePath("settings.json");
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(R"({"schemaVersion":2,"display":{"mode":"future"}})");
+        file.close();
+        AppComposition app;
+        SettingsStore store(app,path);
+        store.load();
+        QTRY_VERIFY(store.ready());
+        QVERIFY(store.needsRepair());
+        QVERIFY(!app.snapshot().loaded);
+        store.submit({},KeyEdit::Keep,{},true);
+        QTRY_VERIFY(app.snapshot().loaded && !store.needsRepair());
+        const auto lock=CreateFileW(path.toStdWString().c_str(),GENERIC_READ,FILE_SHARE_READ,
+                                    nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+        QVERIFY(lock!=INVALID_HANDLE_VALUE);
+        store.saveMode("ocr");
+        QTRY_COMPARE(store.pending(),0);
+        QCOMPARE(store.values()["display.mode"].toString(),QStringLiteral("voice"));
+        QVERIFY(store.message().contains(QStringLiteral("保存失败")));
+        CloseHandle(lock);
+        store.saveMode("ocr");
+        QTRY_COMPARE(store.pending(),0);
+        QCOMPARE(store.values()["display.mode"].toString(),QStringLiteral("ocr"));
+    }
     void segmentationMigrationAndExtensions() {
         QTemporaryDir dir;
         QFile file(dir.filePath("settings.json"));
@@ -586,9 +666,12 @@ private slots:
         QCOMPARE(app.snapshot().wait, WaitReason::CloudRetryExhausted);
         QTRY_VERIFY(retry->isVisible() && retry->isEnabled());
         QVERIFY(!save->isEnabled());
+        auto* appearance = root->findChild<QQuickItem*>("appearancePage");
+        QVERIFY(appearance && QMetaObject::invokeMethod(appearance,"click"));
         QVERIFY(QMetaObject::invokeMethod(root, "edit", Q_ARG(QVariant, "display.historyLimit"), Q_ARG(QVariant, 17)));
         QVERIFY(save->isEnabled() && QMetaObject::invokeMethod(save, "click"));
         QTRY_COMPARE(app.snapshot().display.historyLimit, 17u);
+        QVERIFY(QMetaObject::invokeMethod(recognition,"click"));
         QTRY_VERIFY(!save->isEnabled() && retry->isEnabled());
         QCOMPARE(app.snapshot().wait, WaitReason::CloudRetryExhausted);
 
@@ -599,7 +682,9 @@ private slots:
         QVERIFY(!retry->isVisible());
         QCOMPARE(app.snapshot().revision, savedRevision);
         QCOMPARE(app.snapshot().display.historyLimit, 17u);
-        QVERIFY(root->property("hasChanges").toBool() && save->isEnabled());
+        QVERIFY(root->property("hasChanges").toBool());
+        QVERIFY(QMetaObject::invokeMethod(appearance,"click"));
+        QVERIFY(save->isEnabled());
     }
 
     void runningClear() {

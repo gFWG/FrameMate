@@ -1,0 +1,15 @@
+option(MYASR_OCR_NATIVE_TESTS "Run foreground desktop tests that move the mouse and send clicks" OFF)
+if(MYASR_OCR_NATIVE_TESTS AND WIN32)
+    add_executable(ocr_input_test tests/desktop/OcrInputTest.cpp)
+    set_target_properties(ocr_input_test PROPERTIES AUTOMOC ON)
+    target_link_libraries(ocr_input_test PRIVATE Qt6::Quick Qt6::QuickControls2 Qt6::Test)
+    target_compile_features(ocr_input_test PRIVATE cxx_std_20)
+    target_compile_options(ocr_input_test PRIVATE /utf-8 /W4 /permissive-)
+    target_compile_definitions(ocr_input_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    foreach(renderer IN ITEMS d3d11 software)
+        add_test(NAME desktop.ocr_transparent_click.${renderer}
+                 COMMAND ocr_input_test --renderer ${renderer})
+        set_tests_properties(desktop.ocr_transparent_click.${renderer} PROPERTIES
+            LABELS "desktop;ocr;native" RUN_SERIAL TRUE SKIP_RETURN_CODE 77 TIMEOUT 90)
+    endforeach()
+endif()

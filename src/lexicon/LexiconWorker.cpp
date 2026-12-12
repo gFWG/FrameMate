@@ -55,19 +55,27 @@ bool LexiconWorker::finishShutdown(std::function<void()> returned) {
 }
 void LexiconWorker::analyze(core::HistoryId id, core::DictVersion version, std::string original,
                            std::shared_ptr<const VocabularyIndex> index) {
+    analyzeText(std::move(original),std::move(index),[this,id,version](Analysis result){
+        d->completed({id, version, std::move(result.spans)}, std::move(result.resourceError));
+    });
+}
+
+void LexiconWorker::analyzeText(std::string original, std::shared_ptr<const VocabularyIndex> index,
+                                std::function<void(Analysis)> completed) {
     if (busy_) return;
     busy_ = true;
     auto* engine = d->engine;
-    QMetaObject::invokeMethod(engine, [this, engine, id, version, text=std::move(original), index=std::move(index)] {
+    QMetaObject::invokeMethod(engine, [this, engine, completed=std::move(completed),
+                                       text=std::move(original), index=std::move(index)] {
         Analysis result;
         try {
             result = engine->run(text, *index);
         } catch (...) {
             // Settle unexpected per-sentence failures as an empty result, too.
         }
-        QMetaObject::invokeMethod(this, [this, id, version, result=std::move(result)]() mutable {
+        QMetaObject::invokeMethod(this, [this, completed, result=std::move(result)]() mutable {
             busy_ = false;
-            d->completed({id, version, std::move(result.spans)}, std::move(result.resourceError));
+            completed(std::move(result));
         }, Qt::QueuedConnection);
     }, Qt::QueuedConnection);
 }

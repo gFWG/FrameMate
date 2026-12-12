@@ -30,5 +30,6 @@ private:
     AppComposition composition_;
     std::unique_ptr<resources::ModelStore> models_;
     resources::SettingsStore settings_;
+    bool started_{},repairShown_{},modeRestored_{};
 };
 }

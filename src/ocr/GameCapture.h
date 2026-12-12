@@ -1,0 +1,37 @@
+#pragma once
+
+#include <QImage>
+#include <QObject>
+#include <QRect>
+#include <QStringList>
+#include <memory>
+
+namespace myasr::ocr {
+
+// All methods and signals belong to the GUI thread. The capture worker never
+// shares a borrowed WGC frame or a D3D context with its callers.
+class GameCapture : public QObject {
+    Q_OBJECT
+public:
+    explicit GameCapture(QObject* parent = nullptr);
+    ~GameCapture() override;
+    QStringList refreshWindows();
+    void select(int index);
+    void calibrate();
+    void setEnabled(bool enabled);
+    void clear();
+    int selected() const;
+    bool calibrated() const;
+    QString status() const;
+    bool running() const;
+    QRect screenRect() const;
+
+signals:
+    void changed();
+    void frame(QImage image);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> d;
+};
+}

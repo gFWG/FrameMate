@@ -49,7 +49,9 @@ QVariantMap fields(const SettingsView& s) {
         {"display.fontSizePt",d.fontSizePt},{"display.secondaryFontSizePt",d.secondaryFontSizePt},
         {"display.lookupFontSizePt",d.lookupFontSizePt},{"display.foreground",QString::fromStdString(d.foreground)},
         {"display.background",QString::fromStdString(d.background)},
-        {"display.backgroundOpacity",d.backgroundOpacity},{"display.theme",QString::fromStdString(d.theme)}, {"display.geometry",QVariant{}}};
+        {"display.backgroundOpacity",d.backgroundOpacity},{"display.theme",QString::fromStdString(d.theme)}, {"display.geometry",QVariant{}},
+        {"display.mode","voice"}, {"ocr.fontFamilies",fonts}, {"ocr.fontSizePt",d.fontSizePt},
+        {"ocr.foreground",QString::fromStdString(d.foreground)}};
     const auto addSegmentation=[&](const QString& route,const SegmentationSettings& value) {
         const auto prefix="segmentation."+route+".";
         out[prefix+"vadEnabled"]=value.vadEnabled;
@@ -115,14 +117,15 @@ bool valid(const QString& name,const QJsonValue& v) {
         if(name==prefix+"fixedWindowMs") return range(v,1000,10000,true);
     }
     if(name=="display.theme") return v.isString() && QStringList{"system","light","dark"}.contains(v.toString());
+    if(name=="display.mode") return v.isString() && QStringList{"voice","ocr"}.contains(v.toString());
     if(name=="display.historyLimit") return range(v,1,50,true);
-    if(name=="display.fontSizePt" || name=="display.secondaryFontSizePt" || name=="display.lookupFontSizePt") return range(v,8,72);
+    if(name=="display.fontSizePt" || name=="display.secondaryFontSizePt" || name=="display.lookupFontSizePt" || name=="ocr.fontSizePt") return range(v,8,72);
     if(name=="display.backgroundOpacity") return range(v,0,1);
-    if(name=="display.background" || name=="display.foreground") {
+    if(name=="display.background" || name=="display.foreground" || name=="ocr.foreground") {
         static const QRegularExpression color("^#[a-fA-F0-9]{6}$");
         return v.isString() && color.match(v.toString()).hasMatch();
     }
-    if(name=="display.fontFamilies") {
+    if(name=="display.fontFamilies" || name=="ocr.fontFamilies") {
         if(!v.isArray() || v.toArray().isEmpty()) return false;
         for(auto val:v.toArray()) if(!val.isString() || val.toString().trimmed().isEmpty()) return false;
         return true;

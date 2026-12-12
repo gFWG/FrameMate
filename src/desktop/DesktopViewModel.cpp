@@ -262,8 +262,18 @@ QVariantMap DesktopViewModel::wordAt(bool preview, const QString& original, int 
     if (!dictionary_ || position < 0 || !line || line->draft || !line->historyId ||
         !line->annotation || line->annotation->version != dictionaryVersion_ ||
         original != QString::fromStdString(line->text)) return {};
+    auto result = lookup(original, *line->annotation, position);
+    if (!result.isEmpty()) {
+        result.insert("historyId", QVariant::fromValue(line->historyId->value));
+        result.insert("preview", preview);
+    }
+    return result;
+}
+
+QVariantMap DesktopViewModel::lookup(const QString& original, const Annotation& annotation, int position) const {
+    if (!dictionary_ || annotation.version != dictionaryVersion_ || position < 0) return {};
     const auto offset = std::uint32_t(position);
-    const auto& spans = line->annotation->spans;
+    const auto& spans = annotation.spans;
     const auto match = std::lower_bound(spans.begin(), spans.end(), offset,
         [](const WordSpan& span, std::uint32_t value){ return span.end16 <= value; });
     if (match == spans.end() || match->begin16 > offset || match->end16 > original.size()) return {};
@@ -274,9 +284,8 @@ QVariantMap DesktopViewModel::wordAt(bool preview, const QString& original, int 
     if (reading.isEmpty() && definition.isEmpty()) return {};
     return {{"surface", original.mid(match->begin16, match->end16 - match->begin16)},
         {"level", levelLabel(*entry)}, {"pos1", entry->pos1},
-        {"reading", reading}, {"definition", definition}, {"preview", preview},
+        {"reading", reading}, {"definition", definition},
         {"begin16", match->begin16}, {"end16", match->end16},
-        {"historyId", QVariant::fromValue(line->historyId->value)},
         {"version", QVariant::fromValue(dictionaryVersion_.value)}};
 }
 
@@ -286,6 +295,13 @@ QVariantMap DesktopViewModel::wordAtPoint(bool preview, const QString& original,
     if (!quickDocument || !quickDocument->textDocument()) return {};
     const auto position = workbenchHit_[preview ? 1 : 0].at(*quickDocument->textDocument(), original, point);
     return wordAt(preview, original, position);
+}
+
+QVariantMap DesktopViewModel::wordAtCursor(bool preview, const QString& original,
+                                          QQuickTextDocument* document, int position) {
+    if (!document || !document->textDocument()) return {};
+    return wordAt(preview, original,
+                  workbenchHit_[preview ? 1 : 0].atCursor(*document->textDocument(), original, position));
 }
 
 void DesktopViewModel::markLookupWords(QQuickTextDocument* document, bool preview) {

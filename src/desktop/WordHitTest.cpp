@@ -6,7 +6,10 @@ using namespace myasr::desktop;
 
 int WordHitTest::at(QTextDocument& document, const QString& original, QPointF position) {
     auto* layout = document.documentLayout();
-    const int hit = layout->hitTest(position, Qt::ExactHit);
+    return atCursor(document, original, layout->hitTest(position, Qt::ExactHit));
+}
+
+int WordHitTest::atCursor(QTextDocument& document, const QString& original, int hit) {
     if (hit < 0) return -1;
     if (document_ != &document || revision_ != document.revision() || original_ != original) {
         document_ = &document;

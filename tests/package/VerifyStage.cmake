@@ -1,5 +1,11 @@
 cmake_minimum_required(VERSION 3.21)
 foreach(required IN ITEMS MyASR.exe qt.conf whisper.dll ggml.dll ggml-base.dll
+        myasr_ocr_engine.dll onnxruntime.dll opencv_world4120.dll
+        resources/ocr/det/inference.onnx resources/ocr/det/inference.yml
+        resources/ocr/rec/inference.onnx resources/ocr/rec/inference.yml
+        resources/licenses/onnxruntime-MIT.txt resources/licenses/onnxruntime-ThirdPartyNotices.txt
+        resources/licenses/opencv-and-paddleocr-Apache-2.0.txt
+        resources/licenses/opencv-third-party/zlib-LICENSE
         ggml-cpu-haswell.dll ggml-cpu-sse42.dll msvcp140.dll vcruntime140.dll vcruntime140_1.dll
         Qt6Core.dll Qt6Gui.dll Qt6Qml.dll Qt6Quick.dll Qt6Network.dll Qt6QuickControls2Basic.dll D3Dcompiler_47.dll
         platforms/qwindows.dll networkinformation/qnetworklistmanager.dll
@@ -34,6 +40,12 @@ function(check_resource name expected)
     endif()
 endfunction()
 check_resource(resources/vocabulary.csv db1a1487c743a4f95bb7a9648b53734f44b41603b7c8ba2ae83770bfd53c603e)
+check_resource(onnxruntime.dll dec964ab1ee36cc9b0ae247d13b376627992fc57dec0454354017ab8fd84f1ea)
+check_resource(opencv_world4120.dll 0455560c75bc456b5f758c94af653b6f0397ed8a28b9605cf52c62e7c8f18781)
+check_resource(resources/ocr/det/inference.onnx d73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e)
+check_resource(resources/ocr/det/inference.yml 193f435274bf9f0b5f71a929bbfbcf148282df7e633b34e7c373e8f44741b516)
+check_resource(resources/ocr/rec/inference.onnx 5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634)
+check_resource(resources/ocr/rec/inference.yml ab078671bb49f06228eadccd34f1bb501e157f7a047095ffb943ba81512c77d1)
 check_resource(libmecab.dll 386c08548d52c34107be504740c95288c969f2c7b48ffe61ca839de1a963d0ee)
 check_resource(resources/unidic/char.bin dd31396563d8924645b80fd3c9aa7b13ca089d7748f25553a1d6bc3f9b511ae8)
 check_resource(resources/unidic/matrix.bin 88fb99efe1075d9b8b40e01bb2751e4095f1612618f2490af776eb5ed39190a9)
@@ -49,5 +61,10 @@ list(REMOVE_ITEM binaries MyASR.exe resources/vad/ggml-silero-v6.2.0.bin
     resources/unidic/char.bin resources/unidic/matrix.bin)
 if(binaries OR EXISTS "${stage}/models")
     message(FATAL_ERROR "Unexpected executable, model, or binary resource in package: ${binaries}")
+endif()
+file(GLOB_RECURSE ocr_models RELATIVE "${stage}" "${stage}/*.onnx")
+list(REMOVE_ITEM ocr_models resources/ocr/det/inference.onnx resources/ocr/rec/inference.onnx)
+if(ocr_models)
+    message(FATAL_ERROR "Unexpected ONNX model in package: ${ocr_models}")
 endif()
 message(STATUS "Verified MyASR release files, Qt plugins and pinned resource digests.")

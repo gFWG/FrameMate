@@ -10,6 +10,7 @@ namespace myasr::resources { class ModelStore; }
 namespace myasr::desktop {
 using namespace myasr::core;
 class DesktopViewModel;
+class OcrController;
 // Executed on the GUI thread. Real owners enqueue short asynchronous requests;
 // their completions go through the shared, thread-safe inbox.
 using WorkerDispatch = std::function<void(const Effect&, ResultInbox&)>;
@@ -27,6 +28,7 @@ public:
     bool start(bool loadDefaults = true);
     QQuickView& overlay();
     DesktopViewModel& desktop();
+    OcrController& ocr();
     SessionSnapshot snapshot() const;
     void dispatch(SessionInput);
     void installRoutes(net::Transport&, CaptureFactory = {}, local::EngineFactory = local::whisperEngine);
@@ -51,6 +53,8 @@ signals:
 private:
     bool eventFilter(QObject*, QEvent*) override;
     friend class AppRuntime;
+    void deferVoice();
+    void restoreMode(bool ocr);
     void finishBeforeDestruction();
     struct Impl;
     std::unique_ptr<Impl> impl_;

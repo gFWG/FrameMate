@@ -8,6 +8,16 @@ endif()
 file(GLOB crt_dlls CONFIGURE_DEPENDS "${MYASR_MSVC_CRT_DIRECTORY}/*.dll")
 
 install(TARGETS MyASR RUNTIME DESTINATION .)
+install(TARGETS myasr_ocr_engine LIBRARY DESTINATION . RUNTIME DESTINATION .)
+install(FILES "${ort_dir}/lib/onnxruntime.dll" "${cv_dir}/x64/vc16/bin/opencv_world4120.dll" DESTINATION .)
+install(FILES "${ocr_model_dir}/det/inference.onnx" "${ocr_model_dir}/det/inference.yml"
+    DESTINATION resources/ocr/det)
+install(FILES "${ocr_model_dir}/rec/inference.onnx" "${ocr_model_dir}/rec/inference.yml"
+    DESTINATION resources/ocr/rec)
+install(FILES "${ort_dir}/LICENSE" DESTINATION resources/licenses RENAME onnxruntime-MIT.txt)
+install(FILES "${ort_dir}/ThirdPartyNotices.txt" DESTINATION resources/licenses RENAME onnxruntime-ThirdPartyNotices.txt)
+install(FILES "${cv_dir}/LICENSE" DESTINATION resources/licenses RENAME opencv-and-paddleocr-Apache-2.0.txt)
+install(DIRECTORY "${cv_dir}/etc/licenses/" DESTINATION resources/licenses/opencv-third-party)
 foreach(target IN LISTS myasr_inference_targets)
     install(FILES "$<TARGET_FILE:${target}>" DESTINATION .)
 endforeach()

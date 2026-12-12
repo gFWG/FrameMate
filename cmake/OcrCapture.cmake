@@ -1,0 +1,28 @@
+if(WIN32)
+    target_sources(myasr_desktop PRIVATE src/ocr/GameCapture.cpp src/ocr/GameCapture.h
+                                         src/ocr/WgcCapture.cpp src/ocr/WgcCapture.h)
+    target_link_libraries(myasr_desktop PRIVATE d3d11 dxgi dwmapi windowsapp)
+    if(BUILD_TESTING)
+        option(MYASR_OCR_NATIVE_TESTS "Register interactive OCR capture tests" OFF)
+        add_executable(ocr_capture_test tests/ocr/CaptureNative.cpp)
+        set_target_properties(ocr_capture_test PROPERTIES AUTOMOC ON)
+        target_link_libraries(ocr_capture_test PRIVATE myasr_desktop Qt6::Test)
+        target_compile_options(ocr_capture_test PRIVATE /utf-8 /W4 /permissive-)
+        add_executable(ocr_app_capture_test tests/ocr/CaptureApp.cpp)
+        target_link_libraries(ocr_app_capture_test PRIVATE myasr_runtime Qt6::Test)
+        target_compile_definitions(ocr_app_capture_test PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN
+            MYASR_OCR_APP_TEST_IMAGE="${PROJECT_SOURCE_DIR}/resources/test_pic/6.png")
+        target_compile_options(ocr_app_capture_test PRIVATE /utf-8 /W4 /permissive-)
+        add_dependencies(ocr_app_capture_test MyASR)
+        if(MYASR_OCR_NATIVE_TESTS)
+            add_test(NAME ocr.capture.native COMMAND ocr_capture_test)
+            set_tests_properties(ocr.capture.native PROPERTIES LABELS "ocr;desktop;native"
+                RUN_SERIAL TRUE SKIP_RETURN_CODE 77 TIMEOUT 90)
+            foreach(renderer IN ITEMS d3d11 software)
+                add_test(NAME ocr.capture.app.${renderer} COMMAND ocr_app_capture_test --renderer ${renderer})
+                set_tests_properties(ocr.capture.app.${renderer} PROPERTIES LABELS "ocr;integration;native"
+                    RUN_SERIAL TRUE SKIP_RETURN_CODE 77 TIMEOUT 90)
+            endforeach()
+        endif()
+    endif()
+endif()

@@ -1,4 +1,6 @@
 #include "ReplayDevice.h"
+#include "desktop/OcrController.h"
+#include "desktop/DesktopViewModel.h"
 #include "ReplayTransport.h"
 #include "resources/SettingsCodec.h"
 #include "resources/ThreadReturn.h"
@@ -196,6 +198,74 @@ void outcome(const char* scenario,QJsonObject actual,QJsonObject measurements={}
 class AppScenarios : public QObject {
     Q_OBJECT
 private slots:
+    void ocrStartup() {
+        QTemporaryDir profile;
+        {
+            Fixture f;
+            f.select(Route::CloudRealtime);
+            f.app().ocr().setOcrMode(true);
+            QTRY_COMPARE(f.runtime->settings().pending(),0);
+            QCOMPARE(f.runtime->settings().values()["display.mode"].toString(), "ocr");
+            f.finish();
+            QVERIFY(QFile::copy(f.directory+"/settings.json",profile.filePath("settings.json")));
+        }
+        Fixture f(profile.path());
+        QTRY_VERIFY(f.app().ocr().ocrMode());
+        QVERIFY(!f.app().snapshot().visible && !f.app().overlay().isVisible());
+        QCOMPARE(f.app().ocr().selected(),-1);
+        QQuickView* form=nullptr;
+        for (auto* window:QGuiApplication::topLevelWindows()) {
+            auto* view=qobject_cast<QQuickView*>(window);
+            if (view && view->rootObject() && view->rootObject()->objectName()=="workbench") form=view;
+        }
+        QVERIFY(form);
+        QTRY_VERIFY(form->isExposed());
+        auto* root=form->rootObject();
+        QCOMPARE(root->property("page").toInt(),5);
+        QVERIFY(!root->findChild<QQuickItem*>("historyPage")->isVisible());
+        const auto output=qEnvironmentVariable("MYASR_OCR_SCREENSHOTS");
+        if (!output.isEmpty()) {
+            QVERIFY(QDir().mkpath(output));
+            QTest::qWait(180);
+            QVERIFY(form->grabWindow().save(QDir(output).filePath("workbench-ocr.png")));
+            form->resize(520,560);
+            QTest::qWait(180);
+            QVERIFY(form->grabWindow().save(QDir(output).filePath("workbench-compact.png")));
+        }
+        f.app().dispatch(Visibility{true});
+        f.sessionMessage(WTS_SESSION_LOCK);
+        f.sessionMessage(WTS_SESSION_UNLOCK);
+        f.app().dispatch(DesktopAvailable{true});
+        QTest::qWait(100);
+        QCOMPARE(f.device.preparations,0);
+        QCOMPARE(f.wire->sockets+f.wire->files+f.wire->audioWrites,0);
+        f.app().ocr().setOcrMode(false);
+        f.running();
+        QCOMPARE(f.app().snapshot().route,Route::CloudRealtime);
+        f.finish();
+    }
+    void ocrExclusive() {
+        for (auto route : {Route::Local,Route::CloudFile,Route::CloudRealtime}) {
+            Fixture f;
+            f.run(route);
+            auto& ocr=f.app().ocr();
+            ocr.setOcrMode(true);
+            QVERIFY(!f.app().overlay().isVisible());
+            QVERIFY(!f.device.submit(1600,0x6543));
+            f.app().desktop().command(desktop::DesktopViewModel::ToggleVisible);
+            QTRY_COMPARE(f.app().snapshot().outstandingOwners,size_t(0));
+            QVERIFY(!f.app().snapshot().visible);
+            ocr.setOcrMode(false);
+            ocr.setOcrMode(true);
+            QTRY_COMPARE(f.app().snapshot().outstandingOwners,size_t(0));
+            QTRY_COMPARE(f.runtime->settings().pending(),0);
+            QCOMPARE(f.runtime->settings().values()["display.mode"].toString(),"ocr");
+            ocr.setOcrMode(false);
+            f.running();
+            QCOMPARE(f.app().snapshot().route,route);
+            f.finish();
+        }
+    }
     void pause_data() {
         QTest::addColumn<int>("route");QTest::addColumn<int>("trigger");QTest::addColumn<bool>("draining");
         for(int r=0;r!=3;++r) for(int t=0;t!=3;++t) for(bool d:{false,true})

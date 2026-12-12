@@ -3,6 +3,7 @@
 #include "desktop/DesktopViewModel.h"
 #include <shellapi.h>
 namespace myasr::desktop {
+class OcrController;
 class TrayIcon {
 public:
     TrayIcon(DesktopViewModel&,std::function<void(core::SessionInput)>,DesktopQuery);
@@ -10,12 +11,14 @@ public:
     bool initialize();
     void shutdown();
     void refresh();
+    void setOcr(OcrController* ocr) { ocr_=ocr; }
     void checkDesktop() { desktop_.refresh(); }
 private:
     static LRESULT CALLBACK procedure(HWND,UINT,WPARAM,LPARAM);
     void addIcon();
     void menu(std::optional<POINT> anchor = std::nullopt);
     DesktopViewModel& model_;
+    OcrController* ocr_{};
     HWND hwnd_{};
     HICON icon_{};
     UINT taskbarCreated_{};

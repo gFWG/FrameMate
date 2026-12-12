@@ -1,4 +1,5 @@
 #include "desktop/PackageCheck.h"
+#include "ocr/EngineModule.h"
 #include "desktop/AppRuntime.h"
 #include "desktop/DesktopViewModel.h"
 #include "lexicon/Tokenizer.h"
@@ -123,6 +124,16 @@ int checkPackage(AppRuntime& runtime, bool software) {
         auto vad = audio::makeSileroVad(app.filePath("resources/vad/ggml-silero-v6.2.0.bin").toStdWString());
         if (vad->detect(std::array<float, 512>{}).size() != 1) return 20;
     } catch (const std::exception&) { return 20; }
+    // Exercise the same isolated, absolute-path OCR module used at runtime.
+    // A package check requires the optional feature, while normal ASR startup
+    // must continue to work even if it cannot be loaded.
+    const auto ocrModule = myasr::ocr::loadEngineModule();
+    if (!ocrModule) return 28;
+    using SelfTest = bool (*)() noexcept;
+    const auto selfTest = reinterpret_cast<SelfTest>(GetProcAddress(ocrModule, "myasrOcrSelfTest"));
+    const bool ocrOk = selfTest && selfTest();
+    FreeLibrary(ocrModule);
+    if (!ocrOk) return 28;
     if (!waitUntil(trayRegistered)) return 13;
     // Finish through the same menu command and outer event loop as a regular launch.
     QTimer::singleShot(0, desktop, [desktop]{ desktop->command(DesktopViewModel::Quit); });

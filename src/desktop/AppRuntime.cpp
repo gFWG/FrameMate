@@ -1,4 +1,6 @@
 #include "desktop/AppRuntime.h"
+#include "desktop/DesktopViewModel.h"
+#include "desktop/OcrController.h"
 #include <QDir>
 #include <QNetworkInformation>
 
@@ -34,7 +36,34 @@ AppRuntime::~AppRuntime() {
     composition_.finishBeforeDestruction();
 }
 bool AppRuntime::start() {
-    if(!composition_.start(false) || !settings_.installForm(models_.get())) return false;
+    if (started_) return true;
+    // No endpoint or cloud preparation before both file and session receipts.
+    composition_.deferVoice();
+    auto& ocr=composition_.ocr();
+    if(!composition_.start(false) || !settings_.installForm(models_.get(),&ocr)) return false;
+    started_=true;
+    QObject::connect(&ocr,&OcrController::modeChanged,&settings_,[this](bool enabled){
+        settings_.saveMode(enabled ? "ocr" : "voice");
+    });
+    QObject::connect(&settings_,&resources::SettingsStore::saved,&ocr,[this]{
+        composition_.ocr().setStyle(settings_.values());
+    });
+    QObject::connect(&settings_,&resources::SettingsStore::changed,&composition_,[this]{
+        if (modeRestored_) return;
+        if (composition_.snapshot().phase==core::Phase::Exiting) return;
+        if (settings_.needsRepair()) {
+            if (!repairShown_) {
+                repairShown_=true;
+                composition_.desktop().command(DesktopViewModel::Settings);
+            }
+            return;
+        }
+        if (!settings_.ready() || !composition_.snapshot().loaded) return;
+        modeRestored_=true;
+        const auto values=settings_.values();
+        composition_.ocr().setStyle(values);
+        composition_.restoreMode(values.value("display.mode").toString()=="ocr");
+    });
     settings_.load();
     return true;
 }

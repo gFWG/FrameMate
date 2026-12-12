@@ -1,5 +1,6 @@
 #include "desktop/AppComposition.h"
 #include "desktop/OverlayWindow.h"
+#include "desktop/OcrController.h"
 #include "desktop/TrayIcon.h"
 #include "resources/ModelStore.h"
 #include "cloud/FileTranscriber.h"
@@ -47,7 +48,9 @@ struct AppComposition::Impl {
     bool returningCapture{},captureReturned{},shutdownComplete{};
     DesktopViewModel model;
     OverlayWindow overlay{model};
+    OcrController ocr{model};
     TrayIcon tray;
+    bool waitingMode{},initialVoice{},resumeVoice{};
     std::unique_ptr<QWindow> settings;
     lexicon::LexiconAnalyze analyzeWords;
     std::unique_ptr<lexicon::LexiconWorker> wordWorker;
@@ -72,6 +75,19 @@ struct AppComposition::Impl {
               },Qt::QueuedConnection);
           }), tray(model,[this](SessionInput input){ app.dispatch(std::move(input)); },std::move(query)),
           analyzeWords(std::move(analyze)) {
+        tray.setOcr(&ocr);
+        QObject::connect(&ocr,&OcrController::changed,&app,[this]{tray.refresh();});
+        QObject::connect(&ocr,&OcrController::modeChanged,&app,[this](bool enabled) {
+            if (closing) return;
+            resumeVoice=!enabled;
+            if (enabled) app.dispatch(Visibility{false});
+            else resumeAfterOcr();
+        });
+        QObject::connect(&ocr,&OcrController::returned,&app,[this]{
+            if (closing) app.checkFinished();
+            else resumeAfterOcr();
+        });
+        QObject::connect(&ocr,&OcrController::analysisRequested,&app,[this]{pumpLexicon();});
         inferenceTimer.setSingleShot(true);
         inferenceTimer.setTimerType(Qt::PreciseTimer);
         QObject::connect(&inferenceTimer,&QTimer::timeout,&app,[this]{
@@ -114,13 +130,22 @@ struct AppComposition::Impl {
                             theme == "light" ? Qt::ColorScheme::Light : Qt::ColorScheme::Unknown;
         QGuiApplication::styleHints()->setColorScheme(scheme);
     }
+    void resumeAfterOcr() {
+        if (resumeVoice && !ocr.ocrMode() && ocr.idle() && !closing) {
+            resumeVoice=false;
+            app.dispatch(Visibility{true});
+        }
+    }
     void command(DesktopViewModel::Command cmd) {
         if (closing) return;
         switch (cmd) {
         case DesktopViewModel::Previous: app.dispatch(Navigate{HistoryDirection::Previous}); break;
         case DesktopViewModel::Next: app.dispatch(Navigate{HistoryDirection::Next}); break;
         case DesktopViewModel::Live: app.dispatch(ReturnToLive{}); break;
-        case DesktopViewModel::ToggleVisible: app.dispatch(Visibility{!controller.snapshot().visible}); break;
+        case DesktopViewModel::ToggleVisible:
+            if (ocr.ocrMode()) ocr.togglePause();
+            else app.dispatch(Visibility{!controller.snapshot().visible});
+            break;
         case DesktopViewModel::Quit: app.dispatch(Exit{}); break;
         case DesktopViewModel::Retry: app.dispatch(RetryRecognition{}); break;
         case DesktopViewModel::Settings:
@@ -147,10 +172,31 @@ struct AppComposition::Impl {
             break;
         }
     }
+    void ensureWordWorker() {
+        if (!wordWorker) {
+            const auto directory = QDir(QCoreApplication::applicationDirPath()).filePath("resources/unidic");
+            wordWorker = std::make_unique<lexicon::LexiconWorker>(directory, std::move(analyzeWords),
+                [this](Annotated result, QString resourceError) {
+                    if (closing) { app.checkFinished(); return; }
+                    if (!resourceError.isEmpty()) tokenizerIssue = std::move(resourceError);
+                    // Other analysis results can cross settings or history changes.
+                    // The worker has already released the slot at this point.
+                    app.dispatch(std::move(result));
+                });
+        }
+    }
     void pumpLexicon() {
+        if (closing) return;
         const auto& history = controller.history();
         if (!dictionary || history.dictVersion() != dictionaryVersion || !tokenizerIssue.isEmpty() ||
             (wordWorker && wordWorker->busy())) return;
+        if (ocr.ocrMode()) {
+            if (ocr.needsAnalysis()) {
+                ensureWordWorker();
+                ocr.analyzeNext(*wordWorker,dictionaryVersion,dictionary);
+            }
+            return;
+        }
         const auto eligible = [](const HistoryEntry& entry) {
             return entry.language == "ja" && !entry.annotation;
         };
@@ -165,17 +211,7 @@ struct AppComposition::Impl {
             if (newest != entries.rend()) candidate = &*newest;
         }
         if (!candidate) return;
-        if (!wordWorker) {
-            const auto directory = QDir(QCoreApplication::applicationDirPath()).filePath("resources/unidic");
-            wordWorker = std::make_unique<lexicon::LexiconWorker>(directory, std::move(analyzeWords),
-                [this](Annotated result, QString resourceError) {
-                    if (closing) { app.checkFinished(); return; }
-                    if (!resourceError.isEmpty()) tokenizerIssue = std::move(resourceError);
-                    // Other analysis results can cross settings or history changes.
-                    // The worker has already released the slot at this point.
-                    app.dispatch(std::move(result));
-                });
-        }
+        ensureWordWorker();
         wordWorker->analyze(candidate->id, dictionaryVersion, candidate->originalUtf8, dictionary);
     }
     void apply(Effects effects) {
@@ -219,6 +255,7 @@ struct AppComposition::Impl {
         if (state.phase == Phase::Exiting) {
             if (!closing) {
                 closing = true;
+                ocr.shutdown();
                 if (geometryTimer.isActive()) {
                     geometryTimer.stop();
                     emit app.geometryEdited();
@@ -237,11 +274,15 @@ struct AppComposition::Impl {
             if (state.display.geometry) overlay.restoreGeometry(*state.display.geometry);
         }
         emit app.sessionChanged();
+        // Loading the persisted mode may have synchronously resumed voice.
+        state=controller.snapshot();
+        ocr.setAvailable(ocr.ocrMode() && state.loaded && !state.visible &&
+                         state.desktopAvailable && !state.outstandingOwners && !settingsRepairRequired);
         applyTheme(state.display);
         model.refreshHistory(controller.history());
         model.refresh(state,settingsRepairRequired);
         if (initialized) {
-            overlay.setVisible(state.visible);
+            overlay.setVisible(state.visible && !ocr.ocrMode() && !waitingMode);
             overlay.trackCaption(state.captions,controller.history(),state.run);
         }
         tray.refresh();
@@ -416,16 +457,33 @@ bool AppComposition::start(bool loadDefaults) {
     impl_->model.refresh(snapshot(),impl_->settingsRepairRequired);
     impl_->overlay.observeFrames(impl_->controller.inbox().metrics());
     if (!impl_->overlay.initialize()) return false;
-    impl_->overlay.show();
+    if (snapshot().visible && !impl_->waitingMode) impl_->overlay.show();
     if (!impl_->tray.initialize()) return false;
     impl_->initialized = true;
     if (loadDefaults) dispatch(SettingsLoaded{});
     return true;
 }
+void AppComposition::deferVoice() {
+    impl_->initialVoice=snapshot().visible;
+    impl_->waitingMode=true;
+    dispatch(Visibility{false});
+}
+void AppComposition::restoreMode(bool ocr) {
+    if (!impl_->waitingMode || impl_->closing) return;
+    impl_->waitingMode=false;
+    impl_->ocr.restore(ocr);
+    if (ocr) {
+        dispatch(Visibility{false});
+        impl_->command(DesktopViewModel::Settings);
+    } else if (impl_->initialVoice) dispatch(Visibility{true});
+}
 void AppComposition::dispatch(SessionInput input) {
+    if (auto* v=std::get_if<Visibility>(&input); v && v->visible &&
+        (impl_->waitingMode || impl_->ocr.ocrMode() || impl_->resumeVoice)) return;
     impl_->apply(impl_->controller.dispatch(std::move(input)));
 }
 QQuickView& AppComposition::overlay() { return impl_->overlay; }
+OcrController& AppComposition::ocr() { return impl_->ocr; }
 DesktopViewModel& AppComposition::desktop() { return impl_->model; }
 SessionSnapshot AppComposition::snapshot() const { return impl_->controller.snapshot(); }
 ResultInbox& AppComposition::inbox() { return impl_->controller.inbox(); }
@@ -467,6 +525,7 @@ void AppComposition::setDictionaryIndex(DictVersion version,
     impl_->dictionaryVersion = version;
     impl_->dictionary = std::move(index);
     impl_->model.setDictionary(version, impl_->dictionary);
+    impl_->ocr.dictionaryChanged();
 }
 QString AppComposition::tokenizerIssue() const { return impl_->tokenizerIssue; }
 void AppComposition::setSettingsWindow(std::unique_ptr<QWindow> window) {
@@ -489,7 +548,7 @@ void AppComposition::checkFinished() {
         state.joinAway([owner=std::move(state.capture)]() mutable {owner={};},
                        [this]{impl_->captureReturned=true;checkFinished();});
     }
-    if(!settingsDone || !modelsDone || !wordsDone || (state.returningCapture && !state.captureReturned) ||
+    if(!settingsDone || !modelsDone || !wordsDone || !state.ocr.idle() || (state.returningCapture && !state.captureReturned) ||
        state.servicesReturning) return;
     if(state.finalCleanup || state.defaultWire) {
         state.servicesReturning=true;
