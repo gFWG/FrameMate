@@ -135,8 +135,8 @@ int main(int argc, char** argv) {
     const auto csv = temp.filePath("words.csv");
     QFile file(csv);
     if (!file.open(QIODevice::WriteOnly)) return 6;
-    const QByteArray fixture = QByteArray("id,pronBase,lemma,definition,level\n1,ネコ,猫,\"cat\n") +
-        QByteArray("A long dictionary definition for scrolling.\n").repeated(80) + "\",N5\n";
+    const QByteArray fixture = QByteArray("lemma_id,lemma,pronBase,definition,pos1,level\n1,猫,ネコ,\"cat\n") +
+        QByteArray("A long dictionary definition for scrolling.\n").repeated(80) + "\",,N5\n";
     if (file.write(fixture) != fixture.size()) return 6;
     file.close();
     QString error;

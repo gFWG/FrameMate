@@ -107,22 +107,35 @@ private slots:
         QCOMPARE(cat->reading, QString("ねこ"));
         QCOMPARE(cat->pos1, QString("名詞"));
         QVERIFY(!cat->level);
-        QVERIFY(cat->definition.startsWith("cat (esp. the domestic cat"));
+        QVERIFY(cat->definition.startsWith(QStringLiteral("· 猫")));
         QCOMPARE(index->byId(cat->id), cat);
         const auto* copper = index->find("銅", "ドー");
         QVERIFY(copper);
-        QCOMPARE(copper->reading, QString("どー"));
+        QCOMPARE(copper->reading, QString("どう"));
+        const auto* sou = index->find("そう", "ソー");
+        QVERIFY(sou);
+        QCOMPARE(sou->id, 20935ULL);
+        QCOMPARE(sou->reading, QStringLiteral("そう"));
+        const auto senses = sou->definition.split('\n');
+        QVERIFY(senses.size() > 1);
+        for (const auto& sense : senses) {
+            QVERIFY(sense.startsWith(QStringLiteral("· ")));
+            QVERIFY(!sense.contains('|'));
+        }
+        const auto* coffee = index->byId(13315);
+        QVERIFY(coffee);
+        QCOMPARE(coffee->reading, QStringLiteral("こーひー"));
     }
 
     void csvFieldsAndLimits() {
         QTemporaryDir area;
         const auto path = area.filePath("詞 表.csv");
-        const QByteArray header = QByteArray::fromHex("efbbbf") + "id,pronBase,lemma,definition,level\r\n";
+        const QByteArray header = QByteArray::fromHex("efbbbf") + "lemma_id,lemma,pronBase,definition,pos1,level\r\n";
         const QByteArray rows =
-            "1,ドウ,銅,\"metal, \"\"copper\"\"\r\n<next line>\",N5\r\n"
-            "2,アカガネ,銅,,N2\r\n"
-            "3,アカガネ,銅,second,N2\r\n"
-            "4,,猫,cat,N3\n\n";
+            "1,銅,ドウ,\"metal, \"\"copper\"\"\r\n<next line>\",,N5\r\n"
+            "2,銅,アカガネ,,,N2\r\n"
+            "3,銅,アカガネ,second,,N2\r\n"
+            "4,猫,,cat,,N3\n\n";
         QVERIFY(write(path, header + rows));
         QString error;
         const auto index = VocabularyIndex::load(path, error);
@@ -135,11 +148,11 @@ private slots:
         QCOMPARE(index->find("銅", "unknown")->definition, QString("metal, \"copper\"\r\n<next line>"));
         QCOMPARE(index->find("猫", "ネコ")->definition, QString("cat"));
         const QList<QByteArray> invalid{
-            "1,x,猫,\"no end", "1,x,猫,\"bad\"x,N5", "1,x,猫,cat,N0",
-            "1,x,猫,cat,N1\n1,y,犬,dog,N1", "18446744073709551616,x,猫,cat,N5",
-            "1,x,猫," + QByteArray::fromHex("ff") + ",N5",
-            "1,x,猫," + QByteArray(65536, 'a') + ",N5",
-            "1,x,猫,cat,N5\n\n2,y,犬,dog,N5",
+            "1,猫,x,\"no end", "1,猫,x,\"bad\"x,,N5", "1,猫,x,cat,,N0",
+            "1,猫,x,cat,,N1\n1,犬,y,dog,,N1", "18446744073709551616,猫,x,cat,,N5",
+            "1,猫,x," + QByteArray::fromHex("ff") + ",,N5",
+            "1,猫,x," + QByteArray(65536, 'a') + ",,N5",
+            "1,猫,x,cat,,N5\n\n2,犬,y,dog,,N5",
             QByteArray(16 * 1024 * 1024, 'a')
         };
         for (const auto& data : invalid) {
@@ -148,6 +161,12 @@ private slots:
             QVERIFY(!error.isEmpty());
         }
         QVERIFY(write(path, "id,pronBase,lemma,definition\n17,ｶﾀｶﾅ,片仮名,katakana\n"));
+        QVERIFY(!VocabularyIndex::load(path, error));
+        QVERIFY(!error.isEmpty());
+        QVERIFY(write(path, "id,pronBase,lemma,definition,level\n17,ｶﾀｶﾅ,片仮名,katakana,N5\n"));
+        QVERIFY(!VocabularyIndex::load(path, error));
+        QVERIFY(!error.isEmpty());
+        QVERIFY(write(path, "lemma_id,lemma,pronBase,definition,pos1\n17,片仮名,ｶﾀｶﾅ,katakana,\n"));
         const auto unranked = VocabularyIndex::load(path, error);
         QVERIFY2(unranked, qPrintable(error));
         const auto* kana = unranked->find("片仮名", "カタカナ");
@@ -159,14 +178,14 @@ private slots:
 
     void manyHomographs() {
         QTemporaryDir area;
-        QByteArray data = "id,pronBase,lemma,definition,level\n"
-                          "1,,同,without reading,N2\n"
-                          "2,ドウ,同,lower match,N3\n"
-                          "3,ドウ,同,first strongest match,N4\n"
-                          "4,ドウ,同,later tie,N4\n"
-                          "5,オナジ,同,default winner,N5\n";
+        QByteArray data = "lemma_id,lemma,pronBase,definition,pos1,level\n"
+                          "1,同,,without reading,,N2\n"
+                          "2,同,ドウ,lower match,,N3\n"
+                          "3,同,ドウ,first strongest match,,N4\n"
+                          "4,同,ドウ,later tie,,N4\n"
+                          "5,同,オナジ,default winner,,N5\n";
         for (int id = 6; id <= 200'000; ++id)
-            data += QByteArray::number(id) + ",別,同,bulk,N1\n";
+            data += QByteArray::number(id) + ",同,別,bulk,,N1\n";
         const auto path = area.filePath("homographs.csv");
         QVERIFY(write(path, data));
         QString error;
@@ -211,6 +230,22 @@ private slots:
         QVERIFY(write(path, header + ",level\n11,同,おなじ,same,形状詞,N0\n"));
         QVERIFY(!VocabularyIndex::load(path, error));
         QVERIFY(!error.isEmpty());
+
+        QVERIFY(write(path, header + ",reading,level\n"
+            "11,同,ドー,\"· 相同\n· 同一个\",接頭辞,ドウ,N3\n"
+            "12,同,オナジ,相同,形状詞,,N5\n"));
+        const auto withDisplayReading = VocabularyIndex::load(path, error);
+        QVERIFY2(withDisplayReading, qPrintable(error));
+        const auto* displayVariant = withDisplayReading->find("同", "ドー");
+        QVERIFY(displayVariant);
+        QCOMPARE(displayVariant->id, 11ULL);
+        QCOMPARE(displayVariant->reading, QStringLiteral("どう"));
+        QCOMPARE(displayVariant->definition, QStringLiteral("· 相同\n· 同一个"));
+        QCOMPARE(displayVariant->level, std::optional<int>(3));
+        const auto* unmodifiedReading = withDisplayReading->find("同", "オナジ");
+        QVERIFY(unmodifiedReading);
+        QCOMPARE(unmodifiedReading->reading, QStringLiteral("おなじ"));
+        QCOMPARE(withDisplayReading->find("同", "ドウ"), unmodifiedReading);
     }
 
     void nativeSpans() {
@@ -235,10 +270,10 @@ private slots:
         QCOMPARE(tokenizer.analyze(longText, *index).spans, (std::vector<WordSpan>{{4098,4099,cat->id}}));
 
         const auto words = unicodeArea.filePath("前 缀.csv");
-        QVERIFY(write(words, "id,pronBase,lemma,definition,level\n"
-            "3,カノウ,可能,possible,N1\n9,フカノウ,不可能,impossible,N2\n"
-            "10,チョウオオガタ,超大型,large,N3\n11,チョウオオガタケン,超大型犬,giant dog,N4\n"
-            "12,タベル,食べる,to eat,N5\n"));
+        QVERIFY(write(words, "lemma_id,lemma,pronBase,definition,pos1,level\n"
+            "3,可能,カノウ,possible,,N1\n9,不可能,フカノウ,impossible,,N2\n"
+            "10,超大型,チョウオオガタ,large,,N3\n11,超大型犬,チョウオオガタケン,giant dog,,N4\n"
+            "12,食べる,タベル,to eat,,N5\n"));
         const auto compounds = VocabularyIndex::load(words, error);
         QVERIFY2(compounds, qPrintable(error));
         result = tokenizer.analyze("不可能 不 可能 超大型犬 食べてた 食べ ました。", *compounds);
@@ -278,9 +313,9 @@ private slots:
     void nativePronBaseWins() {
         QTemporaryDir area;
         const auto words = area.filePath("phonetics.csv");
-        QVERIFY(write(words, "id,pronBase,lemma,definition,level\n"
-            "1,タベ,食べる,inflected reading,N5\n"
-            "2,タベル,食べる,base reading,N1\n"));
+        QVERIFY(write(words, "lemma_id,lemma,pronBase,definition,pos1,level\n"
+            "1,食べる,タベ,inflected reading,,N5\n"
+            "2,食べる,タベル,base reading,,N1\n"));
         QString error;
         const auto index = VocabularyIndex::load(words, error);
         QVERIFY2(index, qPrintable(error));
@@ -314,7 +349,7 @@ private slots:
     void staleSourceAndPriority() {
         QTemporaryDir area;
         const auto csv = area.filePath("词表.csv");
-        QVERIFY(write(csv, "id,pronBase,lemma,definition,level\n1,ネコ,猫,old,N5\n"));
+        QVERIFY(write(csv, "lemma_id,lemma,pronBase,definition,pos1,level\n1,猫,ネコ,old,,N5\n"));
         QSemaphore entered, release;
         QMutex orderMutex;
         QStringList order;
@@ -358,7 +393,7 @@ private slots:
         app.dispatch(Navigate{HistoryDirection::Previous});
         app.dispatch(Navigate{HistoryDirection::Previous});
         QCOMPARE(app.snapshot().captions.main->text, std::string("猫 猫"));
-        QVERIFY(write(csv, "id,pronBase,lemma,definition,level\n2,ネコ,猫,new,N5\n"));
+        QVERIFY(write(csv, "lemma_id,lemma,pronBase,definition,pos1,level\n2,猫,ネコ,new,,N5\n"));
         settings.submit({{"dictionary.csvPath", csv}}, KeyEdit::Keep, {});
         QTRY_COMPARE(app.snapshot().revision, 3ULL);
         const auto calls = [&] {
@@ -432,7 +467,16 @@ private slots:
         QCOMPARE(tip().value("pos1").toString(), QString("名詞"));
         QVERIFY(tip().value("level").toString().isEmpty());
         const auto catDefinition = tip().value("definition").toString();
-        QVERIFY(catDefinition.startsWith("cat (esp. the domestic cat"));
+        QVERIFY(catDefinition.startsWith(QStringLiteral("· 猫")));
+        QVERIFY(catDefinition.contains(QStringLiteral("\n· ")));
+        const auto* wordTip = window.rootObject()->findChild<QQuickItem*>("wordTip");
+        QVERIFY(wordTip);
+        const auto labels = wordTip->findChildren<QQuickItem*>();
+        const auto definitionLabel = std::find_if(labels.begin(), labels.end(), [&](const auto* label) {
+            return label->property("text").toString() == catDefinition;
+        });
+        QVERIFY(definitionLabel != labels.end());
+        QVERIFY((*definitionLabel)->property("lineCount").toInt() > 1);
         QCOMPARE(tip().value("begin16").toInt(), 3);
         const auto* marked = main->property("textDocument").value<QQuickTextDocument*>()->textDocument();
         const auto hasMark = [&](int position) {
@@ -445,6 +489,14 @@ private slots:
         };
         QTRY_VERIFY(hasMark(3) && hasMark(5) && hasMark(7));
         QVERIFY(!hasMark(2) && !hasMark(4));
+        settings.submit({{"display.lookupUnderline", false}}, KeyEdit::Keep, {});
+        QTRY_VERIFY(!app.snapshot().display.lookupUnderline);
+        QTRY_VERIFY(!hasMark(3) && !hasMark(5) && !hasMark(7));
+        move(main, 3);
+        QTRY_COMPARE(tip().value("reading").toString(), QString("ねこ"));
+        settings.submit({{"display.lookupUnderline", true}}, KeyEdit::Keep, {});
+        QTRY_VERIFY(app.snapshot().display.lookupUnderline);
+        QTRY_VERIFY(hasMark(3) && hasMark(5) && hasMark(7));
         move(main, 4);
         QTRY_VERIFY(tip().isEmpty());
 
@@ -518,7 +570,7 @@ private slots:
         move(main, 3);
         QTRY_COMPARE(tip().value("begin16").toInt(), 3);
         const auto replacement = area.filePath("会话词表.csv");
-        QVERIFY(write(replacement, "id,pronBase,lemma,definition,level\n1,ﾈｺ,猫,\"<b>cat</b>\n字义\",N5\n"));
+        QVERIFY(write(replacement, "lemma_id,lemma,pronBase,definition,pos1,level\n1,猫,ﾈｺ,\"<b>cat</b>\n字义\",,N5\n"));
         settings.submit({{"dictionary.csvPath", replacement}}, KeyEdit::Keep, {});
         QTRY_COMPARE(tip().value("definition").toString(), QString("<b>cat</b>\n字义"));
         QCOMPARE(tip().value("reading").toString(), QString("ねこ"));
@@ -535,8 +587,8 @@ private slots:
         lines.append("Last definition line");
         const auto definition = lines.join('\n');
         const auto csv = area.filePath("long.csv");
-        QVERIFY(write(csv, "id,pronBase,lemma,definition,level\n1,ネコ,猫,\"" +
-            definition.toUtf8() + "\",N5\n"));
+        QVERIFY(write(csv, "lemma_id,lemma,pronBase,definition,pos1,level\n1,猫,ネコ,\"" +
+            definition.toUtf8() + "\",,N5\n"));
         AppComposition app(replayRecognition, std::chrono::steady_clock::now, []{return true;});
         QVERIFY(app.start(false));
         SettingsStore settings(app, area.filePath("settings.json"));
@@ -627,7 +679,7 @@ private slots:
         QTRY_VERIFY(tip->isVisible());
         QCOMPARE(textPosition(), start);
 
-        QVERIFY(write(csv, "id,pronBase,lemma,definition,level\n2,ネコ,猫,short,N5\n"));
+        QVERIFY(write(csv, "lemma_id,lemma,pronBase,definition,pos1,level\n2,猫,ネコ,short,,N5\n"));
         settings.submit({{"dictionary.csvPath", csv}}, KeyEdit::Keep, {});
         QTRY_COMPARE(app.snapshot().revision, 2ULL);
         const auto longCaption = (QString("猫\n") + QString("空\n").repeated(240)).toUtf8();
@@ -667,7 +719,7 @@ private slots:
         QTRY_VERIFY(activeAnnotation() && activeAnnotation()->spans.size() == 1);
         const auto original = *activeAnnotation();
 
-        QVERIFY(write(csv, "id,pronBase,lemma,definition,level\n1,ネコ,猫,first,N5\n"));
+        QVERIFY(write(csv, "lemma_id,lemma,pronBase,definition,pos1,level\n1,猫,ネコ,first,,N5\n"));
         settings.submit({{"dictionary.csvPath", csv}}, KeyEdit::Keep, {});
         QTRY_COMPARE(settings.pending(), 0);
         QCOMPARE(app.snapshot().revision, 1ULL);
@@ -676,7 +728,7 @@ private slots:
         const auto first = *activeAnnotation();
         QCOMPARE(first.spans, (std::vector<WordSpan>{{0,1,1}}));
 
-        QVERIFY(write(csv, "id,pronBase,lemma,definition,level\n1,ネコ,猫,\"bad,N5\n"));
+        QVERIFY(write(csv, "lemma_id,lemma,pronBase,definition,pos1,level\n1,猫,ネコ,\"bad,,N5\n"));
         settings.submit({{"dictionary.csvPath", csv}}, KeyEdit::Keep, {});
         QTRY_COMPARE(settings.pending(), 0);
         QCOMPARE(app.snapshot().revision, 1ULL);
@@ -685,7 +737,7 @@ private slots:
         QTRY_COMPARE(app.snapshot().revision, 2ULL);
         QCOMPARE(activeAnnotation(), std::optional(first));
 
-        QVERIFY(write(csv, "id,pronBase,lemma,definition,level\n2,ネコ,猫,second,N5\n"));
+        QVERIFY(write(csv, "lemma_id,lemma,pronBase,definition,pos1,level\n2,猫,ネコ,second,,N5\n"));
         settings.submit({{"dictionary.csvPath", csv}}, KeyEdit::Keep, {});
         QTRY_COMPARE(app.snapshot().revision, 3ULL);
         QTRY_VERIFY(activeAnnotation() && activeAnnotation()->version > first.version);
@@ -695,7 +747,7 @@ private slots:
         const auto backup = area.filePath("committed.json");
         QVERIFY(QFile::rename(path, backup));
         QVERIFY(QDir().mkpath(path));
-        QVERIFY(write(csv, "id,pronBase,lemma,definition,level\n3,ネコ,猫,third,N5\n"));
+        QVERIFY(write(csv, "lemma_id,lemma,pronBase,definition,pos1,level\n3,猫,ネコ,third,,N5\n"));
         settings.submit({{"dictionary.csvPath", csv}}, KeyEdit::Keep, {});
         QTRY_COMPARE(settings.pending(), 0);
         QCOMPARE(app.snapshot().revision, 3ULL);

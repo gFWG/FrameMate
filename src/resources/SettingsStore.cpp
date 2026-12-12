@@ -7,6 +7,8 @@
 #include <QCoreApplication>
 #include <QGuiApplication>
 #include <QScreen>
+#include <QFontDatabase>
+#include <QRawFont>
 #include <algorithm>
 
 #include <QDir>
@@ -23,6 +25,8 @@ using namespace myasr::resources;
 using namespace myasr::desktop;
 
 namespace {
+const QStringList ocrFields{"display.mode","ocr.fontFamilies","ocr.fontSizePt","ocr.foreground",
+                            "ocr.fontWeight","ocr.letterSpacing","ocr.outlineWidth","ocr.shadow"};
 struct SettingsEdit {
     quint64 id;
     QVariantMap changes;
@@ -317,7 +321,7 @@ void SettingsStore::load() {
         auto saved=codec::decode(d->disk);
         const auto source=codec::field(d->disk,"dictionary.csvPath").toString();
         auto values=codec::fields(saved);
-        for(const auto& field:QStringList{"display.mode","ocr.fontFamilies","ocr.fontSizePt","ocr.foreground"})
+        for(const auto& field:ocrFields)
             values[field]=codec::field(d->disk,field).toVariant();
         const bool hasValidatedKey=!saved.cloudKey.empty();
         if(error.isEmpty()) d->app.inbox().post(SettingsLoaded{std::move(saved)});
@@ -327,7 +331,7 @@ void SettingsStore::load() {
             d->ready=true;
             d->repair=!error.isEmpty();
             d->repairValues=values;
-            for(const auto& field:QStringList{"display.mode","ocr.fontFamilies","ocr.fontSizePt","ocr.foreground"})
+            for(const auto& field:ocrFields)
                 d->ocrValues[field]=values.value(field);
             d->repairHasKey=d->repair && hasValidatedKey;
             d->app.setSettingsRepairRequired(d->repair);
@@ -356,7 +360,7 @@ void SettingsStore::load() {
 }
 bool SettingsStore::installForm(ModelStore* models, QObject* ocrController) {
     auto window=std::make_unique<QQuickView>();
-    window->setTitle(QStringLiteral("MyASR"));
+    window->setTitle(QStringLiteral("MyASR 工作台"));
     window->setResizeMode(QQuickView::SizeRootObjectToView);
     window->rootContext()->setContextProperty("desktop",&d->app.desktop());
     window->rootContext()->setContextProperty("settingsStore",this);
@@ -369,8 +373,8 @@ bool SettingsStore::installForm(ModelStore* models, QObject* ocrController) {
     // Leave room for the title bar and taskbar on smaller displays.
     const auto* screen = window->screen();
     const QSize available = screen ? screen->availableGeometry().size() : QSize(1245, 890);
-    const QSize initial(std::min(1120, std::max(1, available.width() * 9 / 10)),
-                        std::min(800, std::max(1, available.height() * 9 / 10)));
+    const QSize initial(std::min(1000, std::max(1, available.width() * 9 / 10)),
+                        std::min(700, std::max(1, available.height() * 9 / 10)));
     window->setMinimumSize({std::min(480, initial.width()), std::min(400, initial.height())});
     window->create();
     window->resize(initial);
@@ -388,6 +392,7 @@ QString SettingsStore::dictionaryMessage() const {
     if (d->readingDictionary && !d->publishedDictionary.value) return QStringLiteral("正在读取词表");
     return d->dictionaryProblem;
 }
+QString SettingsStore::problem() const { return d->problem; }
 QString SettingsStore::message() const {
     if(saving()) return QStringLiteral("正在保存");
     if(!d->problem.isEmpty()) return d->problem;
@@ -433,5 +438,37 @@ QFont SettingsStore::previewFont(QStringList families,double points) const {
     QFont font(families);
     font.setPointSizeF(points);
     return font;
+}
+QFont SettingsStore::previewFont(QStringList families,double points,int weight,double letterSpacing) const {
+    QFont font(families);
+    font.setPointSizeF(points);
+    font.setWeight(static_cast<QFont::Weight>(weight));
+    font.setLetterSpacing(QFont::AbsoluteSpacing,letterSpacing);
+    return font;
+}
+QStringList SettingsStore::availableFonts(QString language) const {
+    const auto script=language=="ja" ? QFontDatabase::Japanese
+        : language=="zh" ? QFontDatabase::SimplifiedChinese : QFontDatabase::Latin;
+    const auto sample=language=="ja" ? QString::fromUtf8("あア日")
+        : language=="zh" ? QString::fromUtf8("汉中") : QStringLiteral("Aa0");
+    QStringList result;
+    for(const auto& family:QFontDatabase::families(script)) {
+        if(family.startsWith('@') || QFontDatabase::isPrivateFamily(family) ||
+           !QFontDatabase::isSmoothlyScalable(family)) continue;
+        const auto raw=QRawFont::fromFont(QFont(family),script);
+        if(!raw.isValid()) continue;
+        bool supported=true;
+        for(const auto c:sample.toUcs4())
+            if(!raw.supportsCharacter(c)) { supported=false; break; }
+        if(supported && !result.contains(family,Qt::CaseInsensitive)) result.append(family);
+    }
+    if(result.isEmpty() && script!=QFontDatabase::Latin) return availableFonts(QStringLiteral("en"));
+    std::sort(result.begin(),result.end(),[](const QString& a,const QString& b) {
+        return QString::localeAwareCompare(a,b)<0;
+    });
+    // Prefer the existing application default when it is actually installed.
+    const auto preferred=result.indexOf(QStringLiteral("Yu Gothic UI"));
+    if(preferred>0) result.move(preferred,0);
+    return result;
 }
 QString SettingsStore::localPath(QUrl url) const {return QDir::cleanPath(url.toLocalFile());}

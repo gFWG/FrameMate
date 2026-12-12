@@ -8,6 +8,7 @@
 #include "resources/ThreadReturn.h"
 #include <QTimer>
 #include <mutex>
+#include <utility>
 #include <windows.h>
 
 namespace myasr::desktop {
@@ -70,10 +71,11 @@ struct OcrController::Impl {
     QStringList windows;
     QString error;
     bool ready{},mode{},allowed{},paused{},closing{},active{},releasing{},lookingUp{};
-    bool show{true},busy{},pendingCalibration{};
+    bool show{true},busy{},pendingCalibration{},pendingPicker{},pausedBeforePicking{};
     QThread* thread{};
     Inference* worker{};
     QTimer timer;
+    QTimer pickerDeadline;
     Gate gate;
     ocr::StrokeChange strokes;
     QImage latest,source;
@@ -86,9 +88,36 @@ struct OcrController::Impl {
         timer.setTimerType(Qt::PreciseTimer);
         timer.setSingleShot(true);
         connect(&timer,&QTimer::timeout,&q,[this]{ schedule(); });
+        pickerDeadline.setSingleShot(true);
+        pickerDeadline.setInterval(10000);
+        connect(&pickerDeadline,&QTimer::timeout,&q,[this] {
+            if (!pendingPicker) return;
+            pendingPicker=false;
+            paused=pausedBeforePicking;
+            error=QStringLiteral("暂时无法开始窗口选择，请重试");
+            emit q.changed();
+            emit q.pickingFinished(false);
+        });
         connect(&capture,&ocr::GameCapture::changed,&q,[this]{
             sync();
             emit q.changed();
+        });
+        connect(&capture,&ocr::GameCapture::initialSelectionCancelled,&q,[this] {
+            if (!closing) desktop.command(DesktopViewModel::Settings);
+        });
+        connect(&capture,&ocr::GameCapture::pickingFinished,&q,[this](bool selected) {
+            pickerDeadline.stop();
+            pendingPicker=false;
+            if (selected) {
+                show=true;
+                gate.setShowContent(true);
+                if (overlay) overlay->setContentVisible(true);
+            } else if (pausedBeforePicking && mode && !closing && !releasing) {
+                paused=true;
+                capture.setEnabled(false);
+            }
+            emit q.changed();
+            emit q.pickingFinished(selected);
         });
         connect(&capture,&ocr::GameCapture::frame,&q,[this](QImage frame){
             if (!active || frame.size()!=region) return;
@@ -147,6 +176,11 @@ struct OcrController::Impl {
     void enable() {
         const bool enabled=mode && allowed && !paused && !closing && !releasing;
         capture.setEnabled(enabled);
+        if (enabled && pendingPicker) {
+            pendingPicker=false;
+            pickerDeadline.stop();
+            capture.startPicking();
+        }
         if (enabled && pendingCalibration) {
             pendingCalibration=false;
             capture.calibrate();
@@ -193,7 +227,10 @@ struct OcrController::Impl {
     }
     void release() {
         pendingCalibration=false;
+        pickerDeadline.stop();
+        const bool cancelPending=std::exchange(pendingPicker,false);
         capture.setEnabled(false);
+        if (cancelPending) emit q.pickingFinished(false);
         capture.clear();
         stop();
         windows.clear();
@@ -253,6 +290,8 @@ QStringList OcrController::windows() const { return d->windows; }
 int OcrController::selected() const { return d->capture.selected(); }
 bool OcrController::calibrated() const { return d->capture.calibrated(); }
 bool OcrController::paused() const { return d->paused; }
+bool OcrController::picking() const { return d->pendingPicker || d->capture.picking(); }
+QString OcrController::targetTitle() const { return d->capture.targetTitle(); }
 QString OcrController::status() const {
     if (!d->error.isEmpty()) return d->error;
     if (d->paused) return "识别已暂停，继续后切回游戏";
@@ -298,6 +337,40 @@ void OcrController::calibrate() {
     d->enable();
     emit changed();
 }
+void OcrController::startPicking() {
+    if (d->closing || !d->ready) { emit pickingFinished(false); return; }
+    if (picking()) return;
+    if (!d->mode) setOcrMode(true);
+    if (!d->mode) { emit pickingFinished(false); return; }
+    d->pausedBeforePicking=d->paused;
+    d->paused=false;
+    d->pendingCalibration=false;
+    d->error.clear();
+    d->pendingPicker=true;
+    d->enable();
+    if (d->pendingPicker) d->pickerDeadline.start();
+    emit changed();
+}
+void OcrController::stopCapture() {
+    if (!d->mode || d->closing) return;
+    const bool pending=std::exchange(d->pendingPicker,false);
+    d->pickerDeadline.stop();
+    d->pendingCalibration=false;
+    d->paused=false;
+    d->error.clear();
+    d->capture.clear();
+    d->stop();
+    if (pending) emit pickingFinished(false);
+    emit changed();
+}
+void OcrController::returnToTarget() {
+    if (!d->mode || d->closing || selected()<0) return;
+    d->paused=false;
+    d->error.clear();
+    d->enable();
+    d->capture.returnToTarget();
+    emit changed();
+}
 void OcrController::togglePause() {
     if (!d->mode || d->closing || !calibrated()) return;
     d->paused=!d->paused;
@@ -314,6 +387,11 @@ void OcrController::setAvailable(bool allow) {
 void OcrController::setStyle(const QVariantMap& values) {
     OcrStyle next{values.value("ocr.fontFamilies").toStringList(),values.value("ocr.fontSizePt").toDouble(),
                   QColor(values.value("ocr.foreground").toString())};
+    next.fontWeight=values.value("ocr.fontWeight",600).toInt();
+    next.letterSpacing=values.value("ocr.letterSpacing",0).toDouble();
+    next.outlineWidth=values.value("ocr.outlineWidth",0).toDouble();
+    next.shadow=values.value("ocr.shadow",true).toBool();
+    next.lookupUnderline=values.value("display.lookupUnderline",true).toBool();
     if (d->style==next || next.families.isEmpty() || !next.ink.isValid() || next.points<8 || next.points>72) return;
     d->style=std::move(next);
     if (d->overlay) d->overlay->setStyle(d->style);

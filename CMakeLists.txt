@@ -82,8 +82,10 @@ qt_add_resources(myasr_desktop desktop_qml
     BASE src/desktop/qml
     FILES src/desktop/qml/Overlay.qml src/desktop/qml/CaptionSurface.qml
           src/desktop/qml/SettingsEntry.qml src/desktop/qml/Settings.qml src/desktop/qml/WordTip.qml
-          src/desktop/qml/OcrSurface.qml
-          src/desktop/qml/PreviewBackdrop.qml src/desktop/qml/images/caption-landscape.jpg
+          src/desktop/qml/OcrSurface.qml src/desktop/qml/StyleEditor.qml src/desktop/qml/CaptionEffects.qml
+          src/desktop/qml/PreviewBackdrop.qml src/desktop/qml/images/coast.png
+          src/desktop/qml/WorkbenchButton.qml src/desktop/qml/WorkbenchIcon.qml
+          src/desktop/qml/WorkbenchCombo.qml src/desktop/qml/WorkbenchSwitch.qml src/desktop/qml/WorkbenchNumber.qml
           src/desktop/qml/images/myasr.ico
 )
 qt_add_executable(MyASR WIN32 src/desktop/main.cpp src/desktop/PackageCheck.cpp src/desktop/MyASR.rc)

@@ -7,13 +7,24 @@ Rectangle {
     id: root
     property bool preview: false
     property bool previewEditable: false
+    // A draft in the workbench can override the saved appearance.
+    property var previewStyle: null
+    readonly property color foregroundColor: previewStyle && previewStyle.foreground !== undefined
+                                             ? previewStyle.foreground : desktop.view.foreground
+    readonly property color backgroundColor: previewStyle && previewStyle.background !== undefined
+                                             ? previewStyle.background : desktop.view.background
+    readonly property real outlineWidth: previewStyle && previewStyle.outlineWidth !== undefined
+                                         ? previewStyle.outlineWidth : (desktop.view.outlineWidth || 0)
+    readonly property bool textShadow: previewStyle && previewStyle.shadow !== undefined
+                                       ? previewStyle.shadow : desktop.view.shadow === true
     property real previewAnchorTop: 142
+    property real previewMinY: 0
     property real previewLeftFraction: 0.06
     property real previewWidthFraction: 0.88
     property real previewVerticalOffset: 0
     readonly property real previewWidth: parent ? Math.min(parent.width, Math.max(260, parent.width * previewWidthFraction)) : 0
     readonly property real previewX: parent ? Math.max(0, Math.min(parent.width - previewWidth, parent.width * previewLeftFraction)) : 0
-    readonly property real previewY: parent ? Math.max(0, Math.min(parent.height - height, previewAnchorTop + previewVerticalOffset)) : 0
+    readonly property real previewY: parent ? Math.max(Math.min(previewMinY, Math.max(0, parent.height - height)), Math.min(parent.height - height, previewAnchorTop + previewVerticalOffset)) : 0
     property var previewWordTip: ({})
     Timer {
         id: previewTipClose
@@ -37,7 +48,7 @@ Rectangle {
     }
     readonly property bool compactToolbar: width < 420
     implicitHeight: desiredHeight
-    color: desktop.view.background
+    color: backgroundColor
     radius: 9
     border.width: 1
     border.color: color.hslLightness < 0.5 ? "#26ffffff" : "#26000000"
@@ -128,7 +139,7 @@ Rectangle {
             anchors.verticalCenter: parent.verticalCenter
             width: Math.min(implicitWidth, Math.max(0, parent.width - dot.width - language.width - divider.width - 3 * status.spacing))
             color: desktop.view.tone === "red" && root.color.hslLightness < 0.35
-                   ? dot.color : desktop.view.foreground
+                   ? dot.color : root.foregroundColor
             text: desktop.view.indicator
             elide: Text.ElideRight
             textFormat: Text.PlainText
@@ -139,8 +150,8 @@ Rectangle {
             font.weight: Font.Medium
             opacity: 0.9
         }
-        Text { id: divider; anchors.verticalCenter: parent.verticalCenter; text: "|"; color: desktop.view.foreground; opacity: 0.5 }
-        Text { id: language; anchors.verticalCenter: parent.verticalCenter; text: desktop.view.language; color: desktop.view.foreground; font.pixelSize: 12; font.family: "Microsoft YaHei UI" }
+        Text { id: divider; anchors.verticalCenter: parent.verticalCenter; text: "|"; color: root.foregroundColor; opacity: 0.5 }
+        Text { id: language; anchors.verticalCenter: parent.verticalCenter; text: desktop.view.language; color: root.foregroundColor; font.pixelSize: 12; font.family: "Microsoft YaHei UI" }
     }
     component CaptionPane: Flickable {
         id: pane
@@ -179,22 +190,30 @@ Rectangle {
         Rectangle {
             anchors.fill: parent
             color: "transparent"
-            border.color: desktop.view.foreground
+            border.color: root.foregroundColor
             border.width: 1
             radius: 3
             visible: root.previewEditable && document.activeFocus
             z: 1
         }
         ScrollBar.vertical: ScrollBar { }
+        CaptionEffects {
+            width: document.width
+            text: pane.value
+            font: document.font
+            foreground: root.foregroundColor
+            outlineWidth: root.outlineWidth
+            shadow: root.textShadow
+        }
         TextEdit {
             id: document
             objectName: pane.documentName
             width: parent.width
             text: pane.value
-            color: desktop.view.foreground
-            font: pane.secondary
-                  ? desktop.view.secondaryFont
-                  : desktop.view.font
+            color: root.foregroundColor
+            font: root.previewStyle
+                  ? (pane.secondary ? root.previewStyle.secondaryFont : root.previewStyle.font)
+                  : (pane.secondary ? desktop.view.secondaryFont : desktop.view.font)
             wrapMode: TextEdit.Wrap
             textFormat: TextEdit.PlainText
             Component.onCompleted: desktop.markLookupWords(textDocument, pane.secondary)
@@ -303,7 +322,7 @@ Rectangle {
             visible: previewPane.visible
             anchors { left: parent.left; right: parent.right; bottom: previewPane.top; bottomMargin: 6 }
             height: 1
-            color: desktop.view.foreground
+            color: root.foregroundColor
             opacity: 0.25
         }
         CaptionPane {
@@ -326,7 +345,7 @@ Rectangle {
         hoverEnabled: true
         contentItem: Text {
             text: control.text
-            color: desktop.view.foreground
+            color: root.foregroundColor
             opacity: control.enabled ? 1 : 0.38
             font.pixelSize: 12
             font.family: control.usesGlyph ? "Segoe MDL2 Assets" : "Segoe UI"
@@ -387,7 +406,7 @@ Rectangle {
             background: Rectangle {
                 radius: 4
                 color: parent.down || parent.hovered ? Qt.rgba(0.5, 0.56, 0.53, 0.24) : "transparent"
-                border.color: desktop.view.foreground
+                border.color: root.foregroundColor
                 border.width: 1
             }
             onClicked: desktop.command(Commands.Live)
@@ -412,7 +431,9 @@ Rectangle {
                     if (!pressed) return
                     const point = mapToItem(root.parent, mouse.x, mouse.y)
                     root.previewLeftFraction = Math.max(0, Math.min(root.parent.width - root.width, startPosition.x + point.x - startPoint.x)) / root.parent.width
-                    root.previewVerticalOffset = Math.max(0, Math.min(root.parent.height - root.height, startPosition.y + point.y - startPoint.y)) - root.previewAnchorTop
+                    const bottom = Math.max(0, root.parent.height - root.height)
+                    const top = Math.min(root.previewMinY, bottom)
+                    root.previewVerticalOffset = Math.max(top, Math.min(bottom, startPosition.y + point.y - startPoint.y)) - root.previewAnchorTop
                 }
             }
         }
@@ -458,7 +479,7 @@ Rectangle {
             width: 2
             height: 15
             radius: 1
-            color: desktop.view.foreground
+            color: root.foregroundColor
             opacity: root.hovered ? 0.4 : 0
         }
     }

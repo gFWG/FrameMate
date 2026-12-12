@@ -38,6 +38,9 @@ struct DisplaySettings {
     std::size_t historyLimit = HistoryStore::defaultLimit;
     std::vector<std::string> fontFamilies{"Yu Gothic UI","Meiryo","Segoe UI"};
     double fontSizePt = 20, secondaryFontSizePt = 14, lookupFontSizePt = 12;
+    int fontWeight = 600;
+    double letterSpacing = 0, outlineWidth = 0;
+    bool shadow = true, lookupUnderline = true;
     std::string foreground = "#F7FAF6", background = "#192A26";
     double backgroundOpacity = 0.92;
     std::string theme = "system";

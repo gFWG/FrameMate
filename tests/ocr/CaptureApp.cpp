@@ -11,6 +11,8 @@
 #include <QJsonDocument>
 #include <QPainter>
 #include <QProcess>
+#include <QQuickItem>
+#include <QQuickView>
 #include <QScopeGuard>
 #include <QSGRendererInterface>
 #include <QSignalSpy>
@@ -161,12 +163,6 @@ int main(int argc, char** argv) {
     });
     HWND gameHwnd{};
     if (!waitUntil([&] { gameHwnd = FindWindowW(L"MyASROcrCaptureAppGame", title.toStdWString().c_str()); return gameHwnd; })) return 10;
-    ocr.refreshWindows();
-    int index = -1;
-    for (int i = 0; i < ocr.windows().size(); ++i) if (ocr.windows()[i].contains(title)) index = i;
-    if (index < 0) return 11;
-    ocr.selectWindow(index);
-    ocr.calibrate();
     SetForegroundWindow(gameHwnd);
     if (!waitUntil([&] { return GetForegroundWindow() == gameHwnd; })) return 77;
     POINT origin{}, previousCursor{};
@@ -175,6 +171,27 @@ int main(int argc, char** argv) {
     auto restore = qScopeGuard([&] { SetCursorPos(previousCursor.x, previousCursor.y); });
     const POINT first{origin.x + 10, origin.y + 10};
     const POINT last{origin.x + 1269, origin.y + 181};
+    QQuickItem* start = nullptr;
+    for (auto* window : QGuiApplication::topLevelWindows()) {
+        auto* view = qobject_cast<QQuickView*>(window);
+        if (view && view->rootObject() && view->rootObject()->objectName() == "workbench")
+            start = view->rootObject()->findChild<QQuickItem*>("startOcr");
+    }
+    if (!start || !start->isVisible() || !start->isEnabled() ||
+        !QMetaObject::invokeMethod(start, "click") || !waitUntil([&] { return ocr.picking(); })) return 11;
+    const POINT target{origin.x + 300, origin.y + 100};
+    if (!SetCursorPos(target.x, target.y)) return 29;
+    QTest::qWait(150);
+    DWORD pid{};
+    GetWindowThreadProcessId(WindowFromPoint(target), &pid);
+    if (pid != GetCurrentProcessId()) return 30;
+    INPUT click[2]{};
+    click[0].type = click[1].type = INPUT_MOUSE;
+    click[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+    click[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
+    if (SendInput(2, click, sizeof(INPUT)) != 2 || !waitUntil([&] {
+        return !ocr.picking() && ocr.targetTitle().contains(title) && GetForegroundWindow() == gameHwnd;
+    })) return 31;
     if (!waitUntil([&] {
         DWORD pid{}; GetWindowThreadProcessId(WindowFromPoint(first), &pid);
         return pid == GetCurrentProcessId();
@@ -215,7 +232,18 @@ int main(int argc, char** argv) {
     }
     SetCursorPos(origin.x+3,origin.y+3);
     if (!waitUntil([&] {return !overlay->showButton() && overlay->wordTip().isEmpty();})) return 24;
-    QTest::qWait(300);
+    // Measure startup and word-tip transitions separately from steady state.
+    QSignalSpy transitionFrames(overlay,&QQuickWindow::frameSwapped);
+    QTest::qWait(1000);
+    qInfo() << "transition frames" << transitionFrames.size();
+    QSignalSpy idleFrames(overlay,&QQuickWindow::frameSwapped);
+    QTest::qWait(1500);
+    qInfo() << "idle frames" << idleFrames.size();
+    if (idleFrames.size()>10) {
+        qWarning("Unexpected continuous redraw of a static overlay");
+        return 28;
+    }
+    if (!overlay->isVisible() || !overlay->hasLayout() || GetForegroundWindow() != gameHwnd) return 17;
     const auto output = overlay->grabWindow();
     if (output.isNull() || !output.hasAlphaChannel()) return 15;
     int visible = 0;
@@ -223,13 +251,6 @@ int main(int argc, char** argv) {
         for (int x = 0; x < output.width(); ++x)
             visible += output.pixelColor(x, y).alpha() != 0;
     if (visible < 100) return 16;
-    QSignalSpy idleFrames(overlay,&QQuickWindow::frameSwapped);
-    QTest::qWait(1500);
-    if (idleFrames.size()>10) {
-        qWarning("Unexpected continuous redraw of a static overlay");
-        return 28;
-    }
-    if (!overlay->isVisible() || !overlay->hasLayout() || GetForegroundWindow() != gameHwnd) return 17;
     const auto outputDir = qEnvironmentVariable("MYASR_OCR_APP_EVIDENCE");
     if (!outputDir.isEmpty()) {
         const QDir evidence(outputDir + (expectedRenderer==QSGRendererInterface::Software ? "/software" : "/d3d11"));

@@ -11,6 +11,11 @@ struct OcrStyle {
     QStringList families{"Yu Gothic UI","Meiryo"};
     double points{20};
     QColor ink{"#f7faf6"};
+    int fontWeight{600};
+    double letterSpacing{0};
+    double outlineWidth{0};
+    bool shadow{true};
+    bool lookupUnderline{true};
     bool operator==(const OcrStyle&) const = default;
 };
 

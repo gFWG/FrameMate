@@ -4,9 +4,11 @@
 #include <QBackingStore>
 #include <QGuiApplication>
 #include <QHash>
+#include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPointer>
+#include <QScreen>
 #include <QTimer>
 #include <QWindow>
 #include <algorithm>
@@ -15,6 +17,7 @@
 #include <windows.h>
 #include <mutex>
 #include <optional>
+#include <functional>
 #include <vector>
 
 namespace myasr::ocr {
@@ -92,6 +95,119 @@ bool obscured(HWND target, QRect area) {
     return false;
 }
 
+// The same eligibility rules are used for hover and selection. Enumerating in
+// z-order lets the picker respect overlapping windows without forwarding a
+// click to the application underneath it.
+std::vector<WindowIdentity> availableWindows() {
+    std::vector<WindowIdentity> windows;
+    EnumWindows([](HWND hwnd, LPARAM param) -> BOOL {
+        auto* list = reinterpret_cast<std::vector<WindowIdentity>*>(param);
+        WindowIdentity identity;
+        DWORD cloaked{};
+        QRect client, bounds;
+        if (IsWindowVisible(hwnd) && !IsIconic(hwnd) && IsWindowEnabled(hwnd) &&
+            !(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) &&
+            (!SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) || !cloaked) &&
+            identify(hwnd, identity) && !identity.title.isEmpty() && geometry(hwnd, client, bounds))
+            list->push_back(std::move(identity));
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&windows));
+    return windows;
+}
+
+class PickerWindow final : public QWindow {
+public:
+    using Click = std::function<void(bool)>;
+    PickerWindow(QScreen* screen, QRect physical, Click click)
+        : QWindow(screen), physical_(physical), click_(std::move(click)), backing_(this) {
+        DpiScope aware;
+        setFlags(Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint);
+        QSurfaceFormat format;
+        format.setAlphaBufferSize(8);
+        setFormat(format);
+        setCursor(Qt::PointingHandCursor);
+        // Give Qt its logical screen geometry before creating the HWND.
+        // Otherwise Qt may apply its default 160x160 size after the native
+        // physical positioning below, especially on the primary high-DPI screen.
+        setGeometry(screen->geometry());
+        create();
+        const HWND hwnd = reinterpret_cast<HWND>(winId());
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_TOOLWINDOW);
+        show();
+        SetWindowPos(hwnd, HWND_TOPMOST, physical.x(), physical.y(), physical.width(),
+                     physical.height(), SWP_SHOWWINDOW);
+        requestActivate();
+    }
+    bool coversMonitor() const {
+        DpiScope aware;
+        RECT native{};
+        const bool okay = GetWindowRect(reinterpret_cast<HWND>(winId()), &native) &&
+                          winRect(native).contains(physical_);
+        if (!okay) qWarning() << "picker geometry" << winRect(native) << physical_ << geometry();
+        return okay;
+    }
+    void setHighlight(QRect rect, const QString& title) {
+        if (highlight_ == rect && title_ == title) return;
+        highlight_ = rect;
+        title_ = title;
+        requestUpdate();
+    }
+protected:
+    bool event(QEvent* event) override {
+        if (event->type() == QEvent::UpdateRequest) { paint(); return true; }
+        return QWindow::event(event);
+    }
+    void exposeEvent(QExposeEvent*) override { if (isExposed()) paint(); }
+    void resizeEvent(QResizeEvent*) override { backing_.resize(size()); requestUpdate(); }
+    void mousePressEvent(QMouseEvent* event) override {
+        if (event->button() == Qt::RightButton) click_(false);
+        else if (event->button() == Qt::LeftButton) pressed_ = true;
+    }
+    void mouseReleaseEvent(QMouseEvent* event) override {
+        if (event->button() == Qt::LeftButton && pressed_) { pressed_ = false; click_(true); }
+    }
+    void keyPressEvent(QKeyEvent* event) override {
+        if (event->key() == Qt::Key_Escape) click_(false);
+    }
+private:
+    void paint() {
+        if (!isExposed()) return;
+        backing_.resize(size());
+        backing_.beginPaint(QRect(QPoint(), size()));
+        QPainter painter(backing_.paintDevice());
+        painter.setCompositionMode(QPainter::CompositionMode_Source);
+        painter.fillRect(QRect(QPoint(), size()), QColor(6, 16, 22, 65));
+        painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+        if (!highlight_.isEmpty()) {
+            const auto dpr = devicePixelRatio();
+            const QRectF box((highlight_.x() - physical_.x()) / dpr,
+                             (highlight_.y() - physical_.y()) / dpr,
+                             highlight_.width() / dpr, highlight_.height() / dpr);
+            // Keep a nonzero alpha over the target. Fully transparent pixels
+            // on a layered Win32 window are skipped by native hit testing,
+            // which would leak the selecting click to the game.
+            painter.setCompositionMode(QPainter::CompositionMode_Source);
+            painter.fillRect(box, QColor(6, 16, 22, 30));
+            painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+            painter.setPen(QPen(QColor(122, 236, 190), 3));
+            painter.drawRect(box.adjusted(1, 1, -1, -1));
+        }
+        painter.fillRect(QRect(0, 0, width(), 44), QColor(18, 31, 39, 235));
+        painter.setPen(Qt::white);
+        painter.drawText(QRect(16, 0, width() - 32, 44), Qt::AlignVCenter | Qt::AlignLeft,
+                         title_.isEmpty() ? QStringLiteral("点击目标窗口    Esc 取消") :
+                         QStringLiteral("点击选择  %1    Esc 取消").arg(title_));
+        painter.end();
+        backing_.endPaint();
+        backing_.flush(QRect(QPoint(), size()));
+    }
+    QRect physical_, highlight_;
+    QString title_;
+    Click click_;
+    QBackingStore backing_;
+    bool pressed_{};
+};
+
 class SelectionWindow : public QWindow {
 public:
     using Done = std::function<void(QRect)>;
@@ -109,6 +225,12 @@ public:
         show();
         SetWindowPos(hwnd, HWND_TOPMOST, physicalClient.x(), physicalClient.y(),
                      physicalClient.width(), physicalClient.height(), SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        activeSelector() = this;
+        keyboardHook_ = SetWindowsHookExW(WH_KEYBOARD_LL, &SelectionWindow::keyboard, GetModuleHandleW(nullptr), 0);
+    }
+    ~SelectionWindow() override {
+        if (activeSelector() == this) activeSelector() = nullptr;
+        if (keyboardHook_) UnhookWindowsHookEx(keyboardHook_);
     }
     bool nativeEvent(const QByteArray& eventType, void* message, qintptr* result) override {
         const auto* event = static_cast<MSG*>(message);
@@ -142,6 +264,25 @@ protected:
         done_(selection.width() >= 16 && selection.height() >= 16 ? selection : QRect{});
     }
 private:
+    static SelectionWindow*& activeSelector() {
+        static SelectionWindow* selector{};
+        return selector;
+    }
+    static LRESULT CALLBACK keyboard(int code, WPARAM message, LPARAM data) {
+        if (code == HC_ACTION && activeSelector()) {
+            const auto* key = reinterpret_cast<const KBDLLHOOKSTRUCT*>(data);
+            if (key->vkCode == VK_ESCAPE) {
+                if (message == WM_KEYDOWN || message == WM_SYSKEYDOWN) {
+                    QPointer<SelectionWindow> selector(activeSelector());
+                    QTimer::singleShot(0, activeSelector(), [selector] {
+                        if (selector) selector->done_({});
+                    });
+                }
+                return 1;
+            }
+        }
+        return CallNextHookEx(nullptr, code, message, data);
+    }
     void paint() {
         if (!isExposed()) return;
         backing_.resize(size());
@@ -165,6 +306,7 @@ private:
     QRect client_;
     Done done_;
     QBackingStore backing_;
+    HHOOK keyboardHook_{};
     QPoint start_, end_;
     bool dragging_{};
 };
@@ -174,6 +316,8 @@ struct GameCapture::Impl {
     explicit Impl(GameCapture& owner) : q(owner) {
         timer.setInterval(120);
         QObject::connect(&timer, &QTimer::timeout, &q, [this] { poll(); });
+        pickerTimer.setInterval(70);
+        QObject::connect(&pickerTimer, &QTimer::timeout, &q, [this] { updatePicker(); });
     }
     GameCapture& q;
     ~Impl() { unhook(); }
@@ -200,11 +344,14 @@ struct GameCapture::Impl {
         destroyHook = nullptr;
     }
     QTimer timer;
+    QTimer pickerTimer;
     HWINEVENTHOOK destroyHook{};
     std::vector<WindowIdentity> windows;
     std::optional<WindowIdentity> chosen;
     std::unique_ptr<WgcCapture> capture;
     std::unique_ptr<SelectionWindow> selector;
+    std::vector<std::unique_ptr<PickerWindow>> pickers;
+    std::optional<WindowIdentity> hovered;
     QRect client, bounds, roi;
     QRect calibratedArea;
     QSize calibratedSize;
@@ -221,6 +368,127 @@ struct GameCapture::Impl {
         quint64 geometry{};
     };
     std::shared_ptr<Inbox> inbox = std::make_shared<Inbox>();
+
+    void updatePicker() {
+        if (pickers.empty()) return;
+        hovered.reset();
+        if (std::any_of(pickers.begin(), pickers.end(), [](const auto& window) {
+                return !window->coversMonitor();
+            })) {
+            // A display change, failed positioning, or DPI transition must
+            // never leave a partly uncovered chooser accepting game input.
+            QTimer::singleShot(0, &q, [this] { endPicker(false); });
+            return;
+        }
+        POINT cursor{};
+        if (!GetCursorPos(&cursor)) return;
+        QRect highlight;
+        std::vector<HWND> zOrder;
+        EnumWindows([](HWND hwnd, LPARAM data) -> BOOL {
+            reinterpret_cast<std::vector<HWND>*>(data)->push_back(hwnd);
+            return TRUE;
+        }, reinterpret_cast<LPARAM>(&zOrder));
+        for (HWND hwnd : zOrder) {
+            DWORD pid{}, cloaked{};
+            GetWindowThreadProcessId(hwnd, &pid);
+            if (pid == GetCurrentProcessId() || !IsWindowVisible(hwnd) || IsIconic(hwnd) ||
+                (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT) ||
+                (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked))
+                continue;
+            RECT nativeBounds{};
+            if (!GetWindowRect(hwnd, &nativeBounds)) continue;
+            const QRect candidateBounds = winRect(nativeBounds);
+            if (!candidateBounds.contains(cursor.x, cursor.y)) continue;
+            // Do not select a window through another window at a transparent
+            // corner. Respect an explicitly defined native window region.
+            HRGN region = CreateRectRgn(0, 0, 0, 0);
+            const int kind = region ? GetWindowRgn(hwnd, region) : ERROR;
+            const bool inside = kind == ERROR || PtInRegion(region,
+                cursor.x - candidateBounds.x(), cursor.y - candidateBounds.y());
+            if (region) DeleteObject(region);
+            if (!inside) continue;
+            // An ineligible window still occludes windows underneath it.
+            WindowIdentity candidate;
+            QRect candidateClient, windowBounds;
+            if (!(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) &&
+                IsWindowEnabled(hwnd) && hwnd != GetShellWindow() &&
+                identify(hwnd, candidate) && !candidate.title.isEmpty() &&
+                geometry(hwnd, candidateClient, windowBounds)) {
+                hovered = candidate;
+                highlight = windowBounds;
+            }
+            break;
+        }
+        for (const auto& picker : pickers)
+            picker->setHighlight(highlight, hovered ? hovered->title : QString{});
+    }
+    void endPicker(bool accept) {
+        if (pickers.empty()) return;
+        if (accept) updatePicker();
+        const auto target = hovered;
+        pickerTimer.stop();
+        pickers.clear();
+        hovered.reset();
+        if (!accept || !target) {
+            emit q.changed();
+            emit q.pickingFinished(false);
+            poll();
+            return;
+        }
+        // Refresh and check the process identity again after the user's click.
+        // This prevents an HWND recycled during selection from being captured.
+        q.refreshWindows();
+        const auto found = std::find_if(windows.begin(), windows.end(), [&](const auto& item) {
+            return sameWindow(item, *target);
+        });
+        if (found == windows.end()) {
+            tell(QStringLiteral("窗口已关闭，请重新选择"));
+            emit q.pickingFinished(false);
+            return;
+        }
+        q.select(int(found - windows.begin()));
+        if (!chosen) { emit q.pickingFinished(false); return; }
+        SetForegroundWindow(chosen->hwnd);
+        q.calibrate();
+        emit q.changed();
+        emit q.pickingFinished(true);
+    }
+    void startPicker() {
+        if (!pickers.empty()) return;
+        // Suspend recognition without losing the prior region in case the
+        // chooser is cancelled.
+        stop();
+        const auto screens = QGuiApplication::screens();
+        struct Monitor { QRect rect; QString name; };
+        std::vector<Monitor> monitors;
+        EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR monitor, HDC, LPRECT, LPARAM data) -> BOOL {
+            MONITORINFOEXW info{};
+            info.cbSize = sizeof(info);
+            if (GetMonitorInfoW(monitor, reinterpret_cast<MONITORINFO*>(&info)))
+                reinterpret_cast<std::vector<Monitor>*>(data)->push_back(
+                    {winRect(info.rcMonitor), QString::fromWCharArray(info.szDevice)});
+            return TRUE;
+        }, reinterpret_cast<LPARAM>(&monitors));
+        for (const auto& monitor : monitors) {
+            auto it = std::find_if(screens.begin(), screens.end(), [&](QScreen* screen) {
+                return screen->name().compare(monitor.name, Qt::CaseInsensitive) == 0 ||
+                       screen->geometry().topLeft() == monitor.rect.topLeft();
+            });
+            QScreen* screen = it == screens.end() ? QGuiApplication::primaryScreen() : *it;
+            if (!screen) continue;
+            pickers.push_back(std::make_unique<PickerWindow>(screen, monitor.rect, [this](bool accept) {
+                QTimer::singleShot(0, &q, [this, accept] { endPicker(accept); });
+            }));
+        }
+        if (pickers.empty()) {
+            tell(QStringLiteral("无法打开窗口选择"));
+            emit q.pickingFinished(false);
+            return;
+        }
+        pickerTimer.start();
+        updatePicker();
+        emit q.changed();
+    }
 
     void tell(QString text) {
         if (message == text) return;
@@ -314,6 +582,7 @@ struct GameCapture::Impl {
                 }
                 if (selected.isEmpty()) {
                     tell(hasCalibration ? QStringLiteral("已取消框选") : QStringLiteral("请框选对白区域"));
+                    if (!hasCalibration) emit q.initialSelectionCancelled();
                     poll();
                     return;
                 }
@@ -329,6 +598,7 @@ struct GameCapture::Impl {
         tell(QStringLiteral("拖动鼠标框选对白区域，右键取消"));
     }
     void poll() {
+        if (!pickers.empty()) return;
         if (!chosen) return;
         WindowIdentity current;
         if (!identify(chosen->hwnd, current) || !sameWindow(*chosen, current)) { clear(); return; }
@@ -408,18 +678,7 @@ struct GameCapture::Impl {
 GameCapture::GameCapture(QObject* parent) : QObject(parent), d(std::make_unique<Impl>(*this)) {}
 GameCapture::~GameCapture() { d->stop(); }
 QStringList GameCapture::refreshWindows() {
-    d->windows.clear();
-    EnumWindows([](HWND hwnd, LPARAM param) -> BOOL {
-        auto* list = reinterpret_cast<std::vector<WindowIdentity>*>(param);
-        WindowIdentity identity;
-        DWORD cloaked{};
-        QRect client, bounds;
-        if (IsWindowVisible(hwnd) && !(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) &&
-            (!SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) || !cloaked) &&
-            identify(hwnd, identity) && !identity.title.isEmpty() && geometry(hwnd, client, bounds))
-            list->push_back(std::move(identity));
-        return TRUE;
-    }, reinterpret_cast<LPARAM>(&d->windows));
+    d->windows = availableWindows();
     if (d->chosen) {
         WindowIdentity current;
         if (!identify(d->chosen->hwnd, current) || !sameWindow(*d->chosen, current)) {
@@ -435,6 +694,28 @@ QStringList GameCapture::refreshWindows() {
         titles << QStringLiteral("%1  [PID %2]").arg(window.title).arg(window.pid);
     emit changed();
     return titles;
+}
+void GameCapture::startPicking() {
+    if (!d->enabled) {
+        d->tell(QStringLiteral("请先启用窗口识别"));
+        emit pickingFinished(false);
+        return;
+    }
+    d->startPicker();
+}
+void GameCapture::cancelPicking() { d->endPicker(false); }
+bool GameCapture::picking() const { return !d->pickers.empty(); }
+QString GameCapture::targetTitle() const { return d->chosen ? d->chosen->title : QString{}; }
+void GameCapture::returnToTarget() {
+    if (!d->chosen) return;
+    WindowIdentity current;
+    if (!identify(d->chosen->hwnd, current) || !sameWindow(*d->chosen, current)) {
+        d->clear();
+        return;
+    }
+    if (IsIconic(current.hwnd)) ShowWindow(current.hwnd, SW_RESTORE);
+    if (!SetForegroundWindow(current.hwnd))
+        d->tell(QStringLiteral("请切回目标窗口"));
 }
 void GameCapture::select(int index) {
     d->clear();
@@ -467,11 +748,14 @@ void GameCapture::setEnabled(bool enabled) {
     if (d->enabled == enabled) return;
     d->enabled = enabled;
     d->failed = false;
-    if (!enabled) { d->requesting = false; ++d->selectionVersion; d->selector.reset(); d->stop(); }
+    if (!enabled) {
+        d->endPicker(false);
+        d->requesting = false; ++d->selectionVersion; d->selector.reset(); d->stop();
+    }
     d->poll();
     emit changed();
 }
-void GameCapture::clear() { d->clear(); }
+void GameCapture::clear() { d->endPicker(false); d->clear(); }
 int GameCapture::selected() const {
     if (!d->chosen) return -1;
     const auto it = std::find_if(d->windows.begin(), d->windows.end(), [this](const auto& item) {

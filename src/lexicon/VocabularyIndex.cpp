@@ -12,10 +12,10 @@ namespace {
 constexpr qint64 maxFileBytes = 16 * 1024 * 1024;
 constexpr qsizetype maxRecords = 200'000;
 constexpr qsizetype maxRecordBytes = 64 * 1024;
-constexpr std::size_t maxFields = 6;
+constexpr std::size_t maxFields = 7;
 using Fields = std::array<const char*, maxFields>;
-constexpr Fields legacyFields{"id", "pronBase", "lemma", "definition", "level", nullptr};
 constexpr Fields mergedFields{"lemma_id", "lemma", "pronBase", "definition", "pos1", "level"};
+constexpr Fields mergedReadingFields{"lemma_id", "lemma", "pronBase", "definition", "pos1", "reading", "level"};
 
 struct Record {
     std::array<QByteArray, maxFields> values;
@@ -53,7 +53,7 @@ public:
                 else value += char(c);
             } else if (c == ',') {
                 if (record.field + 1 == maxFields)
-                    return invalid(record, QStringLiteral("字段数超过六列"));
+                    return invalid(record, QStringLiteral("字段数超过七列"));
                 ++record.field;
                 state = State::Start;
             } else if (c == '"' && (state == State::Start || state == State::Closed)) {
@@ -156,14 +156,14 @@ std::shared_ptr<const VocabularyIndex> VocabularyIndex::read(QFile& file, QStrin
         if (error.isEmpty()) csv.issueAt(1, QStringLiteral("缺少词表表头"));
         return {};
     }
-    const bool merged = record.values[0] == "lemma_id";
-    const auto& fields = merged ? mergedFields : legacyFields;
+    const bool hasReading = record.values[5] == "reading";
+    const auto& fields = hasReading ? mergedReadingFields : mergedFields;
     csv.setColumns(fields);
-    const std::size_t requiredCount = merged ? 5 : 4;
+    const std::size_t requiredCount = hasReading ? 6 : 5;
     const std::size_t fieldCount = record.field + 1;
     const bool hasLevel = fieldCount == requiredCount + 1;
     if (fieldCount != requiredCount && !hasLevel) {
-        csv.issueAt(1, QStringLiteral("表头须为 id,pronBase,lemma,definition 或 lemma_id,lemma,pronBase,definition,pos1，可在末尾添加 level"));
+        csv.issueAt(1, QStringLiteral("表头须为 lemma_id,lemma,pronBase,definition,pos1，可添加 reading 和 level 尾列"));
         return {};
     }
     for (std::size_t i = 0; i < fieldCount; ++i) {
@@ -199,9 +199,9 @@ std::shared_ptr<const VocabularyIndex> VocabularyIndex::read(QFile& file, QStrin
             csv.issue(0, QStringLiteral("须为不重复的非负整数"));
             return {};
         }
-        const std::size_t readingColumn = merged ? 2 : 1;
-        const std::size_t lemmaColumn = merged ? 1 : 2;
-        row.reading = hiraganaReading(decode(record.values[readingColumn], csv, readingColumn));
+        constexpr std::size_t readingColumn = 2;
+        constexpr std::size_t lemmaColumn = 1;
+        const auto pronunciation = hiraganaReading(decode(record.values[readingColumn], csv, readingColumn));
         if (!error.isEmpty()) return {};
         row.lemma = decode(record.values[lemmaColumn], csv, lemmaColumn);
         if (!error.isEmpty()) return {};
@@ -211,10 +211,13 @@ std::shared_ptr<const VocabularyIndex> VocabularyIndex::read(QFile& file, QStrin
         }
         row.definition = decode(record.values[3], csv, 3);
         if (!error.isEmpty()) return {};
-        if (merged) {
-            row.pos1 = decode(record.values[4], csv, 4);
+        row.pos1 = decode(record.values[4], csv, 4);
+        if (!error.isEmpty()) return {};
+        if (hasReading) {
+            row.reading = hiraganaReading(decode(record.values[5], csv, 5));
             if (!error.isEmpty()) return {};
         }
+        if (row.reading.isEmpty()) row.reading = pronunciation;
         if (hasLevel && !record.values[requiredCount].isEmpty()) {
             const auto& level = record.values[requiredCount];
             if (level.size() != 2 || level[0] != 'N' || level[1] < '1' || level[1] > '5') {
@@ -232,8 +235,8 @@ std::shared_ptr<const VocabularyIndex> VocabularyIndex::read(QFile& file, QStrin
         };
         index->byId_.insert(row.id, position);
         remember(index->byLemma_, row.lemma);
-        if (!row.reading.isEmpty())
-            remember(index->byReading_, std::pair{row.lemma, row.reading});
+        if (!pronunciation.isEmpty())
+            remember(index->byReading_, std::pair{row.lemma, pronunciation});
         if (row.definition.isEmpty()) ++index->emptyDefinitions_;
         index->rows_.push_back(std::move(row));
     }

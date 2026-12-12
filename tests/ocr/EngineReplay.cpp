@@ -112,6 +112,32 @@ void checkLimits(const Page& page) {
     require(!layout.render(overflow,style,1.5,{}) && layout.image().isNull() &&
             layout.hit(page.rows.front().ink.center()).first<0, "oversized line left a partial overlay");
 }
+
+void checkStyleAndLookup(const Page& page) {
+    myasr::desktop::OcrLayout layout;
+    myasr::desktop::OcrStyle style;
+    std::vector<myasr::core::Annotation> annotations(page.rows.size());
+    for (size_t i=0; i<page.rows.size(); ++i)
+        annotations[i].spans.push_back({0,static_cast<std::uint32_t>(page.rows[i].text.size()),1});
+    require(layout.render(page,style,1.5,annotations), "could not render annotated OCR style");
+    const auto underlined=layout.image();
+    const auto first=page.rows.front().ink;
+    const QPointF hit(first.x()+layout.sizePx()/3.,double(first.center().y()));
+    const auto markedHit=layout.hit(hit);
+    require(markedHit.first==0, "annotated word was not hittable");
+    style.lookupUnderline=false;
+    require(layout.render(page,style,1.5,annotations), "could not render without underlines");
+    require(layout.image()!=underlined, "disabling underlines did not change the rendered image");
+    require(layout.hit(hit)==markedHit, "disabling underlines changed lookup hit testing");
+    const auto plain=layout.image();
+    style.letterSpacing=2;
+    style.fontWeight=400;
+    style.outlineWidth=1;
+    style.shadow=false;
+    require(layout.render(page,style,1.5,annotations), "could not render styled OCR text");
+    require(layout.image()!=plain, "OCR font and effects did not change the rendered image");
+    require(layout.hit(hit).first==0, "styled OCR text was no longer hittable");
+}
 }
 
 int main(int argc, char** argv) {
@@ -176,6 +202,7 @@ int main(int argc, char** argv) {
                   << " private_delta_bytes=" << (qint64(current.PrivateUsage) - qint64(baseline.PrivateUsage))
                   << " peak_working_set_bytes=" << current.PeakWorkingSetSize << '\n';
         checkLimits(last);
+        checkStyleAndLookup(last);
         last={};
         engine.reset();
         FreeLibrary(module);

@@ -107,7 +107,18 @@ int checkPackage(AppRuntime& runtime, bool software) {
     if (!download) return 22;
     if (!download->isVisible()) return 23;
     if (!download->isEnabled()) return 24;
-    if (!checkDialog(settings->rootObject(), "appearancePage", "foregroundDialog")) return 26;
+    for (const auto* field : {"display.foreground", "display.background", "ocr.foreground"}) {
+        auto* root = settings->rootObject();
+        auto* tab = root->findChild<QQuickItem*>(QByteArray(field).startsWith("ocr.") ? "ocrPage" : "livePage");
+        if (!tab || !QMetaObject::invokeMethod(tab, "click")) return 26;
+        const auto key = QString::fromLatin1(field);
+        auto* button = root->findChild<QQuickItem*>(key);
+        auto* dialog = root->findChild<QObject*>(key + "Dialog");
+        if (!button || !dialog || !QMetaObject::invokeMethod(button, "click") ||
+            !waitUntil([&] { return dialog->property("visible").toBool(); }) ||
+            !QMetaObject::invokeMethod(dialog, "reject") ||
+            !waitUntil([&] { return !dialog->property("visible").toBool(); })) return 26;
+    }
     if (!checkDialog(settings->rootObject(), "dictionaryPage", "vocabularyDialog", !software)) return 27;
     const auto* network = QNetworkInformation::instance();
     if (!network || network->backendName() != QStringLiteral("networklistmanager")) return 16;
@@ -119,7 +130,8 @@ int checkPackage(AppRuntime& runtime, bool software) {
     if (!cat.resourceError.isEmpty() || cat.spans.size() != 1) return 18;
     const auto* word = index->byId(cat.spans.front().entryId);
     if (!word || word->id != 28806 || word->reading != QStringLiteral("ねこ") ||
-        word->pos1 != QStringLiteral("名詞") || word->level || !word->definition.startsWith("cat (")) return 19;
+        word->pos1 != QStringLiteral("名詞") || word->level ||
+        !word->definition.startsWith(QStringLiteral("· 猫"))) return 19;
     try {
         auto vad = audio::makeSileroVad(app.filePath("resources/vad/ggml-silero-v6.2.0.bin").toStdWString());
         if (vad->detect(std::array<float, 512>{}).size() != 1) return 20;

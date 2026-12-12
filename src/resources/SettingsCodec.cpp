@@ -47,10 +47,14 @@ QVariantMap fields(const SettingsView& s) {
         {"dictionary.csvPath",QVariant{}},
         {"display.historyLimit",int(d.historyLimit)},{"display.fontFamilies",fonts},
         {"display.fontSizePt",d.fontSizePt},{"display.secondaryFontSizePt",d.secondaryFontSizePt},
+        {"display.fontWeight",d.fontWeight},{"display.letterSpacing",d.letterSpacing},
+        {"display.outlineWidth",d.outlineWidth},{"display.shadow",d.shadow},
+        {"display.lookupUnderline",d.lookupUnderline},
         {"display.lookupFontSizePt",d.lookupFontSizePt},{"display.foreground",QString::fromStdString(d.foreground)},
         {"display.background",QString::fromStdString(d.background)},
         {"display.backgroundOpacity",d.backgroundOpacity},{"display.theme",QString::fromStdString(d.theme)}, {"display.geometry",QVariant{}},
         {"display.mode","voice"}, {"ocr.fontFamilies",fonts}, {"ocr.fontSizePt",d.fontSizePt},
+        {"ocr.fontWeight",600},{"ocr.letterSpacing",0.0},{"ocr.outlineWidth",0.0},{"ocr.shadow",true},
         {"ocr.foreground",QString::fromStdString(d.foreground)}};
     const auto addSegmentation=[&](const QString& route,const SegmentationSettings& value) {
         const auto prefix="segmentation."+route+".";
@@ -119,6 +123,11 @@ bool valid(const QString& name,const QJsonValue& v) {
     if(name=="display.theme") return v.isString() && QStringList{"system","light","dark"}.contains(v.toString());
     if(name=="display.mode") return v.isString() && QStringList{"voice","ocr"}.contains(v.toString());
     if(name=="display.historyLimit") return range(v,1,50,true);
+    if(name=="display.fontWeight" || name=="ocr.fontWeight")
+        return range(v,400,700,true) && v.toInt()%100==0;
+    if(name=="display.letterSpacing" || name=="ocr.letterSpacing") return range(v,-1,5);
+    if(name=="display.outlineWidth" || name=="ocr.outlineWidth") return range(v,0,3);
+    if(name=="display.shadow" || name=="ocr.shadow" || name=="display.lookupUnderline") return v.isBool();
     if(name=="display.fontSizePt" || name=="display.secondaryFontSizePt" || name=="display.lookupFontSizePt" || name=="ocr.fontSizePt") return range(v,8,72);
     if(name=="display.backgroundOpacity") return range(v,0,1);
     if(name=="display.background" || name=="display.foreground" || name=="ocr.foreground") {
@@ -175,6 +184,11 @@ SessionSettings decode(const QJsonObject& root) {
     d.fontSizePt=get("display.fontSizePt").toDouble();
     d.secondaryFontSizePt=get("display.secondaryFontSizePt").toDouble();
     d.lookupFontSizePt=get("display.lookupFontSizePt").toDouble();
+    d.fontWeight=get("display.fontWeight").toInt();
+    d.letterSpacing=get("display.letterSpacing").toDouble();
+    d.outlineWidth=get("display.outlineWidth").toDouble();
+    d.shadow=get("display.shadow").toBool();
+    d.lookupUnderline=get("display.lookupUnderline").toBool();
     d.foreground=str("display.foreground");
     d.background=str("display.background");
     d.backgroundOpacity=get("display.backgroundOpacity").toDouble();

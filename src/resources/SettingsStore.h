@@ -22,6 +22,7 @@ class SettingsStore : public QObject {
     Q_PROPERTY(bool saving READ saving NOTIFY changed)
     Q_PROPERTY(bool hasKey READ hasKey NOTIFY changed)
     Q_PROPERTY(QString message READ message NOTIFY changed)
+    Q_PROPERTY(QString problem READ problem NOTIFY changed)
     Q_PROPERTY(QString dictionaryMessage READ dictionaryMessage NOTIFY changed)
     Q_PROPERTY(QVariantMap values READ values NOTIFY changed)
     Q_PROPERTY(QVariantMap options READ options CONSTANT)
@@ -37,6 +38,7 @@ public:
     bool hasKey() const;
     int pending() const;
     QString message() const;
+    QString problem() const;
     QString dictionaryMessage() const;
     QVariantMap values() const;
     QVariantMap options() const;
@@ -45,6 +47,8 @@ public:
     void submit(QVariantMap changes, KeyEdit, QString key, bool repair=false);
     Q_INVOKABLE void save(QVariantMap changes, QString intent, QString key, bool repair);
     Q_INVOKABLE QFont previewFont(QStringList families,double points) const;
+    Q_INVOKABLE QFont previewFont(QStringList families,double points,int weight,double letterSpacing) const;
+    Q_INVOKABLE QStringList availableFonts(QString language) const;
     Q_INVOKABLE QString localPath(QUrl url) const;
 signals:
     void changed();

@@ -15,7 +15,7 @@ foreach(required IN ITEMS MyASR.exe qt.conf whisper.dll ggml.dll ggml-base.dll
         Qt6QuickControls2FluentWinUI3StyleImpl.dll
         qml/QtQuick/Controls/FluentWinUI3/qmldir
         qml/QtQuick/Controls/FluentWinUI3/qtquickcontrols2fluentwinui3styleplugin.dll
-        resources/THIRD_PARTY.md resources/licenses/qtbase-LGPL-3.0-only.txt
+        resources/THIRD_PARTY.md resources/licenses/Lucide.txt resources/licenses/qtbase-LGPL-3.0-only.txt
         resources/licenses/qtbase-GPL-3.0-only.txt resources/licenses/MeCab-BSD.txt
         resources/licenses/UniDic-BSD.txt resources/licenses/UniDic-AUTHORS.txt
         resources/licenses/whisper-ggml-MIT.txt resources/licenses/silero-vad-v6.2-MIT.txt
@@ -39,7 +39,7 @@ function(check_resource name expected)
         message(FATAL_ERROR "Incorrect ${name} SHA-256: ${actual}")
     endif()
 endfunction()
-check_resource(resources/vocabulary.csv db1a1487c743a4f95bb7a9648b53734f44b41603b7c8ba2ae83770bfd53c603e)
+check_resource(resources/vocabulary.csv 921af2383f2b5a1f2061c8ba3c4dd0e26e911fe283476d9e01bb5576e7f95e9e)
 check_resource(onnxruntime.dll dec964ab1ee36cc9b0ae247d13b376627992fc57dec0454354017ab8fd84f1ea)
 check_resource(opencv_world4120.dll 0455560c75bc456b5f758c94af653b6f0397ed8a28b9605cf52c62e7c8f18781)
 check_resource(resources/ocr/det/inference.onnx d73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e)

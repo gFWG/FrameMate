@@ -19,17 +19,23 @@ bool OcrLayout::render(const ocr::Page& page,const OcrStyle& style,double dpr,
     image_={};
     targets_.clear();
     px_=0;
-    if (page.rows.empty() || page.patch.isNull()) return false;
+    if (page.rows.empty() || page.patch.isNull() || !std::isfinite(style.points) ||
+        style.points<=0 || !std::isfinite(dpr) || dpr<=0) return false;
     QFont font(style.families);
     font.setPixelSize(int(em));
-    font.setWeight(QFont::Bold);
+    font.setWeight(static_cast<QFont::Weight>(style.fontWeight));
+    // Shape at a fixed em size so the same font and spacing drive both the
+    // painted paths and the retained text layouts used for hit testing.
+    const double requestedPx=style.points*96./72.*dpr;
+    font.setLetterSpacing(QFont::AbsoluteSpacing,style.letterSpacing*dpr*em/requestedPx);
     font.setHintingPreference(QFont::PreferNoHinting);
     const auto size=page.patch.size();
     const auto& rows=page.rows;
     const auto center=[&](size_t i){ return QRectF(rows[i].ink).center().y(); };
     const bool bright=style.ink.lightness()>155;
     // Reserve the stroke, dots and the intervening half-lines for every row.
-    double px=style.points*96./72.*dpr;
+    double px=requestedPx;
+    const double effectMargin=style.outlineWidth*dpr+(style.shadow ? dpr : 0);
     for (size_t i=0; i<rows.size(); ++i) {
         const auto& row=rows[i];
         if (!page.patch.rect().contains(row.ink) || row.ink.x()<2) return false;
@@ -37,9 +43,9 @@ bool OcrLayout::render(const ocr::Page& page,const OcrStyle& style,double dpr,
         if (bounds.isEmpty()) return false;
         const double top=i ? (center(i-1)+center(i))/2 : 0;
         const double bottom=i+1<rows.size() ? (center(i+1)+center(i))/2 : double(size.height());
-        px=std::min({px,(size.width()-row.ink.x()-3)*em/bounds.width(),
-                    (center(i)-top-3)*2*em/bounds.height(),
-                    (bottom-center(i)-5)*2*em/bounds.height()});
+        px=std::min({px,(size.width()-row.ink.x()-3-effectMargin)*em/bounds.width(),
+                    (center(i)-top-3-effectMargin)*2*em/bounds.height(),
+                    (bottom-center(i)-5-effectMargin)*2*em/bounds.height()});
     }
     if (px<12 || !std::isfinite(px)) return false;
     const double scale=px/em;
@@ -48,17 +54,11 @@ bool OcrLayout::render(const ocr::Page& page,const OcrStyle& style,double dpr,
     painter.setRenderHint(QPainter::Antialiasing);
     std::vector<Target> targets;
     const auto outline=bright ? QColor(22,18,38) : QColor(255,255,255,195);
-    const auto stroke=std::min(5.,px*(bright ? .115 : .085));
+    const auto stroke=style.outlineWidth*dpr*2*px/requestedPx;
+    const auto shadowOffset=dpr*px/requestedPx;
     for (size_t i=0; i<rows.size(); ++i) {
         const auto& row=rows[i];
-        auto adjusted=font;
         auto path=shape(font,row.text);
-        const double tracking=(row.ink.width()/scale-path.boundingRect().width())/
-                              std::max<qsizetype>(1,row.text.size()-1);
-        if (std::abs(tracking)<1.5) {
-            adjusted.setLetterSpacing(QFont::AbsoluteSpacing,tracking);
-            path=shape(adjusted,row.text);
-        }
         const auto bounds=path.boundingRect();
         const double x=row.ink.x()-scale*bounds.x();
         QTransform transform;
@@ -66,17 +66,25 @@ bool OcrLayout::render(const ocr::Page& page,const OcrStyle& style,double dpr,
         transform.scale(scale,scale);
         const auto glyph=transform.map(path);
         const auto rect=glyph.boundingRect();
-        if (!QRectF(layer.rect()).contains(rect.adjusted(-stroke/2,-stroke/2,stroke/2,5))) return false;
-        painter.strokePath(glyph,QPen(outline,stroke,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+        if (!QRectF(layer.rect()).contains(rect.adjusted(-stroke/2,-stroke/2,
+                stroke/2+(style.shadow ? shadowOffset : 0),
+                std::max(5.,stroke/2+(style.shadow ? shadowOffset : 0))))) return false;
+        if (style.shadow) {
+            auto shadow=glyph;
+            shadow.translate(shadowOffset,shadowOffset);
+            painter.fillPath(shadow,bright ? QColor(0,0,0,180) : QColor(255,255,255,180));
+        }
+        if (stroke>0)
+            painter.strokePath(glyph,QPen(outline,stroke,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
         painter.fillPath(glyph,style.ink);
-        auto layout=std::make_unique<QTextLayout>(row.text,adjusted);
+        auto layout=std::make_unique<QTextLayout>(row.text,font);
         layout->setCacheEnabled(true);
         layout->beginLayout();
         auto line=layout->createLine();
         if (!line.isValid()) return false;
         line.setNumColumns(int(row.text.size()));
         layout->endLayout();
-        if (i<annotations.size()) {
+        if (style.lookupUnderline && i<annotations.size()) {
             const double y=rect.bottom()+3;
             painter.setPen(Qt::NoPen);
             for (const auto& span:annotations[i].spans) {

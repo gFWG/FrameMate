@@ -13,6 +13,11 @@ using myasr::ocr::GameCapture;
 namespace {
 LRESULT CALLBACK gameProcedure(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
     switch (message) {
+    case WM_LBUTTONDOWN: {
+        const auto count = reinterpret_cast<quintptr>(GetPropW(hwnd, L"MyASRTestClicks"));
+        SetPropW(hwnd, L"MyASRTestClicks", reinterpret_cast<HANDLE>(count + 1));
+        return 0;
+    }
     case WM_PAINT: {
         PAINTSTRUCT paint{};
         HDC dc = BeginPaint(hwnd, &paint);
@@ -89,6 +94,37 @@ bool rightClick(HWND game, POINT point) {
     input[1].mi.dwFlags = MOUSEEVENTF_RIGHTUP;
     return SendInput(2, input, sizeof(INPUT)) == 2;
 }
+bool keyEscape() {
+    INPUT input[2]{};
+    input[0].type = input[1].type = INPUT_KEYBOARD;
+    input[0].ki.wVk = input[1].ki.wVk = VK_ESCAPE;
+    input[1].ki.dwFlags = KEYEVENTF_KEYUP;
+    return SendInput(2, input, sizeof(INPUT)) == 2;
+}
+bool click(POINT point) {
+    if (!SetCursorPos(point.x, point.y)) return false;
+    QTest::qWait(100);
+    DWORD pid{};
+    const HWND hit = WindowFromPoint(point);
+    GetWindowThreadProcessId(hit, &pid);
+    if (!hit || pid != GetCurrentProcessId()) {
+        qWarning() << "Picker does not own click point" << hit << pid << GetCurrentProcessId();
+        for (auto* window : QGuiApplication::topLevelWindows()) {
+            RECT rect{};
+            const auto native = reinterpret_cast<HWND>(window->winId());
+            GetWindowRect(native, &rect);
+            qWarning() << "Window" << native << window->isVisible() << window->geometry()
+                       << rect.left << rect.top << rect.right << rect.bottom
+                       << GetWindowLongPtrW(native, GWL_EXSTYLE) << GetForegroundWindow();
+        }
+        return false;
+    }
+    INPUT input[2]{};
+    input[0].type = input[1].type = INPUT_MOUSE;
+    input[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+    input[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
+    return SendInput(2, input, sizeof(INPUT)) == 2;
+}
 }
 
 int main(int argc, char** argv) {
@@ -114,24 +150,68 @@ int main(int argc, char** argv) {
     POINT origin{};
     ClientToScreen(game, &origin);
     GameCapture capture;
+    int initialCancels = 0;
+    QObject::connect(&capture, &GameCapture::initialSelectionCancelled, &app, [&] {
+        ++initialCancels;
+    });
     const auto list = capture.refreshWindows();
     int index = -1;
     for (int i = 0; i < list.size(); ++i) if (list[i].contains(title)) index = i;
     if (index < 0) { qWarning("Window not enumerated"); return 3; }
-    capture.select(index);
+    capture.setEnabled(true);
+    int pickResult = -1;
+    QObject::connect(&capture, &GameCapture::pickingFinished, &app, [&](bool selected) {
+        pickResult = selected ? 1 : 0;
+    });
+    capture.startPicking();
+    if (!waitUntil([&] { return capture.picking(); })) {
+        qWarning() << "Picker failed to open" << pickResult << capture.status();
+        return 24;
+    }
+    if (!keyEscape()) { qWarning() << "Escape injection failed"; return 24; }
+    if (!waitUntil([&] { return pickResult == 0 && !capture.picking(); })) {
+        qWarning() << "Escape did not close picker" << pickResult << capture.picking()
+                   << GetForegroundWindow();
+        return 24;
+    }
+    if (capture.selected() != -1) { qWarning() << "Cancel chose a target"; return 24; }
+    capture.startPicking();
+    const POINT chosenPoint{origin.x + 110, origin.y + 110};
+    if (!waitUntil([&] { return capture.picking(); }) || !click(chosenPoint)) {
+        qWarning() << "Picker did not receive click" << capture.status() << capture.picking();
+        return 25;
+    }
+    if (!waitUntil([&] { return pickResult == 1 && !capture.picking(); })) {
+        qWarning() << "Picker did not select" << pickResult << capture.status() << capture.picking();
+        return 25;
+    }
+    if (!waitUntil([&] { return GetForegroundWindow() == game; })) {
+        qWarning() << "Picker did not activate game" << capture.status() << GetForegroundWindow() << game;
+        return 25;
+    }
+    if (capture.targetTitle() != title || GetPropW(game, L"MyASRTestClicks")) {
+        qWarning() << "Picker chose wrong window or click leaked" << capture.targetTitle() << title
+                   << GetPropW(game, L"MyASRTestClicks");
+        return 25;
+    }
     for (int i = 0; i < 3; ++i) {
         const auto again = capture.refreshWindows();
         if (capture.selected() < 0 || capture.selected() >= again.size() ||
             !again[capture.selected()].contains(title)) return 17;
     }
-    capture.setEnabled(true);
-    capture.calibrate();
     const POINT first{origin.x + 110, origin.y + 110};
     const POINT last{origin.x + 310, origin.y + 210};
     if (!waitUntil([&] {
         DWORD pid{}; GetWindowThreadProcessId(WindowFromPoint(first), &pid);
         return pid == GetCurrentProcessId();
     })) { qWarning().noquote() << capture.status(); return 4; }
+    if (!keyEscape() || !waitUntil([&] { return initialCancels == 1; }) ||
+        capture.calibrated()) return 27;
+    capture.calibrate();
+    if (!waitUntil([&] {
+        DWORD pid{}; GetWindowThreadProcessId(WindowFromPoint(first), &pid);
+        return pid == GetCurrentProcessId();
+    })) return 28;
     if (!drag(game, first, last) || !waitUntil([&] { return capture.calibrated(); })) return 5;
     const QRect original = capture.screenRect();
     if (std::abs(original.x() - first.x) > 1 || std::abs(original.y() - first.y) > 1 ||
@@ -157,7 +237,13 @@ int main(int argc, char** argv) {
         DWORD pid{}; GetWindowThreadProcessId(WindowFromPoint(first), &pid);
         return pid == GetCurrentProcessId();
     }) || !rightClick(game, first) || !waitUntil([&] { return capture.running(); }) ||
-        !capture.calibrated() || capture.screenRect() != original) return 9;
+        !capture.calibrated() || capture.screenRect() != original || initialCancels != 1) return 9;
+    capture.calibrate();
+    if (!waitUntil([&] {
+        DWORD pid{}; GetWindowThreadProcessId(WindowFromPoint(first), &pid);
+        return pid == GetCurrentProcessId();
+    }) || !keyEscape() || !waitUntil([&] { return capture.running(); }) ||
+        !capture.calibrated() || capture.screenRect() != original || initialCancels != 1) return 26;
     RECT before{};
     GetWindowRect(game, &before);
     int stopsDuringMove = 0;

@@ -18,7 +18,6 @@ QRectF DesktopViewModel::screenWorkArea(QPointF globalPoint) const {
     if (!screen) screen = QGuiApplication::primaryScreen();
     return screen ? QRectF(screen->availableGeometry()) : QRectF(0, 0, 1920, 1080);
 }
-
 namespace {
 QString levelLabel(const myasr::lexicon::VocabularyEntry& entry) {
     return entry.level ? QStringLiteral("N%1").arg(*entry.level) : QString{};
@@ -28,10 +27,10 @@ class LookupUnderlines final : public QSyntaxHighlighter {
 public:
     using QSyntaxHighlighter::QSyntaxHighlighter;
 
-    void update(const CaptionLine* line) {
-        const bool hadMarks = !spans_.empty();
+    void update(const CaptionLine* line, bool showUnderline) {
+        const auto oldSpans = spans_;
         spans_.clear();
-        if (line && line->annotation && !line->annotation->spans.empty()) {
+        if (showUnderline && line && line->annotation && !line->annotation->spans.empty()) {
             const auto source = QString::fromStdString(line->text);
             qsizetype cursor = 0, removed = 0;
             // QTextDocument represents each CRLF as one paragraph separator.
@@ -50,7 +49,7 @@ public:
                 spans_.emplace_back(begin, documentOffset(word.end16));
             }
         }
-        if (hadMarks || !spans_.empty()) rehighlight();
+        if (oldSpans != spans_) rehighlight();
     }
 
 protected:
@@ -172,10 +171,12 @@ void DesktopViewModel::refresh(const SessionSnapshot& s,bool settingsRepairRequi
         families.append(QString::fromStdString(family));
     QFont font(families);
     font.setPointSizeF(s.display.fontSizePt);
-    font.setWeight(QFont::DemiBold);
-    font.setLetterSpacing(QFont::PercentageSpacing, 101.5);
+    font.setWeight(static_cast<QFont::Weight>(s.display.fontWeight));
+    font.setLetterSpacing(QFont::AbsoluteSpacing, s.display.letterSpacing);
     QFont secondaryFont(families);
     secondaryFont.setPointSizeF(s.display.secondaryFontSizePt);
+    secondaryFont.setWeight(static_cast<QFont::Weight>(s.display.fontWeight));
+    secondaryFont.setLetterSpacing(QFont::AbsoluteSpacing, s.display.letterSpacing);
     const bool repair = settingsRepairRequired && !s.loaded;
     const bool sizeIssue = showFileSizeIssue(s);
     const bool error = repair || sizeIssue || (s.phase == Phase::Waiting &&
@@ -213,6 +214,7 @@ void DesktopViewModel::refresh(const SessionSnapshot& s,bool settingsRepairRequi
     BOOL animation = TRUE;
     SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animation, 0);
     QVariantMap next{
+        {"hasCaption", bool(c.main)},
         {"main", c.main ? QString::fromStdString(c.main->text) : QStringLiteral("等待声音")},
         {"preview", c.preview ? QString::fromStdString(c.preview->text) : QString()},
         {"previous", c.canPrevious}, {"next", c.canNext}, {"live", c.canReturnToLive},
@@ -221,6 +223,8 @@ void DesktopViewModel::refresh(const SessionSnapshot& s,bool settingsRepairRequi
         {"model", QString::fromStdString(s.model)}, {"device", QString::fromStdString(s.endpointName)},
         {"fontSize", s.display.fontSizePt}, {"secondaryFont", secondaryFont},
         {"lookupFontSize", s.display.lookupFontSizePt},
+        {"lookupUnderline", s.display.lookupUnderline},
+        {"outlineWidth", s.display.outlineWidth}, {"shadow", s.display.shadow},
         {"foreground", QString::fromStdString(s.display.foreground)}, {"background", background},
         {"font", font}, {"target", s.pendingTarget ?
             route(s.pendingTarget->route) + " " + QString::fromStdString(s.pendingTarget->model) : QString()}
@@ -250,7 +254,7 @@ void DesktopViewModel::setDictionary(DictVersion version, std::shared_ptr<const 
 
 QVariantMap DesktopViewModel::dictionarySample() const {
     if (!dictionary_) return {};
-    const auto* entry = dictionary_->find(QStringLiteral("光"), QStringLiteral("ヒカリ"));
+    const auto* entry = dictionary_->find(QStringLiteral("夕焼け"), QStringLiteral("ユーヤケ"));
     if (!entry) entry = dictionary_->first();
     if (!entry) return {};
     return {{"lemma", entry->lemma}, {"reading", entry->reading},
@@ -311,8 +315,9 @@ void DesktopViewModel::markLookupWords(QQuickTextDocument* document, bool previe
         const auto& line = preview ? preview_ : main_;
         const bool annotated = dictionary_ && line && !line->draft && line->annotation
                                && line->annotation->version == dictionaryVersion_;
-        marks->update(annotated ? &*line : nullptr);
+        marks->update(annotated ? &*line : nullptr, view_.value("lookupUnderline", true).toBool());
     };
     connect(this, &DesktopViewModel::wordContextChanged, marks, update);
+    connect(this, &DesktopViewModel::changed, marks, update);
     update();
 }

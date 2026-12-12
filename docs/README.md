@@ -4,6 +4,8 @@
 
 [日语对白 OCR 浮窗](ocr-overlay/README.md) 与语音模式互斥。生产入口在读取设置前关闭语音准入，确认模式后再启动对应会话。切换模式时等待原会话归还资源。OCR 通过 [GameCapture](../src/ocr/GameCapture.cpp) 捕获选定窗口，由 [OcrController](../src/desktop/OcrController.cpp) 等待整框稳定，再在工作线程调用本地模型和当前帧修补。OCR 和语音共用词表、分词器和词卡，OCR 结果不进入语音历史。详见[实现与验证](ocr-overlay/T3-T6.md)。
 
+工作台页面导航独立于当前运行的识别方式。OCR 开始选窗时暂停语音，直接选窗并拖框，取消后保持 OCR 待选状态。恢复语音需要在「语音字幕」页主动开始。两种模式分别保存文字样式，查词下划线、词卡字号及词表共享，每页只提交当前页的更改。
+
 ## 入口与模块
 
 - `src/desktop/main.cpp` 创建应用、用户数据目录和 WinHTTP 传输，`AppRuntime` 组合设置、模型、诊断、界面和识别路线。`AppComposition` 在 GUI 线程执行控制器产生的效果，协调后台工作者与界面。生产运行和离线集成回放共享组合层。[入口](../src/desktop/main.cpp) · [运行时组合](../src/desktop/AppRuntime.cpp) · [效果分发](../src/desktop/AppComposition.cpp)
@@ -40,7 +42,7 @@ WASAPI 以共享模式采集默认 `eRender/eMultimedia` 端点。每段音频�
 
 `CaptionReducer` 根据 `TurnKey` 接收 `Open`、完整草稿修订、`Final` 和 `Gap`。定稿按源顺序释放，后继可先到达但须等待前驱终结，旧结果不能覆盖较新的实时字幕。空白定稿不会进入历史，相同文本的独立话轮仍各自保留。文本、未完成话轮和收件队列都有上限，协议错误或流中断由控制器处理。[归并器](../src/core/CaptionReducer.cpp) · [收件口](../src/core/ResultInbox.cpp)
 
-`HistoryStore` 跨识别会话保留每条定稿的原文、语言和源区间，按历史 ID 记录回看位置。只为已入史的日语句子分词。MeCab 的 UTF-8 字节位置映射为原文的 UTF-16 区间，悬浮命中使用 Qt 实际排版的位置。基本形相同时，先按统一为平假名的读音查找。读音未命中时按基本形查找。每组候选按 N5 至 N1、无等级排序，同等级保留最早的记录。词卡展示词表提供的一级词性和可选等级。异步结果携带历史 ID 和词库版本，过期结果会被丢弃。[历史](../src/core/HistoryStore.cpp) · [分词定位](../src/lexicon/Tokenizer.cpp) · [词条选择](../src/lexicon/VocabularyIndex.cpp) · [排版命中](../src/desktop/WordHitTest.cpp)
+`HistoryStore` 跨识别会话保留每条定稿的原文、语言和源区间，按历史 ID 记录回看位置。只为已入史的日语句子分词。MeCab 的 UTF-8 字节位置映射为原文的 UTF-16 区间，悬浮命中使用 Qt 实际排版的位置。基本形相同时，先按统一为平假名的读音查找。读音未命中时按基本形查找。每组候选按 N5 至 N1、无等级排序，同等级保留最早的记录。匹配使用 `pronBase`，词卡优先展示 `reading` 的平假名读音、词表提供的一级词性和可选等级。异步结果携带历史 ID 和词库版本，过期结果会被丢弃。[历史](../src/core/HistoryStore.cpp) · [分词定位](../src/lexicon/Tokenizer.cpp) · [词条选择](../src/lexicon/VocabularyIndex.cpp) · [排版命中](../src/desktop/WordHitTest.cpp)
 
 ## 设置与模型文件
 

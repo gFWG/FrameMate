@@ -47,7 +47,7 @@ AppComposition（GUI，模式和目标）
 
 ## 3. 工作台、浮窗与查词
 
-[Settings.qml](../../src/desktop/qml/Settings.qml) 在共用导航上方加模式切换。语音模式保留原有页面。OCR 模式只显示选窗与样式、日语查词。切换到有效页，检查页标题、保存栏、状态提示和 [TrayIcon](../../src/desktop/TrayIcon.cpp)，避免旧页面索引泄露历史按钮。OCR 模式下语音浮窗的显示命令不得恢复语音。
+[Settings.qml](../../src/desktop/qml/Settings.qml) 提供语音字幕、窗口 OCR、语音历史和日语查词四页。浏览页面不改变识别会话。点击「开始」才切到 OCR，工作台最小化后点击目标窗口，接着直接拖框。Esc 或右键取消时不自动恢复语音。两种模式共享查词设置，分别保存排版、配色和效果。
 
 [CaptionSurface.qml](../../src/desktop/qml/CaptionSurface.qml) 有拖动、调宽和回看逻辑。只提取可共用的词卡内容和菜单交互，OCR 不实例化这些手柄或历史区域。沿用 [OverlayWindow](../../src/desktop/OverlayWindow.cpp) 的非激活行为、延迟关闭、移入词卡和滚动。菜单项的建议见[首页](README.md)。弹出自己的菜单不应误判成切出游戏，打开工作台则按失焦处理。
 
@@ -55,18 +55,22 @@ AppComposition（GUI，模式和目标）
 2. [DesktopViewModel::wordAt](../../src/desktop/DesktopViewModel.cpp) 有历史 ID 和主副字幕限制。抽取按原文、`WordSpan` 和索引取词条、画点状下划线的公共逻辑。语音保留原准入检查。语音光标和鼠标经 [WordHitTest](../../src/desktop/WordHitTest.cpp) 映射回原文。OCR 每行保留 [OcrLayout](../../src/desktop/OcrLayout.cpp) 的 `QTextLayout`，按实际字体、缩放与偏移命中 UTF-16 位置，沿用现有词卡字号和释义。词表切换先清旧标注再重标，词典不可用时仍能显示日文。
 3. 点击优先级为控件和词卡、文字、浮窗空白。用文档命中判断是不是文字，不能把“没查到词”当作空白。看原画时关闭所有内容命中，整框左键恢复，右键菜单仍有效。切换显隐只改内容层，保留窗口和鼠标接收。实际透明命中的风险先按[实验要求](pipeline.md)验证。
 
-## 4. 仅四个新增设置
+## 4. 模式与文字样式
 
-示例为 `settings.json` 的增量，实际保留原 v2 全部字段。缺省样式取当前主字幕样式，之后 OCR 单独保存。
+下例节选了与 OCR 和查词相关的设置。选字体时写入一个字体名，缺字时由系统回退。
 
 ```json
 {
     "schemaVersion": 2,
-    "display": { "mode": "ocr" },
+    "display": { "mode": "ocr", "lookupUnderline": true },
     "ocr": {
-        "fontFamilies": ["Yu Gothic UI", "Meiryo"],
-        "fontSizePt": 18,
-        "foreground": "#FFFFFF"
+        "fontFamilies": ["Yu Gothic UI"],
+        "fontSizePt": 20,
+        "fontWeight": 600,
+        "letterSpacing": 0,
+        "foreground": "#F7FAF6",
+        "outlineWidth": 0,
+        "shadow": true
     }
 }
 ```

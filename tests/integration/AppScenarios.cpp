@@ -222,7 +222,16 @@ private slots:
         QTRY_VERIFY(form->isExposed());
         auto* root=form->rootObject();
         QCOMPARE(root->property("page").toInt(),5);
-        QVERIFY(!root->findChild<QQuickItem*>("historyPage")->isVisible());
+        QVERIFY(root->findChild<QQuickItem*>("historyPage")->isVisible());
+        auto* voice = root->findChild<QQuickItem*>("livePage");
+        auto* ocr = root->findChild<QQuickItem*>("ocrPage");
+        QVERIFY(voice && ocr);
+        QVERIFY(QMetaObject::invokeMethod(voice, "click"));
+        QCOMPARE(root->property("page").toInt(), 0);
+        QVERIFY(f.app().ocr().ocrMode());
+        QVERIFY(!f.app().snapshot().visible);
+        QVERIFY(QMetaObject::invokeMethod(ocr, "click"));
+        QCOMPARE(f.app().ocr().selected(), -1);
         const auto output=qEnvironmentVariable("MYASR_OCR_SCREENSHOTS");
         if (!output.isEmpty()) {
             QVERIFY(QDir().mkpath(output));
@@ -239,7 +248,9 @@ private slots:
         QTest::qWait(100);
         QCOMPARE(f.device.preparations,0);
         QCOMPARE(f.wire->sockets+f.wire->files+f.wire->audioWrites,0);
-        f.app().ocr().setOcrMode(false);
+        QVERIFY(QMetaObject::invokeMethod(voice, "click"));
+        auto* startVoice = root->findChild<QQuickItem*>("voiceAction");
+        QVERIFY(startVoice && startVoice->isEnabled() && QMetaObject::invokeMethod(startVoice, "click"));
         f.running();
         QCOMPARE(f.app().snapshot().route,Route::CloudRealtime);
         f.finish();
@@ -462,7 +473,7 @@ private slots:
         f.holdWords=true;f.utterance();f.final(3,3200,4800);QTRY_VERIFY(f.wordBlocked.load());
         auto csv=QDir(f.directory).filePath("candidate.csv");
         QFile candidate(csv); QVERIFY(candidate.open(QIODevice::WriteOnly));
-        const auto bytes=QByteArray("id,pronBase,lemma,definition,level\n123,ネコ,猫,")+QByteArray(20000,'x')+",N1\n";
+        const auto bytes=QByteArray("lemma_id,lemma,pronBase,definition,pos1,level\n123,猫,ネコ,")+QByteArray(20000,'x')+",,N1\n";
         QCOMPARE(candidate.write(bytes),bytes.size()); candidate.close();
         QSignalSpy saved(&f.runtime->settings(),&resources::SettingsStore::saved);
         f.runtime->settings().submit({{"dictionary.csvPath",csv}},KeyEdit::Keep,{});

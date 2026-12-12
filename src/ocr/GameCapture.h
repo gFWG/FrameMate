@@ -17,6 +17,11 @@ public:
     ~GameCapture() override;
     QStringList refreshWindows();
     void select(int index);
+    void startPicking();
+    void cancelPicking();
+    bool picking() const;
+    QString targetTitle() const;
+    void returnToTarget();
     void calibrate();
     void setEnabled(bool enabled);
     void clear();
@@ -29,6 +34,8 @@ public:
 signals:
     void changed();
     void frame(QImage image);
+    void pickingFinished(bool selected);
+    void initialSelectionCancelled();
 
 private:
     struct Impl;
