@@ -11,6 +11,7 @@ public:
     bool initialize();
     void shutdown();
     void refresh();
+    void reportWorkbenchFailure();
     void setOcr(OcrController* ocr) { ocr_=ocr; }
     void checkDesktop() { desktop_.refresh(); }
 private:

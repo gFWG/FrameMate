@@ -1,11 +1,9 @@
 #pragma once
 #include "desktop/AppComposition.h"
-#include <QFont>
 #include <QVariantMap>
 
 namespace myasr::resources {
 using namespace myasr::core;
-class ModelStore;
 struct DictionaryCandidate {
     DictVersion version;
     std::function<void()> publish; // GUI-thread completion for an injected validator
@@ -31,7 +29,6 @@ public:
                   ValidateDictionary validate={});
     ~SettingsStore() override;
     void load();
-    bool installForm(ModelStore* models=nullptr, QObject* ocrController=nullptr);
     bool ready() const;
     bool needsRepair() const;
     bool saving() const;
@@ -46,11 +43,10 @@ public:
     Q_INVOKABLE void saveMode(QString mode);
     void submit(QVariantMap changes, KeyEdit, QString key, bool repair=false);
     Q_INVOKABLE void save(QVariantMap changes, QString intent, QString key, bool repair);
-    Q_INVOKABLE QFont previewFont(QStringList families,double points) const;
-    Q_INVOKABLE QFont previewFont(QStringList families,double points,int weight,double letterSpacing) const;
     Q_INVOKABLE QStringList availableFonts(QString language) const;
     Q_INVOKABLE QString localPath(QUrl url) const;
 signals:
+    void aboutToBeDestroyed();
     void changed();
     void saved();
 private:

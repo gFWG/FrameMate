@@ -1,12 +1,9 @@
 #include "resources/ThreadReturn.h"
 #include "resources/SettingsStore.h"
-#include "resources/ModelStore.h"
 #include "resources/SettingsCodec.h"
 #include "desktop/DesktopViewModel.h"
 #include "lexicon/VocabularyIndex.h"
 #include <QCoreApplication>
-#include <QGuiApplication>
-#include <QScreen>
 #include <QFontDatabase>
 #include <QRawFont>
 #include <algorithm>
@@ -15,7 +12,6 @@
 #include <QFile>
 #include <windows.h>
 #include <QJsonDocument>
-#include <QQmlContext>
 #include <QSaveFile>
 #include <QThread>
 #include <atomic>
@@ -150,7 +146,6 @@ struct SettingsStore::Impl {
     QVariantMap ocrValues;
     std::mutex candidatesMutex;
     QHash<quint64,DictionaryCandidate> candidates;
-    bool formInstalled{};
     bool started{},reading{},readingDictionary{},ready{},repair{},closing{},didSave{};
     DictVersion publishedDictionary;
     QString problem, dictionaryProblem;
@@ -299,7 +294,7 @@ SettingsStore::SettingsStore(AppComposition& app,QString path,bool lockHeld,Vali
     });
 }
 SettingsStore::~SettingsStore() {
-    if(d->formInstalled) d->app.setSettingsWindow({});
+    emit aboutToBeDestroyed();
     d->app.setCanFinish([]{return true;});
     d->thread.quit();
     d->thread.wait();
@@ -358,29 +353,6 @@ void SettingsStore::load() {
         });
     });
 }
-bool SettingsStore::installForm(ModelStore* models, QObject* ocrController) {
-    auto window=std::make_unique<QQuickView>();
-    window->setTitle(QStringLiteral("MyASR 工作台"));
-    window->setResizeMode(QQuickView::SizeRootObjectToView);
-    window->rootContext()->setContextProperty("desktop",&d->app.desktop());
-    window->rootContext()->setContextProperty("settingsStore",this);
-    window->rootContext()->setContextProperty("modelStore",static_cast<QObject*>(models));
-    window->rootContext()->setContextProperty("ocrController",ocrController);
-    window->setSource(QUrl("qrc:/desktop/Settings.qml"));
-    if(window->status()!=QQuickView::Ready) return false;
-    d->formInstalled=true;
-    // QScreen geometry and QWindow sizes are both in device-independent pixels.
-    // Leave room for the title bar and taskbar on smaller displays.
-    const auto* screen = window->screen();
-    const QSize available = screen ? screen->availableGeometry().size() : QSize(1245, 890);
-    const QSize initial(std::min(1000, std::max(1, available.width() * 9 / 10)),
-                        std::min(700, std::max(1, available.height() * 9 / 10)));
-    window->setMinimumSize({std::min(480, initial.width()), std::min(400, initial.height())});
-    window->create();
-    window->resize(initial);
-    d->app.setSettingsWindow(std::move(window));
-    return true;
-}
 bool SettingsStore::ready() const {return d->ready && !d->closing;}
 bool SettingsStore::needsRepair() const {return d->repair;}
 bool SettingsStore::saving() const {return d->formId!=0;}
@@ -433,18 +405,6 @@ void SettingsStore::save(QVariantMap changes,QString intent,QString key,bool rep
     if(saving()) return;
     submit(std::move(changes),intent=="set"?KeyEdit::Set:intent=="clear"?KeyEdit::Clear:KeyEdit::Keep,
            std::move(key),repair);
-}
-QFont SettingsStore::previewFont(QStringList families,double points) const {
-    QFont font(families);
-    font.setPointSizeF(points);
-    return font;
-}
-QFont SettingsStore::previewFont(QStringList families,double points,int weight,double letterSpacing) const {
-    QFont font(families);
-    font.setPointSizeF(points);
-    font.setWeight(static_cast<QFont::Weight>(weight));
-    font.setLetterSpacing(QFont::AbsoluteSpacing,letterSpacing);
-    return font;
 }
 QStringList SettingsStore::availableFonts(QString language) const {
     const auto script=language=="ja" ? QFontDatabase::Japanese

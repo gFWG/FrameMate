@@ -4,7 +4,6 @@ import QtQuick.Window
 
 Item {
     id: surface
-    readonly property bool preview: false
 
     OverlayButtonVisual {
         objectName: "ocrMenuButton"

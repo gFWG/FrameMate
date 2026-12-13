@@ -65,6 +65,16 @@ void TrayIcon::refresh() {
     StringCchCopyNW(data_.szTip,ARRAYSIZE(data_.szTip),tip.c_str(),ARRAYSIZE(data_.szTip)-1);
     Shell_NotifyIconW(NIM_MODIFY,&data_);
 }
+void TrayIcon::reportWorkbenchFailure() {
+    if (!hwnd_) return;
+    auto notification = data_;
+    notification.uFlags = NIF_INFO;
+    notification.dwInfoFlags = NIIF_WARNING;
+    StringCchCopyW(notification.szInfoTitle, ARRAYSIZE(notification.szInfoTitle), L"MyASR 工作台加载失败");
+    StringCchCopyW(notification.szInfo, ARRAYSIZE(notification.szInfo),
+                   L"请检查发布目录是否完整，然后重新打开工作台。");
+    Shell_NotifyIconW(NIM_MODIFY, &notification);
+}
 void TrayIcon::menu(std::optional<POINT> anchor) {
     auto view = model_.view();
     HMENU popup = CreatePopupMenu();

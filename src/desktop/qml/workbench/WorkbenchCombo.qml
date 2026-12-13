@@ -1,9 +1,10 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.Basic as Basic
 
 Basic.ComboBox {
     id: field
-    implicitHeight: 34
+    implicitHeight: WorkbenchMetrics.controlHeight
     font.pixelSize: 13
     leftPadding: 9
     rightPadding: 22
@@ -13,7 +14,7 @@ Basic.ComboBox {
         required property int index
         readonly property bool selected: index === field.currentIndex
         highlighted: index === field.highlightedIndex
-        width: ListView.view.width
+        width: ListView.view ? ListView.view.width : field.width
         height: 34
         leftPadding: 9
         rightPadding: 32
@@ -44,8 +45,14 @@ Basic.ComboBox {
         margins: 6
         padding: 4
         palette: field.palette
-        width: Math.min(field.Window.width - 12, Math.max(field.width, 116,
-            ...field.model.map(name => Math.ceil(metrics.advanceWidth(name)) + 56)))
+        width: {
+            let preferred = Math.max(field.width, 116)
+            if (visible) {
+                for (let i = 0; i < field.count; ++i)
+                    preferred = Math.max(preferred, Math.ceil(metrics.advanceWidth(field.textAt(i))) + 56)
+            }
+            return Math.min(field.Window.width - 12, preferred)
+        }
         height: Math.min(field.Window.height - 12, 8 * 34 + 8, field.count * 34 + 8)
         contentItem: ListView {
             clip: true
@@ -84,6 +91,6 @@ Basic.ComboBox {
     background: Rectangle {
         color: field.palette.base
         border.color: field.hovered || field.activeFocus ? field.palette.accent : field.palette.mid
-        radius: 6
+        radius: WorkbenchMetrics.controlRadius
     }
 }

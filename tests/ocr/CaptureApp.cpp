@@ -10,6 +10,7 @@
 #include <QGuiApplication>
 #include <QJsonDocument>
 #include <QPainter>
+#include <QPointer>
 #include <QProcess>
 #include <QQuickItem>
 #include <QQuickView>
@@ -152,6 +153,17 @@ int main(int argc, char** argv) {
         return 7;
     }
     if (composition.snapshot().visible || composition.snapshot().outstandingOwners != 0) return 8;
+    QPointer<QQuickItem> start;
+    if (!waitUntil([&] {
+        for (auto* window : QGuiApplication::topLevelWindows()) {
+            auto* view = qobject_cast<QQuickView*>(window);
+            if (!view || !view->isExposed() || !view->rootObject() ||
+                view->rootObject()->objectName() != "workbench") continue;
+            start = view->rootObject()->findChild<QQuickItem*>("startOcr");
+            return start && start->isVisible() && start->isEnabled();
+        }
+        return false;
+    })) return 11;
     const auto title = QStringLiteral("MyASR OCR full pipeline %1").arg(GetCurrentProcessId());
     QProcess game;
     game.start(QCoreApplication::applicationFilePath(), {"--game", title, imagePath});
@@ -171,14 +183,8 @@ int main(int argc, char** argv) {
     auto restore = qScopeGuard([&] { SetCursorPos(previousCursor.x, previousCursor.y); });
     const POINT first{origin.x + 10, origin.y + 10};
     const POINT last{origin.x + 1269, origin.y + 181};
-    QQuickItem* start = nullptr;
-    for (auto* window : QGuiApplication::topLevelWindows()) {
-        auto* view = qobject_cast<QQuickView*>(window);
-        if (view && view->rootObject() && view->rootObject()->objectName() == "workbench")
-            start = view->rootObject()->findChild<QQuickItem*>("startOcr");
-    }
-    if (!start || !start->isVisible() || !start->isEnabled() ||
-        !QMetaObject::invokeMethod(start, "click") || !waitUntil([&] { return ocr.picking(); })) return 11;
+    if (!start || !QMetaObject::invokeMethod(start.data(), "click") ||
+        !waitUntil([&] { return ocr.picking(); })) return 11;
     const POINT target{origin.x + 300, origin.y + 100};
     if (!SetCursorPos(target.x, target.y)) return 29;
     QTest::qWait(150);

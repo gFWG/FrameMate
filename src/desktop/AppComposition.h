@@ -37,6 +37,7 @@ public:
     QString tokenizerIssue() const;
     void setSettingsRepairRequired(bool required);
     void setSettingsWindow(std::unique_ptr<QWindow>);
+    void setSettingsFactory(std::function<std::unique_ptr<QWindow>()> factory);
     void setFinalCleanup(std::function<void()>);
     void setCanFinish(std::function<bool()> predicate);
     bool finished() const;

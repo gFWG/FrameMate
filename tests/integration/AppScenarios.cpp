@@ -7,6 +7,7 @@
 #include <QCryptographicHash>
 #include <QDirIterator>
 #include <QJsonArray>
+#include <QPointer>
 #include <QQuickItem>
 #include <QSignalSpy>
 #include <QNetworkInformation>
@@ -195,9 +196,91 @@ void outcome(const char* scenario,QJsonObject actual,QJsonObject measurements={}
     }
     QCOMPARE(actual,expected);
 }
+QQuickView* workbenchWindow() {
+    for (auto* window : QGuiApplication::topLevelWindows()) {
+        auto* view = qobject_cast<QQuickView*>(window);
+        if (view && view->rootObject() && view->rootObject()->objectName() == "workbench")
+            return view;
+    }
+    return nullptr;
+}
+
 class AppScenarios : public QObject {
     Q_OBJECT
 private slots:
+    void workbenchLifecycle() {
+        {
+            Fixture f;
+            QVERIFY(!workbenchWindow());
+            const auto open = [&] { f.app().desktop().command(desktop::DesktopViewModel::Settings); };
+            open();
+            QPointer<QQuickView> window = workbenchWindow();
+            QTRY_VERIFY(window && window->isExposed());
+            auto* root = window->rootObject();
+            auto* loader = root->findChild<QQuickItem*>("pageLoader");
+            auto* vm = root->property("vm").value<QObject*>();
+            QVERIFY(loader && vm);
+            const auto page = [&] { return loader->property("item").value<QQuickItem*>(); };
+            QTRY_VERIFY(page());
+            QPointer<QQuickItem> voice = page();
+            QVERIFY(voice->findChild<QQuickItem*>("display.historyLimit"));
+            auto* dict = root->findChild<QQuickItem*>("dictionaryPage");
+            QVERIFY(dict && QMetaObject::invokeMethod(dict, "click"));
+            QTRY_VERIFY(voice.isNull());
+            QTRY_VERIFY(page() && page()->findChild<QQuickItem*>("lookupUnderline"));
+            const auto previous = vm->property("lookupUnderline").toBool();
+            QVERIFY(vm->setProperty("lookupUnderline", !previous));
+            QVERIFY(vm->property("hasChanges").toBool());
+            QPointer<QQuickItem> dictionary = page();
+            window->showMinimized();
+            QTRY_COMPARE(window->visibility(), QWindow::Minimized);
+            open();
+            QTRY_VERIFY(window->isExposed() && window->visibility() == QWindow::Windowed);
+            QVERIFY(dictionary && dictionary == page());
+            QCOMPARE(vm->property("lookupUnderline").toBool(), !previous);
+
+            window->resize(720, 560);
+            QTRY_COMPARE(window->size(), QSize(720, 560));
+            const QPoint position = window->position();
+            const auto revision = f.app().snapshot().revision;
+            for (int i = 0; i < 20; ++i) {
+                QPointer<QQuickItem> oldPage = page();
+                QVERIFY(oldPage);
+                window->close();
+                QTRY_VERIFY(window && !window->isVisible() && !page() && oldPage.isNull());
+                QVERIFY(!vm->property("hasChanges").toBool());
+                open();
+                QCOMPARE(workbenchWindow(), window.data());
+                QTRY_VERIFY(window->isExposed() && page() && page()->findChild<QQuickItem*>("lookupUnderline"));
+                QCOMPARE(window->size(), QSize(720, 560));
+                QCOMPARE(window->position(), position);
+                QCOMPARE(vm->property("lookupUnderline").toBool(), previous);
+            }
+            QCOMPARE(f.app().snapshot().revision, revision);
+            QCOMPARE(f.device.preparations, 0);
+            f.finish();
+        }
+        QVERIFY(!workbenchWindow());
+        QTemporaryDir damaged;
+        QFile file(damaged.filePath("settings.json"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(R"({"schemaVersion":999})");
+        file.close();
+        Fixture f(damaged.path());
+        QTRY_VERIFY(f.runtime->settings().needsRepair());
+        QTRY_VERIFY(workbenchWindow() && workbenchWindow()->isExposed());
+        auto* root = workbenchWindow()->rootObject();
+        auto* confirm = root->findChild<QQuickItem*>("repairConfirmed");
+        auto* save = root->findChild<QQuickItem*>("saveSettings");
+        QVERIFY(confirm && confirm->isVisible() && save && !save->isEnabled());
+        QCOMPARE(f.device.preparations, 0);
+        QVERIFY(QMetaObject::invokeMethod(confirm, "click"));
+        QTRY_VERIFY(save->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(save, "click"));
+        QTRY_VERIFY(!f.runtime->settings().needsRepair() && f.app().snapshot().loaded);
+        f.finish();
+    }
+
     void ocrStartup() {
         QTemporaryDir profile;
         {
@@ -213,21 +296,17 @@ private slots:
         QTRY_VERIFY(f.app().ocr().ocrMode());
         QVERIFY(!f.app().snapshot().visible && !f.app().overlay().isVisible());
         QCOMPARE(f.app().ocr().selected(),-1);
-        QQuickView* form=nullptr;
-        for (auto* window:QGuiApplication::topLevelWindows()) {
-            auto* view=qobject_cast<QQuickView*>(window);
-            if (view && view->rootObject() && view->rootObject()->objectName()=="workbench") form=view;
-        }
-        QVERIFY(form);
+        QTRY_VERIFY(workbenchWindow());
+        auto* form = workbenchWindow();
         QTRY_VERIFY(form->isExposed());
         auto* root=form->rootObject();
-        QCOMPARE(root->property("page").toInt(),5);
-        QVERIFY(root->findChild<QQuickItem*>("historyPage")->isVisible());
+        QTRY_VERIFY(root->findChild<QQuickItem*>("startOcr"));
+        QVERIFY(!root->findChild<QQuickItem*>("historyPage"));
         auto* voice = root->findChild<QQuickItem*>("livePage");
         auto* ocr = root->findChild<QQuickItem*>("ocrPage");
         QVERIFY(voice && ocr);
         QVERIFY(QMetaObject::invokeMethod(voice, "click"));
-        QCOMPARE(root->property("page").toInt(), 0);
+        QTRY_VERIFY(root->findChild<QQuickItem*>("voiceAction"));
         QVERIFY(f.app().ocr().ocrMode());
         QVERIFY(!f.app().snapshot().visible);
         QVERIFY(QMetaObject::invokeMethod(ocr, "click"));

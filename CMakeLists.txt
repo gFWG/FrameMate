@@ -67,7 +67,6 @@ add_library(myasr_desktop STATIC
     src/resources/ThreadReturn.cpp
     src/desktop/AppComposition.cpp
     src/desktop/DesktopViewModel.cpp
-    src/desktop/HistoryView.cpp
     src/desktop/OverlayWindow.cpp
     src/desktop/OcrLayout.cpp
     src/desktop/OcrOverlayWindow.cpp
@@ -81,17 +80,13 @@ qt_add_resources(myasr_desktop desktop_qml
     PREFIX "/desktop"
     BASE src/desktop/qml
     FILES src/desktop/qml/Overlay.qml src/desktop/qml/CaptionSurface.qml
-          src/desktop/qml/SettingsEntry.qml src/desktop/qml/Settings.qml src/desktop/qml/WordTip.qml
-          src/desktop/qml/OcrSurface.qml src/desktop/qml/StyleEditor.qml src/desktop/qml/CaptionEffects.qml
-          src/desktop/qml/OverlayButtonVisual.qml
-          src/desktop/qml/PreviewBackdrop.qml src/desktop/qml/images/coast.png
-          src/desktop/qml/WorkbenchButton.qml src/desktop/qml/WorkbenchIcon.qml
-          src/desktop/qml/WorkbenchCombo.qml src/desktop/qml/WorkbenchSwitch.qml src/desktop/qml/WorkbenchNumber.qml
+          src/desktop/qml/WordTip.qml src/desktop/qml/OcrSurface.qml src/desktop/qml/CaptionEffects.qml
+          src/desktop/qml/OverlayButtonVisual.qml src/desktop/qml/WorkbenchIcon.qml
           src/desktop/qml/images/myasr.ico
 )
 qt_add_executable(MyASR WIN32 src/desktop/main.cpp src/desktop/PackageCheck.cpp src/desktop/MyASR.rc)
 add_library(myasr_runtime STATIC src/desktop/AppRuntime.cpp src/resources/Diagnostics.cpp)
-target_link_libraries(myasr_runtime PUBLIC myasr_desktop PRIVATE Qt6::Network)
+target_link_libraries(myasr_runtime PUBLIC myasr_workbench_host PRIVATE Qt6::Network)
 target_compile_options(myasr_runtime PRIVATE /utf-8 /permissive-)
 target_link_libraries(MyASR PRIVATE myasr_runtime Qt6::Network)
 target_compile_options(MyASR PRIVATE /utf-8)
@@ -99,9 +94,20 @@ set_target_properties(myasr_desktop PROPERTIES AUTOMOC ON)
 target_link_libraries(myasr_desktop PUBLIC myasr_core Qt6::Quick PRIVATE Qt6::QuickControls2 Wtsapi32 Shell32)
 target_compile_options(myasr_desktop PRIVATE /utf-8 /permissive-)
 target_compile_definitions(myasr_desktop PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
+include(cmake/Workbench.cmake)
 
 if(BUILD_TESTING)
     find_package(Qt6 REQUIRED COMPONENTS Test)
+    add_executable(workbench_profile EXCLUDE_FROM_ALL tests/desktop/WorkbenchProfile.cpp)
+    target_link_libraries(workbench_profile PRIVATE myasr_runtime Qt6::Test psapi)
+    target_compile_options(workbench_profile PRIVATE /utf-8)
+    add_dependencies(workbench_profile MyASR)
+    add_executable(workbench_vm_test tests/desktop/WorkbenchViewModelTest.cpp)
+    set_target_properties(workbench_vm_test PROPERTIES AUTOMOC ON)
+    target_link_libraries(workbench_vm_test PRIVATE myasr_workbench_host Qt6::Test)
+    target_compile_options(workbench_vm_test PRIVATE /utf-8)
+    add_test(NAME desktop.workbench_view_model COMMAND workbench_vm_test -o -,txt)
+    set_tests_properties(desktop.workbench_view_model PROPERTIES LABELS "desktop;settings" RUN_SERIAL TRUE)
     add_executable(desktop_replay tests/desktop/DesktopReplay.cpp)
     set_target_properties(desktop_replay PROPERTIES AUTOMOC ON)
     target_link_libraries(desktop_replay PRIVATE myasr_desktop Qt6::Test)
@@ -117,7 +123,7 @@ endif()
 if(BUILD_TESTING)
     add_executable(settings_transaction tests/resources/SettingsTransaction.cpp)
     set_target_properties(settings_transaction PROPERTIES AUTOMOC ON)
-    target_link_libraries(settings_transaction PRIVATE myasr_desktop Qt6::Test)
+    target_link_libraries(settings_transaction PRIVATE myasr_workbench_host Qt6::Test)
     target_compile_options(settings_transaction PRIVATE /utf-8)
     add_test(NAME settings.transaction COMMAND settings_transaction -o -,txt)
     set_tests_properties(settings.transaction PROPERTIES LABELS settings)
@@ -195,7 +201,7 @@ target_link_libraries(myasr_desktop PUBLIC myasr_net PRIVATE ntdll)
 if(BUILD_TESTING)
     add_executable(model_transaction tests/resources/ModelTransaction.cpp)
     set_target_properties(model_transaction PROPERTIES AUTOMOC ON)
-    target_link_libraries(model_transaction PRIVATE myasr_desktop Qt6::Test winmm)
+    target_link_libraries(model_transaction PRIVATE myasr_workbench_host Qt6::Test winmm)
     target_compile_options(model_transaction PRIVATE /utf-8)
     add_test(NAME models.transaction COMMAND model_transaction transactions pinsDirectories preservesForeignFile independentRemoval restartAndIntegrity resumeModelProtection settingsButtons -o -,txt)
     add_test(NAME models.recovery COMMAND model_transaction isolatesInvalidIndexRows recoveryPreservesReplacedPayload indexedReplacementIsPreserved oversizedCommitKeepsReadableIndex -o -,txt)
@@ -309,6 +315,8 @@ if(BUILD_TESTING)
     target_compile_options(app_scenarios PRIVATE /utf-8)
     add_test(NAME integration.app COMMAND app_scenarios -o -,txt)
     set_tests_properties(integration.app PROPERTIES LABELS integration RUN_SERIAL TRUE TIMEOUT 120)
+    add_test(NAME integration.workbenchLifecycle COMMAND app_scenarios workbenchLifecycle -o -,txt)
+    set_tests_properties(integration.workbenchLifecycle PROPERTIES LABELS "desktop;integration" RUN_SERIAL TRUE TIMEOUT 45)
     foreach(case IN ITEMS ocrStartup ocrExclusive)
         add_test(NAME integration.${case} COMMAND app_scenarios ${case} -o -,txt)
         set_tests_properties(integration.${case} PROPERTIES LABELS "ocr;integration" RUN_SERIAL TRUE TIMEOUT 45)

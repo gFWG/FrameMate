@@ -132,39 +132,27 @@ QString route(Route value) {
     }
     return {};
 }
-QVariantMap workbenchNotice(const SessionSnapshot& s, bool repair) {
-    const auto withSettings = [](const QString& text, const QString& action, bool error) -> QVariantMap {
-        return {{"text", text}, {"action", action}, {"page", 2}, {"error", error}};
-    };
-    if (repair)
-        return withSettings(QStringLiteral("设置文件无法读取，请检查设置并保存。"), QStringLiteral("修复设置"), true);
+QString workbenchNotice(const SessionSnapshot& s, bool repair) {
+    if (repair) return QStringLiteral("设置文件无法读取，请检查设置并保存。");
     if (s.phase == Phase::Paused) {
-        if (!s.visible) return {{"text", QStringLiteral("浮窗已隐藏，音频采集已暂停。")}};
-        if (!s.desktopAvailable) return {{"text", QStringLiteral("桌面不可用，音频采集已暂停。")}};
+        if (!s.visible) return QStringLiteral("浮窗已隐藏，音频采集已暂停。");
+        if (!s.desktopAvailable) return QStringLiteral("桌面不可用，音频采集已暂停。");
     }
-    if (showFileSizeIssue(s))
-        return withSettings(phaseStatus(s), QStringLiteral("调整断句"), true);
+    if (showFileSizeIssue(s)) return phaseStatus(s);
     if (s.phase != Phase::Waiting) return {};
     switch (s.wait) {
-    case WaitReason::Endpoint:
-        return {{"text", QStringLiteral("默认播放设备不可用，设备恢复后将继续识别。")}};
-    case WaitReason::Model:
-        return withSettings(QStringLiteral("所选模型不可用，请检查或下载模型。"), QStringLiteral("管理模型"), false);
-    case WaitReason::Credentials:
-        return withSettings(QStringLiteral("云端识别需要可用的密钥。"), QStringLiteral("检查密钥"), true);
-    case WaitReason::Configuration:
-        return withSettings(QStringLiteral("识别配置不可用，请检查设置。"), QStringLiteral("检查设置"), true);
-    case WaitReason::Network:
-        return {{"text", QStringLiteral("网络连接中断，正在自动重试。")}};
+    case WaitReason::Endpoint: return QStringLiteral("默认播放设备不可用，设备恢复后将继续识别。");
+    case WaitReason::Model: return QStringLiteral("所选模型不可用，请检查或下载模型。");
+    case WaitReason::Credentials: return QStringLiteral("云端识别需要可用的密钥。");
+    case WaitReason::Configuration: return QStringLiteral("识别配置不可用，请检查设置。");
+    case WaitReason::Network: return QStringLiteral("网络连接中断，正在自动重试。");
     case WaitReason::CloudRetryExhausted:
-        return {{"text", phaseStatus(s)}, {"error", true}};
     case WaitReason::Stream:
-        return {{"text", phaseStatus(s)}};
     case WaitReason::AccountQuota:
     case WaitReason::Proxy:
     case WaitReason::Certificate:
     case WaitReason::MediaFoundation:
-        return {{"text", phaseStatus(s)}, {"error", true}};
+        return phaseStatus(s);
     default:
         return {};
     }
@@ -225,7 +213,6 @@ void DesktopViewModel::refresh(const SessionSnapshot& s,bool settingsRepairRequi
     BOOL animation = TRUE;
     SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animation, 0);
     QVariantMap next{
-        {"hasCaption", bool(c.main)},
         {"main", c.main ? QString::fromStdString(c.main->text) : QStringLiteral("等待声音")},
         {"preview", c.preview ? QString::fromStdString(c.preview->text) : QString()},
         {"previous", c.canPrevious}, {"next", c.canNext}, {"live", c.canReturnToLive},
@@ -244,11 +231,16 @@ void DesktopViewModel::refresh(const SessionSnapshot& s,bool settingsRepairRequi
         {"processing", s.phase == Phase::Running && s.captions.processing},
         {"reducedMotion", !animation}, {"theme", QString::fromStdString(s.display.theme)},
         {"darkTheme", QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark},
-        {"history", history_}, {"notice", workbenchNotice(s, repair)}, {"canRetryRecognition", canRetryRecognition(s)}
+        {"notice", workbenchNotice(s, repair)}, {"canRetryRecognition", canRetryRecognition(s)}
     };
     if (next != view_) {
+        // A new caption alone must not invalidate the settings form.
+        static const QStringList statusKeys{"visible", "tone", "indicator", "device", "notice", "canRetryRecognition"};
+        const bool statusChanged = std::any_of(statusKeys.cbegin(), statusKeys.cend(),
+            [&](const QString& key) { return view_.value(key) != next.value(key); });
         view_ = std::move(next);
         emit changed();
+        if (statusChanged) emit workbenchStatusChanged();
     }
     if (main_ != c.main || preview_ != c.preview) {
         main_ = c.main;
@@ -261,15 +253,6 @@ void DesktopViewModel::setDictionary(DictVersion version, std::shared_ptr<const 
     dictionaryVersion_ = version;
     dictionary_ = std::move(index);
     emit wordContextChanged();
-}
-
-QVariantMap DesktopViewModel::dictionarySample() const {
-    if (!dictionary_) return {};
-    const auto* entry = dictionary_->find(QStringLiteral("夕焼け"), QStringLiteral("ユーヤケ"));
-    if (!entry) entry = dictionary_->first();
-    if (!entry) return {};
-    return {{"lemma", entry->lemma}, {"reading", entry->reading},
-            {"definition", entry->definition}, {"pos1", entry->pos1}, {"level", levelLabel(*entry)}};
 }
 
 QVariantMap DesktopViewModel::wordAt(bool preview, const QString& original, int position) const {
@@ -302,21 +285,6 @@ QVariantMap DesktopViewModel::lookup(const QString& original, const Annotation& 
         {"reading", reading}, {"definition", definition},
         {"begin16", match->begin16}, {"end16", match->end16},
         {"version", QVariant::fromValue(dictionaryVersion_.value)}};
-}
-
-QVariantMap DesktopViewModel::wordAtPoint(bool preview, const QString& original, QObject* textItem, QPointF point) {
-    if (!textItem) return {};
-    auto* quickDocument = textItem->property("textDocument").value<QQuickTextDocument*>();
-    if (!quickDocument || !quickDocument->textDocument()) return {};
-    const auto position = workbenchHit_[preview ? 1 : 0].at(*quickDocument->textDocument(), original, point);
-    return wordAt(preview, original, position);
-}
-
-QVariantMap DesktopViewModel::wordAtCursor(bool preview, const QString& original,
-                                          QQuickTextDocument* document, int position) {
-    if (!document || !document->textDocument()) return {};
-    return wordAt(preview, original,
-                  workbenchHit_[preview ? 1 : 0].atCursor(*document->textDocument(), original, position));
 }
 
 void DesktopViewModel::markLookupWords(QQuickTextDocument* document, bool preview) {

@@ -10,14 +10,14 @@ Basic.Button {
     property bool compact: false
     readonly property color contentColor: !enabled ? palette.text : highlighted ? palette.highlightedText : ink
     implicitWidth: contentItem.implicitWidth + leftPadding + rightPadding
-    implicitHeight: highlighted ? 36 : 33
+    implicitHeight: highlighted ? 36 : WorkbenchMetrics.controlHeight
     horizontalPadding: compact ? 6 : highlighted ? 21 : flat ? 8 : 12
     verticalPadding: 0
     font.pixelSize: 13
     font.weight: highlighted ? Font.DemiBold : Font.Normal
     background: Rectangle {
-        radius: 6
-        color: !button.enabled ? button.palette.alternateBase
+        radius: WorkbenchMetrics.controlRadius
+        color: !button.enabled ? (button.flat ? "transparent" : button.palette.alternateBase)
                 : button.highlighted ? (button.down ? Qt.darker(button.palette.accent, 1.14)
                 : button.hovered ? Qt.lighter(button.palette.accent, 1.09) : button.palette.accent)
                 : button.hovered || button.down ? button.palette.alternateBase

@@ -15,10 +15,13 @@ $env:CMAKE_PREFIX_PATH = 'C:/deps/Qt/6.8.3/msvc2022_64'
 $env:Path = "$env:CMAKE_PREFIX_PATH/bin;$env:Path"
 cmake --preset win-x64 -DMYASR_MECAB_ROOT=C:/deps/mecab-0.996.15-msvc-x64 -DMYASR_UNIDIC_DIRECTORY=C:/deps/unidic-lite-1.0.8/unidic_lite/dicdir
 cmake --build --preset win-debug
+cmake --build --preset win-debug --target myasr_workbench_qmllint
 ctest --preset win-debug -LE '^package$'
 ```
 
 CMake 默认下载并校验固定的 whisper.cpp 归档。若使用本地源码，可加 `-DFETCHCONTENT_SOURCE_DIR_WHISPER=C:/deps/whisper.cpp-1.9.6`，并先核对原归档摘要。源码覆盖绕过 CMake 的归档下载校验。
+
+工作台使用 [静态 QML 模块](../../../cmake/Workbench.cmake)。构建时由 Qt 生成类型信息和 QML 缓存，`myasr_workbench_qmllint` 单独检查工作台。新增组件时同步更新模块文件列表。先创建截图目录并设置 `MYASR_UI_SCREENSHOTS` 为其绝对路径，再运行 `settings.transaction` 和 `models.transaction` 可留存界面截图。`integration.workbenchLifecycle` 检查按需创建、最小化、反复关闭及配置损坏后的修复入口。性能测量步骤和结果见[工作台验证记录](workbench.md)。
 
 `ctest --preset win-debug -L core` 可单跑字幕测试，`-L session` 可单跑会话测试。设备、桌面或测试资源缺失时部分用例会跳过，检查 CTest 与 Qt Test 的跳过记录。完整运行 `local.cpu` 需要将环境变量 `MYASR_BASE_MODEL` 指向固定的 `base-q5_1` 权重，`MYASR_AUDIO_FIXTURES` 指向含六个指定 WAV 和 `reference.json` 的目录。集成测试中比较实时音频的用例还需 `MYASR_QUALITY_WAV` 指向下文同一份标注音轨。[本地夹具约定](../../../tests/local/WhisperQueue.cpp) · [集成回放](../../../tests/integration/AppScenarios.cpp)
 

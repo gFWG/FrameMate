@@ -34,7 +34,7 @@
 
 ## T3　切换模式和保存设置
 
-**起点**　[AppRuntime](../../src/desktop/AppRuntime.cpp)、[AppComposition](../../src/desktop/AppComposition.cpp)、[SettingsStore](../../src/resources/SettingsStore.cpp)、[Settings.qml](../../src/desktop/qml/Settings.qml)、[TrayIcon](../../src/desktop/TrayIcon.cpp)。
+**起点**　[AppRuntime](../../src/desktop/AppRuntime.cpp)、[AppComposition](../../src/desktop/AppComposition.cpp)、[SettingsStore](../../src/resources/SettingsStore.cpp)、[Workbench.qml](../../src/desktop/qml/workbench/Workbench.qml)、[TrayIcon](../../src/desktop/TrayIcon.cpp)。
 
 用替身捕获与推理接入互斥模式，先修正启动顺序，再接工作台切换、模式保存和全局样式。OCR 隐藏语音历史与设置，保留查词。运行 `A1、A2、A3`，重点看恢复 OCR 时音频端点和云请求均为零，以及切换不提交隐藏页草稿。
 

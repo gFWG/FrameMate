@@ -52,6 +52,7 @@ struct AppComposition::Impl {
     TrayIcon tray;
     bool waitingMode{},initialVoice{},resumeVoice{};
     std::unique_ptr<QWindow> settings;
+    std::function<std::unique_ptr<QWindow>()> settingsFactory;
     lexicon::LexiconAnalyze analyzeWords;
     std::unique_ptr<lexicon::LexiconWorker> wordWorker;
     std::shared_ptr<const lexicon::VocabularyIndex> dictionary;
@@ -103,9 +104,6 @@ struct AppComposition::Impl {
             app.dispatch(RetryDue{timer.session,timer.token});
         });
         QObject::connect(&model,&DesktopViewModel::requested,&app,[this](auto cmd){ command(cmd); });
-        QObject::connect(&model, &DesktopViewModel::historyRequested, &app, [this](quint64 id) {
-            if (!closing) app.dispatch(SelectHistory{HistoryId{id}});
-        });
         QObject::connect(&model, &DesktopViewModel::themePreviewRequested, &app, [this](const QString& theme) {
             themePreview = theme;
             applyTheme(controller.snapshot().display);
@@ -150,12 +148,12 @@ struct AppComposition::Impl {
         case DesktopViewModel::Retry: app.dispatch(RetryRecognition{}); break;
         case DesktopViewModel::Settings:
             if (!settings) {
-                auto window = std::make_unique<QQuickView>();
-                window->setTitle(QStringLiteral("MyASR 设置"));
-                window->setResizeMode(QQuickView::SizeRootObjectToView);
-                window->setSource(QUrl("qrc:/desktop/SettingsEntry.qml"));
-                window->resize(420,180);
-                settings = std::move(window);
+                if (!settingsFactory) return;
+                app.setSettingsWindow(settingsFactory());
+                if (!settings) {
+                    tray.reportWorkbenchFailure();
+                    return;
+                }
             }
             if (settings->windowStates().testFlag(Qt::WindowMinimized))
                 settings->setWindowStates(settings->windowStates() & ~Qt::WindowMinimized);
@@ -279,7 +277,6 @@ struct AppComposition::Impl {
         ocr.setAvailable(ocr.ocrMode() && state.loaded && !state.visible &&
                          state.desktopAvailable && !state.outstandingOwners && !settingsRepairRequired);
         applyTheme(state.display);
-        model.refreshHistory(controller.history());
         model.refresh(state,settingsRepairRequired);
         if (initialized) {
             overlay.setVisible(state.visible && !ocr.ocrMode() && !waitingMode);
@@ -531,6 +528,10 @@ QString AppComposition::tokenizerIssue() const { return impl_->tokenizerIssue; }
 void AppComposition::setSettingsWindow(std::unique_ptr<QWindow> window) {
     if (window) window->installEventFilter(this);
     impl_->settings = std::move(window);
+}
+void AppComposition::setSettingsFactory(std::function<std::unique_ptr<QWindow>()> factory) {
+    impl_->settings.reset();
+    impl_->settingsFactory = std::move(factory);
 }
 void AppComposition::setFinalCleanup(std::function<void()> cleanup) { impl_->finalCleanup=std::move(cleanup); }
 void AppComposition::setCanFinish(std::function<bool()> predicate) { impl_->canFinish = std::move(predicate); }

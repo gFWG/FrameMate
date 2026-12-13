@@ -47,7 +47,7 @@ AppComposition（GUI，模式和目标）
 
 ## 3. 工作台、浮窗与查词
 
-[Settings.qml](../../src/desktop/qml/Settings.qml) 提供语音字幕、窗口 OCR、语音历史和日语查词四页。浏览页面不改变识别会话。点击「开始」才切到 OCR，工作台最小化后点击目标窗口，接着直接拖框。Esc 或右键取消时不自动恢复语音。两种模式共享查词设置，分别保存排版、配色和效果。
+[Workbench.qml](../../src/desktop/qml/workbench/Workbench.qml) 提供语音字幕、窗口 OCR 和日语查词三页。语音历史只在浮窗回看。浏览页面不改变识别会话。点击「开始 OCR」才切到 OCR，工作台最小化后点击目标窗口，接着直接拖框。Esc 或右键取消时不自动恢复语音。两种模式共享查词设置，分别保存排版、配色和效果。
 
 [CaptionSurface.qml](../../src/desktop/qml/CaptionSurface.qml) 有拖动、调宽和回看逻辑。只提取可共用的词卡内容和菜单交互，OCR 不实例化这些手柄或历史区域。沿用 [OverlayWindow](../../src/desktop/OverlayWindow.cpp) 的非激活行为、延迟关闭、移入词卡和滚动。菜单项的建议见[首页](README.md)。弹出自己的菜单不应误判成切出游戏，打开工作台则按失焦处理。
 

@@ -54,10 +54,27 @@ bool nativePickerVisible(const QString& title) {
     return false;
 }
 
-bool checkDialog(QQuickItem* workbench, const char* pageName, const char* dialogName, bool nativeFile = false) {
-    auto* page = workbench->findChild<QQuickItem*>(pageName);
-    auto* dialog = workbench->findChild<QObject*>(dialogName);
-    if (!page || !dialog || !QMetaObject::invokeMethod(page, "click")) return false;
+QQuickView* workbenchWindow() {
+    for (auto* window : QGuiApplication::topLevelWindows()) {
+        auto* view = qobject_cast<QQuickView*>(window);
+        if (view && view->rootObject() && view->rootObject()->objectName() == "workbench")
+            return view;
+    }
+    return nullptr;
+}
+
+bool click(QQuickItem* root, const QString& name) {
+    QQuickItem* button = nullptr;
+    return waitUntil([&] {
+        button = root->findChild<QQuickItem*>(name);
+        return button && button->isVisible() && button->isEnabled();
+    }) && QMetaObject::invokeMethod(button, "click");
+}
+
+bool checkDictionaryDialog(QQuickItem* root, bool nativeFile) {
+    if (!click(root, "dictionaryPage")) return false;
+    QObject* dialog = nullptr;
+    if (!waitUntil([&] { return (dialog = root->findChild<QObject*>("vocabularyDialog")) != nullptr; })) return false;
     if (!QMetaObject::invokeMethod(dialog, "open")) return false;
     const auto title = dialog->property("title").toString();
     // The Windows file picker is shown asynchronously on a separate thread.
@@ -86,40 +103,32 @@ int checkPackage(AppRuntime& runtime, bool software) {
         !overlay.rootObject()->findChild<QQuickItem*>("mainPane")) return 12;
     auto* desktop = overlay.rootContext()->contextProperty("desktop").value<DesktopViewModel*>();
     if (!desktop) return 14;
-    QQuickView* settings = nullptr;
-    for (auto* window : QGuiApplication::allWindows()) {
-        auto* candidate = qobject_cast<QQuickView*>(window);
-        if (candidate && candidate->rootObject() &&
-            candidate->rootObject()->objectName() == QStringLiteral("workbench")) {
-            settings = candidate;
-            break;
-        }
-    }
-    if (!settings || settings->isVisible()) return 15;
+    if (workbenchWindow()) return 15;
+    desktop->command(DesktopViewModel::Settings);
+    auto* settings = workbenchWindow();
+    if (!settings) return 21;
     bool settingsRendered = false;
     QObject::connect(settings, &QQuickWindow::frameSwapped, &connections,
                      [&] { settingsRendered = true; }, Qt::QueuedConnection);
-    desktop->command(DesktopViewModel::Settings);
+    settings->update();
     if (!waitUntil([&] { return settingsRendered && settings->isExposed(); })) return 21;
-    auto* recognition = settings->rootObject()->findChild<QQuickItem*>("recognitionPage");
-    if (!recognition || !QMetaObject::invokeMethod(recognition, "click")) return 25;
-    const auto* download = settings->rootObject()->findChild<QQuickItem*>("downloadModel");
+    auto* root = settings->rootObject();
+    if (!root->findChild<QQuickItem*>("display.historyLimit")) return 25;
+    const auto* download = root->findChild<QQuickItem*>("downloadModel");
     if (!download) return 22;
     if (!download->isVisible()) return 23;
     if (!download->isEnabled()) return 24;
-    for (const auto* field : {"display.foreground", "display.background", "ocr.foreground"}) {
-        auto* root = settings->rootObject();
-        auto* tab = root->findChild<QQuickItem*>(QByteArray(field).startsWith("ocr.") ? "ocrPage" : "livePage");
-        if (!tab || !QMetaObject::invokeMethod(tab, "click")) return 26;
-        const auto key = QString::fromLatin1(field);
-        auto* button = root->findChild<QQuickItem*>(key);
-        auto* dialog = root->findChild<QObject*>(key + "Dialog");
-        if (!button || !dialog || !QMetaObject::invokeMethod(button, "click") ||
-            !waitUntil([&] { return dialog->property("visible").toBool(); }) ||
-            !QMetaObject::invokeMethod(dialog, "reject") ||
-            !waitUntil([&] { return !dialog->property("visible").toBool(); })) return 26;
-    }
-    if (!checkDialog(settings->rootObject(), "dictionaryPage", "vocabularyDialog", !software)) return 27;
+    const auto checkColor = [&](const QString& field) {
+        if (!click(root, field)) return false;
+        auto* dialog = root->findChild<QObject*>(field + "Dialog");
+        return dialog && waitUntil([&] { return dialog->property("visible").toBool(); }) &&
+            QMetaObject::invokeMethod(dialog, "reject") &&
+            waitUntil([&] { return !dialog->property("visible").toBool(); });
+    };
+    if (!click(root, "colorSection") || !checkColor("display.foreground") ||
+        !checkColor("display.background") || !click(root, "ocrPage") ||
+        !click(root, "colorSection") || !checkColor("ocr.foreground")) return 26;
+    if (!checkDictionaryDialog(root, !software)) return 27;
     const auto* network = QNetworkInformation::instance();
     if (!network || network->backendName() != QStringLiteral("networklistmanager")) return 16;
     const QDir app(QCoreApplication::applicationDirPath());

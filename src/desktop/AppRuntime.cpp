@@ -1,6 +1,7 @@
 #include "desktop/AppRuntime.h"
 #include "desktop/DesktopViewModel.h"
 #include "desktop/OcrController.h"
+#include "desktop/WorkbenchWindow.h"
 #include <QDir>
 #include <QNetworkInformation>
 
@@ -40,7 +41,8 @@ bool AppRuntime::start() {
     // No endpoint or cloud preparation before both file and session receipts.
     composition_.deferVoice();
     auto& ocr=composition_.ocr();
-    if(!composition_.start(false) || !settings_.installForm(models_.get(),&ocr)) return false;
+    if(!composition_.start(false)) return false;
+    installWorkbench(composition_, settings_, models_.get(), &ocr);
     started_=true;
     QObject::connect(&ocr,&OcrController::modeChanged,&settings_,[this](bool enabled){
         settings_.saveMode(enabled ? "ocr" : "voice");

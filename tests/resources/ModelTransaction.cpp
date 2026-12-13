@@ -1,5 +1,9 @@
 #include "resources/ModelStore.h"
+#include "ModelStream.h"
 #include "resources/SettingsStore.h"
+#include "desktop/DesktopViewModel.h"
+#include "desktop/WorkbenchWindow.h"
+#include <QDir>
 #include <QQuickItem>
 #include <QProcess>
 #include <QJsonObject>
@@ -14,45 +18,18 @@
 
 using namespace myasr;
 using namespace resources;
-class Stream final : public net::Transport {
-public:
-    QByteArray payload = "abc";
-    std::atomic_bool hold{}, delayRelease{}, awaitingRelease{}, holdEof{}, waitingAtEof{};
-    QString sourcePath;
-    std::unique_ptr<QFile> source;
-    net::Sink sink;
-    net::Transfer serial{};
-    qsizetype offset{};
-    net::Transfer start(net::Request request, net::Sink next) override {
-        if (!std::holds_alternative<net::Download>(request)) return 0;
-        sink = std::move(next);
-        if(!sourcePath.isEmpty()) {
-            source=std::make_unique<QFile>(sourcePath);
-            if(!source->open(QIODevice::ReadOnly)) return 0;
-        }
-        offset = 0;
-        sink(++serial,{net::Stage::Sent});
-        return serial;
+
+static QQuickView* openWorkbench(desktop::AppComposition& app) {
+    app.desktop().command(desktop::DesktopViewModel::Settings);
+    for (auto* window : QGuiApplication::topLevelWindows()) {
+        auto* view = qobject_cast<QQuickView*>(window);
+        if (view && view->rootObject() && view->rootObject()->objectName() == "workbench")
+            return view;
     }
-    void headers(net::Transfer id) override {
-        sink(id,{net::Stage::Headers,0,200});
-    }
-    void read(net::Transfer id) override {
-        if (hold) return;
-        auto chunk = source ? source->read(65536) : payload.mid(offset, 65536);
-        if(chunk.isEmpty() && holdEof) { waitingAtEof=true; return; }
-        offset += chunk.size();
-        net::Event event{net::Stage::Data};
-        event.data.assign(chunk.begin(),chunk.end());
-        sink(id,std::move(event));
-    }
-    void cancel(net::Transfer id) override {
-        source.reset();
-        if(delayRelease) awaitingRelease=true;
-        else sink(id,{net::Stage::Released});
-    }
-    void write(net::Transfer,net::Buffer,net::Lane) override { QFAIL("unexpected upload"); }
-};
+    return nullptr;
+}
+
+using Stream = myasr::test::ModelStream;
 class ModelTransaction : public QObject {
     Q_OBJECT
 private slots:
@@ -607,7 +584,8 @@ private slots:
         SettingsStore settings(app,user.filePath("settings.json"));
         app.setModelStore(&models);
         app.dispatch(core::Visibility{false});
-        QVERIFY(app.start(false) && settings.installForm(&models));
+        QVERIFY(app.start(false));
+        desktop::installWorkbench(app, settings, &models, &app.ocr());
         auto stop=qScopeGuard([&]{
             app.dispatch(core::Exit{});
             QElapsedTimer t;
@@ -616,21 +594,11 @@ private slots:
         });
         settings.load();
         QTRY_VERIFY(settings.ready() && models.ready());
-        QQuickView* form=nullptr;
-        for(auto* window:QGuiApplication::allWindows()) {
-            auto* candidate=qobject_cast<QQuickView*>(window);
-            if(candidate && candidate->rootObject() && candidate->rootObject()->objectName()=="workbench") {
-                form=candidate;
-                break;
-            }
-        }
+        auto* form = openWorkbench(app);
         QVERIFY(form);
-        form->show();
         QTRY_VERIFY(form->isExposed());
-        auto recognition=form->rootObject()->findChild<QQuickItem*>("recognitionPage");
-        QVERIFY(recognition && QMetaObject::invokeMethod(recognition,"click"));
         auto download=form->rootObject()->findChild<QQuickItem*>("downloadModel");
-        QVERIFY(download && download->isEnabled());
+        QVERIFY(download && download->isVisible() && download->isEnabled());
         QTest::mouseClick(form,Qt::LeftButton,{},download->mapToScene(download->boundingRect().center()).toPoint());
         QTRY_VERIFY_WITH_TIMEOUT(models.installed("base-q5_1"),30000);
         form->hide();
@@ -711,22 +679,13 @@ private slots:
         SettingsStore settings(app,user.filePath("settings.json"));
         QTest::failOnWarning(QRegularExpression(".*"));
         app.setModelStore(&models);
-        QVERIFY(settings.installForm(&models));
+        desktop::installWorkbench(app, settings, &models, &app.ocr());
         settings.load();
         QTRY_VERIFY(settings.ready() && models.ready());
-        QQuickView* form=nullptr;
-        for(auto* window:QGuiApplication::allWindows()) {
-            auto* candidate=qobject_cast<QQuickView*>(window);
-            if(candidate && candidate->rootObject() && candidate->rootObject()->objectName()=="workbench") {
-                form=candidate;
-                break;
-            }
-        }
+        auto* form = openWorkbench(app);
         QVERIFY(form);
-        form->show();
         QTRY_VERIFY(form->isExposed());
         auto button=[&](const char* name){return form->rootObject()->findChild<QQuickItem*>(name);};
-        QVERIFY(button("recognitionPage") && QMetaObject::invokeMethod(button("recognitionPage"),"click"));
         auto download=button("downloadModel"), cancel=button("cancelModel"), remove=button("deleteModel");
         QVERIFY(download && cancel && remove);
         auto click=[&](QQuickItem* item){
@@ -737,7 +696,7 @@ private slots:
         QTRY_VERIFY(app.snapshot().wait==core::WaitReason::Model);
         stream.hold=true;
         click(download);
-        QTRY_VERIFY(cancel->isEnabled());
+        QTRY_VERIFY(cancel->isVisible() && cancel->isEnabled());
         click(cancel);
         QTRY_VERIFY(!models.pending());
         QVERIFY(!models.installed(spec.id));
@@ -746,10 +705,16 @@ private slots:
         QTRY_VERIFY(models.installed(spec.id));
         QTRY_VERIFY(app.snapshot().wait==core::WaitReason::Model);
         QVERIFY(!remove->isEnabled());
+        const auto screenshots = qEnvironmentVariable("MYASR_UI_SCREENSHOTS");
+        if (!screenshots.isEmpty()) {
+            QVERIFY(QDir().mkpath(screenshots));
+            QTest::qWait(120);
+            QVERIFY(form->grabWindow().save(QDir(screenshots).filePath("installed.png")));
+        }
         settings.submit({{"recognition.route","cloudFile"}},core::KeyEdit::Keep,{});
         QTRY_COMPARE(app.snapshot().route,core::Route::CloudFile);
-        QVERIFY(QMetaObject::invokeMethod(form->rootObject(),"edit",Q_ARG(QVariant,"recognition.route"),
-                                          Q_ARG(QVariant,"local")));
+        auto* vm = form->rootObject()->property("vm").value<QObject*>();
+        QVERIFY(vm && vm->setProperty("route", QStringLiteral("local")));
         QTRY_VERIFY(remove->isVisible() && remove->isEnabled());
         click(remove);
         QTRY_VERIFY(!models.pending());

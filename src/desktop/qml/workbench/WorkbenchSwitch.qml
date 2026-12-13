@@ -7,7 +7,7 @@ Basic.Switch {
     spacing: 10
     implicitHeight: 26
     implicitWidth: indicator.width + (text ? contentItem.implicitWidth + spacing : 0)
-    font.pixelSize: 13
+    font.pixelSize: WorkbenchMetrics.textSize
     indicator: Rectangle {
         implicitWidth: 34
         implicitHeight: 19
