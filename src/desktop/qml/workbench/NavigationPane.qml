@@ -20,7 +20,7 @@ GridLayout {
         readonly property bool current: root.vm.page === pageIndex
         readonly property color tint: current ? WorkbenchTheme.accentInk : WorkbenchTheme.ink
         Layout.fillWidth: !root.compact
-        Layout.preferredHeight: root.compact ? 33 : 39
+        Layout.preferredHeight: root.compact ? WorkbenchMetrics.controlHeight : WorkbenchMetrics.navigationHeight
         flat: true
         leftPadding: root.compact ? 8 : 12
         rightPadding: 10
@@ -46,7 +46,7 @@ GridLayout {
             Basic.Label {
                 text: tab.text
                 color: tab.tint
-                font.pixelSize: root.compact ? 13 : WorkbenchMetrics.textSize
+                font.pixelSize: root.compact ? WorkbenchMetrics.controlTextSize : WorkbenchMetrics.textSize
                 font.weight: tab.current ? Font.DemiBold : Font.Normal
                 Layout.fillWidth: !root.compact
             }
@@ -100,26 +100,26 @@ GridLayout {
     Basic.Button {
         id: themeButton
         Layout.fillWidth: !root.compact
-        Layout.preferredWidth: root.compact ? 36 : -1
-        Layout.preferredHeight: root.compact ? 33 : 38
+        Layout.preferredWidth: root.compact ? WorkbenchMetrics.controlHeight : -1
+        Layout.preferredHeight: root.compact ? WorkbenchMetrics.controlHeight : WorkbenchMetrics.navigationHeight
         objectName: "themeChoice"
         Accessible.name: "界面主题"
         flat: true
-        enabled: root.vm.ready && !root.vm.saving
+        enabled: root.vm.ready && !root.vm.needsRepair
         background: Rectangle {
-            radius: 5
+            radius: WorkbenchMetrics.controlRadius
             color: themeButton.hovered || themeButton.down ? themeButton.palette.alternateBase : "transparent"
             border.width: themeButton.visualFocus ? 1 : 0
             border.color: WorkbenchTheme.accent
         }
-        horizontalPadding: root.compact ? 8 : 12
+        horizontalPadding: root.compact ? 6 : 12
         contentItem: RowLayout {
             spacing: 11
             WorkbenchIcon {
                 name: root.vm.theme === "light" ? "sun" : root.vm.theme === "dark" ? "moon" : "monitor"
                 color: WorkbenchTheme.ink
             }
-            Basic.Label { visible: !root.compact; text: root.vm.theme === "light" ? "浅色" : root.vm.theme === "dark" ? "深色" : "跟随系统"; color: WorkbenchTheme.ink; font.pixelSize: 13; Layout.fillWidth: true }
+            Basic.Label { visible: !root.compact; text: root.vm.theme === "light" ? "浅色" : root.vm.theme === "dark" ? "深色" : "跟随系统"; color: WorkbenchTheme.ink; font.pixelSize: WorkbenchMetrics.controlTextSize; Layout.fillWidth: true }
         }
         onClicked: themeMenu.open()
         Basic.Menu {
@@ -134,9 +134,10 @@ GridLayout {
                 id: option
                 required property string mode
                 checkable: true
+                autoExclusive: true
                 checked: root.vm.theme === mode
                 onTriggered: root.vm.theme = option.mode
-                implicitHeight: 34
+                implicitHeight: WorkbenchMetrics.menuRowHeight
                 indicator: null
                 leftPadding: 10
                 rightPadding: 10
@@ -149,7 +150,7 @@ GridLayout {
                         Layout.fillWidth: true
                         color: option.highlighted || option.hovered ? themeButton.palette.highlightedText : WorkbenchTheme.ink
                         text: option.text
-                        font.pixelSize: 13
+                        font.pixelSize: WorkbenchMetrics.controlTextSize
                     }
                     WorkbenchIcon {
                         visible: option.checked

@@ -6,7 +6,8 @@ set(workbench_qml
     Workbench.qml WorkbenchMetrics.qml WorkbenchTheme.qml NavigationPane.qml
     VoicePage.qml OcrPage.qml DictionaryPage.qml StyleEditor.qml ColorField.qml
     SettingsGroup.qml SettingsRow.qml SettingsExpander.qml PageHeading.qml SaveBar.qml
-    WorkbenchHeading.qml WorkbenchButton.qml WorkbenchCombo.qml WorkbenchNumber.qml WorkbenchSwitch.qml)
+    WorkbenchHeading.qml WorkbenchButton.qml WorkbenchCombo.qml WorkbenchNumber.qml WorkbenchSwitch.qml
+    WorkbenchFieldFrame.qml WorkbenchTextField.qml WorkbenchSummary.qml)
 list(TRANSFORM workbench_qml PREPEND "src/desktop/qml/workbench/")
 list(APPEND workbench_qml src/desktop/qml/WorkbenchIcon.qml)
 foreach(path IN LISTS workbench_qml)

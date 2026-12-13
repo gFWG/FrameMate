@@ -40,6 +40,7 @@ public:
     QVariantMap values() const;
     QVariantMap options() const;
     void saveGeometry(const Geometry&);
+    void saveTheme(QString theme);
     Q_INVOKABLE void saveMode(QString mode);
     void submit(QVariantMap changes, KeyEdit, QString key, bool repair=false);
     Q_INVOKABLE void save(QVariantMap changes, QString intent, QString key, bool repair);
@@ -49,6 +50,7 @@ signals:
     void aboutToBeDestroyed();
     void changed();
     void saved();
+    void themeSaveFinished(bool success);
 private:
     struct Impl;
     std::unique_ptr<Impl> d;

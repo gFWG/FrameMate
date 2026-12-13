@@ -31,9 +31,8 @@ Basic.SpinBox {
     property string unit: "pt"
     property int factor: 1
     Layout.fillWidth: false
-    Layout.minimumWidth: 74
-    Layout.preferredWidth: 92
-    implicitWidth: 87
+    Layout.minimumWidth: WorkbenchMetrics.numberWidth
+    implicitWidth: WorkbenchMetrics.numberWidth
     implicitHeight: WorkbenchMetrics.controlHeight
     editable: true
     from: 8
@@ -41,7 +40,8 @@ Basic.SpinBox {
     value: Math.round(currentValue * factor)
     stepSize: factor === 1 ? 1 : 5
     Accessible.name: label
-    leftPadding: 8
+    hoverEnabled: true
+    leftPadding: WorkbenchMetrics.fieldPadding
     rightPadding: 26
     topPadding: 0
     bottomPadding: 0
@@ -57,8 +57,8 @@ Basic.SpinBox {
     onValueModified: fieldControl.edited(value / factor)
     contentItem: TextInput {
         text: fieldControl.displayText
-        font.pixelSize: 13
-        color: WorkbenchTheme.ink
+        font.pixelSize: WorkbenchMetrics.controlTextSize
+        color: fieldControl.enabled ? WorkbenchTheme.ink : WorkbenchTheme.disabledInk
         selectionColor: WorkbenchTheme.accent
         selectedTextColor: WorkbenchTheme.selectedText
         verticalAlignment: Text.AlignVCenter
@@ -69,14 +69,12 @@ Basic.SpinBox {
     }
     up.indicator: Arrow { control: fieldControl; increment: true }
     down.indicator: Arrow { control: fieldControl; increment: false }
-    background: Rectangle {
-        radius: 5
-        color: WorkbenchTheme.surface
-        border.color: fieldControl.activeFocus ? WorkbenchTheme.accent : WorkbenchTheme.line
+    background: WorkbenchFieldFrame {
+        emphasized: fieldControl.hovered || fieldControl.activeFocus
         Label {
-            anchors { right: parent.right; rightMargin: 9; verticalCenter: parent.verticalCenter }
+            anchors { right: parent.right; rightMargin: WorkbenchMetrics.fieldPadding; verticalCenter: parent.verticalCenter }
             visible: !fieldControl.hovered && !fieldControl.activeFocus
-            text: fieldControl.unit; color: WorkbenchTheme.muted; font.pixelSize: 12
+            text: fieldControl.unit; color: WorkbenchTheme.muted; font.pixelSize: WorkbenchMetrics.hintSize
         }
     }
 }

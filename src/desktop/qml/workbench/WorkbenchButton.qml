@@ -8,12 +8,15 @@ Basic.Button {
     property color ink: flat ? WorkbenchTheme.accentInk : palette.text
     property int iconSize: 16
     property bool compact: false
+    property bool pageAction: false
+    property bool large: highlighted || pageAction
     readonly property color contentColor: !enabled ? palette.text : highlighted ? palette.highlightedText : ink
-    implicitWidth: contentItem.implicitWidth + leftPadding + rightPadding
-    implicitHeight: highlighted ? 36 : WorkbenchMetrics.controlHeight
-    horizontalPadding: compact ? 6 : highlighted ? 21 : flat ? 8 : 12
+    implicitWidth: Math.max(pageAction ? WorkbenchMetrics.pageActionWidth : large ? WorkbenchMetrics.actionMinimumWidth : 0,
+                           contentItem.implicitWidth + leftPadding + rightPadding)
+    implicitHeight: large ? WorkbenchMetrics.actionHeight : WorkbenchMetrics.controlHeight
+    horizontalPadding: compact ? 6 : pageAction ? 12 : large ? 21 : flat ? 8 : 12
     verticalPadding: 0
-    font.pixelSize: 13
+    font.pixelSize: WorkbenchMetrics.controlTextSize
     font.weight: highlighted ? Font.DemiBold : Font.Normal
     background: Rectangle {
         radius: WorkbenchMetrics.controlRadius
@@ -25,9 +28,15 @@ Basic.Button {
         border.width: button.visualFocus || !(button.flat || button.highlighted) ? 1 : 0
         border.color: button.visualFocus ? button.contentColor : button.palette.mid
     }
-    contentItem: RowLayout {
-        spacing: 7
-        WorkbenchIcon { visible: !!button.glyph; name: button.glyph; size: button.iconSize; color: button.contentColor }
-        Text { text: button.text; color: button.contentColor; font: button.font; verticalAlignment: Text.AlignVCenter }
+    contentItem: Item {
+        implicitWidth: caption.implicitWidth
+        implicitHeight: caption.implicitHeight
+        RowLayout {
+            id: caption
+            anchors.centerIn: parent
+            spacing: 7
+            WorkbenchIcon { visible: !!button.glyph; name: button.glyph; size: button.iconSize; color: button.contentColor }
+            Text { text: button.text; color: button.contentColor; font: button.font }
+        }
     }
 }

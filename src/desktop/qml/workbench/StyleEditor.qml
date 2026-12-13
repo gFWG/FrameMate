@@ -22,7 +22,6 @@ ColumnLayout {
             flat: true
             glyph: "rotate-ccw"
             iconSize: 14
-            implicitHeight: 25
             onClicked: editor.vm.restoreStyle()
         }
     }
@@ -42,7 +41,6 @@ ColumnLayout {
                     WorkbenchCombo {
                         objectName: "fontFamily"
                         Accessible.name: "字体"
-                        Layout.preferredWidth: 192
                         model: editor.vm.fonts
                         currentIndex: editor.vm.fonts.indexOf(editor.vm.fontFamily)
                         displayText: currentText + (currentText === "Yu Gothic UI" ? " · 默认" : "")
@@ -55,7 +53,6 @@ ColumnLayout {
                     WorkbenchCombo {
                         objectName: "fontWeight"
                         Accessible.name: "字重"
-                        Layout.preferredWidth: 124
                         model: ["常规", "中等", "半粗", "粗体"]
                         currentIndex: (editor.vm.fontWeight - 400) / 100
                         onActivated: editor.vm.fontWeight = 400 + currentIndex * 100
@@ -132,45 +129,51 @@ ColumnLayout {
                     visible: editor.voice
                     nested: true
                     title: "背景不透明度"
-                    Slider {
-                        id: opacitySlider
-                        objectName: "opacitySlider"
-                        Accessible.name: "背景不透明度"
-                        Layout.preferredWidth: 165
-                        Layout.minimumWidth: 80
-                        stepSize: 0.01
-                        value: editor.vm.backgroundOpacity
-                        onMoved: editor.vm.backgroundOpacity = Math.round(value * 100) / 100
-                        background: Rectangle {
-                            x: opacitySlider.leftPadding
-                            y: (opacitySlider.height - height) / 2
-                            width: opacitySlider.availableWidth
-                            height: 4
-                            radius: 2
-                            color: WorkbenchTheme.line
-                            Rectangle {
-                                width: opacitySlider.visualPosition * parent.width
-                                height: parent.height
+                    RowLayout {
+                        Layout.preferredWidth: WorkbenchMetrics.fieldWidth
+                        Layout.minimumWidth: WorkbenchMetrics.fieldMinimumWidth
+                        spacing: WorkbenchMetrics.gap
+                        Slider {
+                            id: opacitySlider
+                            objectName: "opacitySlider"
+                            Accessible.name: "背景不透明度"
+                            Layout.fillWidth: true
+                            implicitHeight: WorkbenchMetrics.controlHeight
+                            stepSize: 0.01
+                            value: editor.vm.backgroundOpacity
+                            onMoved: editor.vm.backgroundOpacity = Math.round(value * 100) / 100
+                            background: Rectangle {
+                                x: opacitySlider.leftPadding
+                                y: (opacitySlider.height - height) / 2
+                                width: opacitySlider.availableWidth
+                                height: 4
                                 radius: 2
-                                color: WorkbenchTheme.accent
+                                color: WorkbenchTheme.line
+                                Rectangle {
+                                    width: opacitySlider.visualPosition * parent.width
+                                    height: parent.height
+                                    radius: 2
+                                    color: WorkbenchTheme.accent
+                                }
+                            }
+                            handle: Rectangle {
+                                implicitWidth: WorkbenchMetrics.sliderThumbSize
+                                implicitHeight: implicitWidth
+                                x: opacitySlider.leftPadding + opacitySlider.visualPosition * (opacitySlider.availableWidth - width)
+                                y: (opacitySlider.height - height) / 2
+                                radius: width / 2
+                                color: WorkbenchTheme.surface
+                                border.width: opacitySlider.visualFocus || opacitySlider.pressed ? 6 : 4
+                                border.color: WorkbenchTheme.accent
                             }
                         }
-                        handle: Rectangle {
-                            implicitWidth: 18
-                            implicitHeight: 18
-                            x: opacitySlider.leftPadding + opacitySlider.visualPosition * (opacitySlider.availableWidth - width)
-                            y: (opacitySlider.height - height) / 2
-                            radius: 9
-                            color: WorkbenchTheme.surface
-                            border.width: opacitySlider.visualFocus || opacitySlider.pressed ? 6 : 4
-                            border.color: WorkbenchTheme.accent
+                        Label {
+                            Layout.preferredWidth: 40
+                            horizontalAlignment: Text.AlignRight
+                            text: Math.round(opacitySlider.value * 100) + "%"
+                            color: WorkbenchTheme.ink
+                            font.pixelSize: WorkbenchMetrics.controlTextSize
                         }
-                    }
-                    Label {
-                        Layout.preferredWidth: 40
-                        horizontalAlignment: Text.AlignRight
-                        text: Math.round(opacitySlider.value * 100) + "%"
-                        color: WorkbenchTheme.ink
                     }
                 }
             }

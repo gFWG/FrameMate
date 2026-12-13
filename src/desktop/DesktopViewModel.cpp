@@ -38,7 +38,7 @@ class LookupUnderlines final : public QSyntaxHighlighter {
 public:
     using QSyntaxHighlighter::QSyntaxHighlighter;
 
-    void update(const CaptionLine* line, bool showUnderline) {
+    void update(const CaptionLine* line, bool showUnderline, const QColor& background) {
         const auto oldSpans = spans_;
         spans_.clear();
         if (showUnderline && line && line->annotation && !line->annotation->spans.empty()) {
@@ -60,7 +60,10 @@ public:
                 spans_.emplace_back(begin, documentOffset(word.end16));
             }
         }
-        if (oldSpans != spans_) rehighlight();
+        const auto color = qGray(background.rgb()) < 140 ? QColor(0xff, 0xd1, 0x66) : QColor(0x92, 0x52, 0x10);
+        const bool recolor = !spans_.empty() && color_ != color;
+        color_ = color;
+        if (oldSpans != spans_ || recolor) rehighlight();
     }
 
 protected:
@@ -70,7 +73,7 @@ protected:
         auto word = std::lower_bound(spans_.begin(), spans_.end(), start,
             [](const auto& range, int position) { return range.second <= position; });
         QTextCharFormat underline;
-        underline.setUnderlineColor(QColor("#ffd166"));
+        underline.setUnderlineColor(color_);
         underline.setUnderlineStyle(QTextCharFormat::DotLine);
         for (; word != spans_.end() && word->first < end; ++word) {
             const int first = std::max(start, word->first);
@@ -79,6 +82,7 @@ protected:
     }
 
 private:
+    QColor color_;
     std::vector<std::pair<int, int>> spans_;
 };
 
@@ -134,19 +138,19 @@ QString route(Route value) {
     return {};
 }
 QString workbenchNotice(const SessionSnapshot& s, bool repair) {
-    if (repair) return QStringLiteral("设置文件无法读取，请检查设置并保存。");
+    if (repair) return QStringLiteral("请修复设置文件");
     if (s.phase == Phase::Paused) {
-        if (!s.visible) return QStringLiteral("浮窗已隐藏，音频采集已暂停。");
-        if (!s.desktopAvailable) return QStringLiteral("桌面不可用，音频采集已暂停。");
+        if (!s.visible) return QStringLiteral("浮窗已隐藏，采集暂停");
+        if (!s.desktopAvailable) return QStringLiteral("桌面不可用，采集暂停");
     }
     if (showFileSizeIssue(s)) return phaseStatus(s);
     if (s.phase != Phase::Waiting) return {};
     switch (s.wait) {
-    case WaitReason::Endpoint: return QStringLiteral("默认播放设备不可用，设备恢复后将继续识别。");
-    case WaitReason::Model: return QStringLiteral("所选模型不可用，请检查或下载模型。");
-    case WaitReason::Credentials: return QStringLiteral("云端识别需要可用的密钥。");
-    case WaitReason::Configuration: return QStringLiteral("识别配置不可用，请检查设置。");
-    case WaitReason::Network: return QStringLiteral("网络连接中断，正在自动重试。");
+    case WaitReason::Endpoint: return QStringLiteral("等待默认播放设备恢复");
+    case WaitReason::Model: return QStringLiteral("请检查或下载模型");
+    case WaitReason::Credentials: return QStringLiteral("请配置有效密钥");
+    case WaitReason::Configuration: return QStringLiteral("请检查识别设置");
+    case WaitReason::Network: return QStringLiteral("网络中断，正在重试");
     case WaitReason::CloudRetryExhausted:
     case WaitReason::Stream:
     case WaitReason::AccountQuota:
@@ -295,7 +299,8 @@ void DesktopViewModel::markLookupWords(QQuickTextDocument* document, bool previe
         const auto& line = preview ? preview_ : main_;
         const bool annotated = dictionary_ && line && !line->draft && line->annotation
                                && line->annotation->version == dictionaryVersion_;
-        marks->update(annotated ? &*line : nullptr, view_.value("lookupUnderline", true).toBool());
+        marks->update(annotated ? &*line : nullptr, view_.value("lookupUnderline", true).toBool(),
+                      view_.value("background").value<QColor>());
     };
     connect(this, &DesktopViewModel::wordContextChanged, marks, update);
     connect(this, &DesktopViewModel::changed, marks, update);

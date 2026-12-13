@@ -12,7 +12,7 @@ namespace {
 std::unique_ptr<QWindow> createWorkbench(AppComposition& app, resources::SettingsStore& store,
                                          resources::ModelStore* models, OcrController* ocr) {
     auto window = std::make_unique<QQuickView>();
-    window->setTitle(QStringLiteral("FrameMate 工作台"));
+    window->setTitle(QStringLiteral("FrameMate"));
     window->setResizeMode(QQuickView::SizeRootObjectToView);
     auto* vm = new WorkbenchViewModel(app, store, models, ocr, window.get());
     window->setInitialProperties({{"vm", QVariant::fromValue(vm)}});
@@ -23,7 +23,7 @@ std::unique_ptr<QWindow> createWorkbench(AppComposition& app, resources::Setting
     }
 
     // Closing hides the shell and releases its Loader. Minimizing for OCR
-    // keeps the active form and all pending edits, including the theme.
+    // keeps the active form and its pending edits.
     QObject::connect(window.get(), &QWindow::visibleChanged, vm, &WorkbenchViewModel::setActive);
     QObject::connect(window.get(), &QWindow::windowStateChanged, vm, [vm](Qt::WindowState state) {
         vm->setMinimized(state == Qt::WindowMinimized);

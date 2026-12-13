@@ -12,7 +12,7 @@ try {
     if (!$process.WaitForExit(35000)) {
         $process.Kill()
         $process.WaitForExit()
-        throw 'MyASR package check exceeded 35 seconds.'
+        throw 'FrameMate package check exceeded 35 seconds.'
     }
     exit $process.ExitCode
 } finally {

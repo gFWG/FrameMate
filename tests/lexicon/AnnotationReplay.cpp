@@ -580,16 +580,20 @@ private slots:
         QVERIFY((*definitionLabel)->property("lineCount").toInt() > 1);
         QCOMPARE(tip().value("begin16").toInt(), 3);
         const auto* marked = main->property("textDocument").value<QQuickTextDocument*>()->textDocument();
-        const auto hasMark = [&](int position) {
+        const auto markColor = [&](int position) {
             const auto block = marked->findBlock(position);
             const auto offset = position - block.position();
             for (const auto& range : block.layout()->formats())
                 if (offset >= range.start && offset < range.start + range.length &&
-                    range.format.underlineStyle() == QTextCharFormat::DotLine) return true;
-            return false;
+                    range.format.underlineStyle() == QTextCharFormat::DotLine) return range.format.underlineColor();
+            return QColor{};
         };
+        const auto hasMark = [&](int position) { return markColor(position).isValid(); };
         QTRY_VERIFY(hasMark(3) && hasMark(5) && hasMark(7));
         QVERIFY(!hasMark(2) && !hasMark(4));
+        QCOMPARE(markColor(3), QColor("#ffd166"));
+        settings.submit({{"display.foreground", "#201C20"}, {"display.background", "#FFFFFF"}}, KeyEdit::Keep, {});
+        QTRY_COMPARE(markColor(3), QColor("#925210"));
         settings.submit({{"display.lookupUnderline", false}}, KeyEdit::Keep, {});
         QTRY_VERIFY(!app.snapshot().display.lookupUnderline);
         QTRY_VERIFY(!hasMark(3) && !hasMark(5) && !hasMark(7));

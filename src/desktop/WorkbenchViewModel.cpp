@@ -46,6 +46,14 @@ WorkbenchViewModel::WorkbenchViewModel(AppComposition& app, resources::SettingsS
         if (active_ && !minimized_) refreshStore();
     });
     connect(&store_, &resources::SettingsStore::saved, this, &WorkbenchViewModel::commit);
+    connect(&store_, &resources::SettingsStore::themeSaveFinished, this, [this](bool success) {
+        if (success) {
+            themeOverride_ = false;
+            desktop_.previewTheme({});
+        } else {
+            publish(themeProblem_, QStringLiteral("主题未记住，请重新选择"), &WorkbenchViewModel::themeProblemChanged);
+        }
+    });
     connect(&desktop_, &DesktopViewModel::workbenchStatusChanged, this, [this] {
         if (active_ && !minimized_) refreshVoice();
     });
@@ -81,7 +89,6 @@ void WorkbenchViewModel::setActive(bool active) {
     if (!active) {
         // Unload all controls before discarding their draft and staged password.
         emit activeChanged();
-        desktop_.previewTheme({});
         discardDraft();
         return;
     }
@@ -101,7 +108,6 @@ void WorkbenchViewModel::setMinimized(bool minimized) {
 
 void WorkbenchViewModel::refreshRuntime() {
     refreshStore(true);
-    refreshScheme();
     refreshOcr();
     refreshVoice();
     refreshModels();
@@ -128,6 +134,11 @@ void WorkbenchViewModel::refreshStore(bool force) {
     if (force || firstReady || receipt) {
         publish(hasKey_, store_.hasKey(), &WorkbenchViewModel::hasKeyChanged);
     }
+    if (force || firstReady) {
+        if (!themeOverride_)
+            publish(theme_, store_.values().value("display.theme").toString(), &WorkbenchViewModel::themeChanged);
+        refreshScheme();
+    }
     publish(problem_, saving_ ? QString{} : store_.problem(), &WorkbenchViewModel::problemChanged);
     publish(dictionaryMessage_, store_.dictionaryMessage(), &WorkbenchViewModel::dictionaryMessageChanged);
     if (submitting_ && !saving_) {
@@ -150,9 +161,6 @@ void WorkbenchViewModel::refreshVoice() {
     publish(device_, state.value("device").toString(), &WorkbenchViewModel::deviceChanged);
     publish(canRetryRecognition_, state.value("canRetryRecognition").toBool(), &WorkbenchViewModel::canRetryRecognitionChanged);
     publish(notice_, state.value("notice").toString(), &WorkbenchViewModel::noticeChanged);
-    if (!ocrMode_) {
-        publish(ocrMessage_, visible ? QStringLiteral("开始后将暂停语音识别") : QString{}, &WorkbenchViewModel::ocrMessageChanged);
-    }
 }
 
 void WorkbenchViewModel::refreshOcr() {
@@ -170,12 +178,10 @@ void WorkbenchViewModel::refreshOcr() {
     else if (paused_) status = "已暂停";
     else status = calibrated_ ? "已选窗口" : "待框选";
     publish(ocrStatus_, status, &WorkbenchViewModel::ocrStatusChanged);
-    if (enabled) {
-        static const QStringList ordinary{"请选择游戏窗口", "等待目标窗口处于前台",
-            "识别已暂停，继续后切回游戏", "已暂停", "正在识别游戏窗口"};
-        const auto message = ocr_->status();
-        publish(ocrMessage_, ordinary.contains(message) ? QString{} : message, &WorkbenchViewModel::ocrMessageChanged);
-    }
+    static const QStringList ordinary{"请选择游戏窗口", "等待目标窗口处于前台",
+        "识别已暂停，继续后切回游戏", "已暂停", "正在识别游戏窗口"};
+    const auto message = enabled ? ocr_->status() : QString{};
+    publish(ocrMessage_, ordinary.contains(message) ? QString{} : message, &WorkbenchViewModel::ocrMessageChanged);
     // Startup restoration only emits changed(). Follow actual mode transitions
     // without overriding navigation on subsequent capture status updates.
     if (changedMode) {
@@ -226,11 +232,9 @@ void WorkbenchViewModel::refreshDirty() {
 }
 
 void WorkbenchViewModel::refreshDraft() {
-    const auto oldTheme = theme_;
     const auto oldModel = modelId_;
     const auto oldRoute = route_;
     const auto oldFont = fontFamily_;
-    publish(theme_, value("display.theme").toString(), &WorkbenchViewModel::themeChanged);
     publish(route_, value("recognition.route").toString(), &WorkbenchViewModel::routeChanged);
     publish(language_, value("recognition.language").toString(), &WorkbenchViewModel::languageChanged);
     publish(modelIds_, options_.value(modelField()).toStringList(), &WorkbenchViewModel::modelIdsChanged);
@@ -262,10 +266,6 @@ void WorkbenchViewModel::refreshDraft() {
     if (fontLanguage != fontLanguage_ || oldFont != fontFamily_) {
         fontLanguage_ = fontLanguage;
         emit fontsChanged();
-    }
-    if (oldTheme != theme_) {
-        if (active_) desktop_.previewTheme(theme_);
-        refreshScheme();
     }
     if (active_ && (oldRoute != route_ || oldModel != modelId_)) refreshModels();
     refreshDirty();
@@ -305,7 +305,16 @@ void WorkbenchViewModel::edit(const QString& key, const QVariant& next) {
     refreshDraft();
 }
 
-void WorkbenchViewModel::setTheme(QString v) { edit("display.theme", v); }
+void WorkbenchViewModel::setTheme(QString v) {
+    if (!store_.ready() || store_.needsRepair() || !resources::codec::valid("display.theme", v)) return;
+    if (v == theme_ && themeProblem_.isEmpty()) return;
+    themeOverride_ = true;
+    publish(themeProblem_, QString{}, &WorkbenchViewModel::themeProblemChanged);
+    publish(theme_, v, &WorkbenchViewModel::themeChanged);
+    desktop_.previewTheme(v);
+    refreshScheme();
+    store_.saveTheme(std::move(v));
+}
 void WorkbenchViewModel::setRoute(QString v) { edit("recognition.route", v); }
 void WorkbenchViewModel::setLanguage(QString v) { edit("recognition.language", v); }
 void WorkbenchViewModel::setModelId(QString v) { edit(modelField(), v); }
@@ -405,7 +414,7 @@ void WorkbenchViewModel::saveAll() {
 }
 
 void WorkbenchViewModel::commit() {
-    // A mode or geometry write has its own receipt and cannot clear the draft.
+    // Automatic writes have separate receipts and cannot clear the draft.
     // Do not consume edits that were changed while this save was in flight.
     if (submitting_) {
         for (auto it = submitted_.cbegin(); it != submitted_.cend(); ++it)

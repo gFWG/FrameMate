@@ -22,8 +22,8 @@ ColumnLayout {
             first: true
             title: "当前词表"
             glyph: "book-open"
-            stack: width < 520 && !!page.vm.csvPath
             description: page.vm.csvPath || "随包词表"
+            descriptionElide: Text.ElideLeft
             WorkbenchButton {
                 visible: !!page.vm.csvPath
                 flat: true

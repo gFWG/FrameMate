@@ -12,7 +12,7 @@ RowLayout {
 
     Layout.fillWidth: true
     Layout.minimumWidth: 0
-    Layout.minimumHeight: 56
+    Layout.minimumHeight: WorkbenchMetrics.rowHeight
     spacing: WorkbenchMetrics.gap
     ColumnLayout {
         Layout.fillWidth: true
@@ -59,14 +59,10 @@ RowLayout {
             Layout.minimumWidth: 0
             spacing: 6
             WorkbenchIcon { visible: !!heading.glyph; name: heading.glyph; size: 15; color: WorkbenchTheme.muted }
-            Label {
+            WorkbenchSummary {
                 text: heading.description
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
-                textFormat: Text.PlainText
-                elide: Text.ElideRight
-                color: WorkbenchTheme.muted
-                font.pixelSize: 13
             }
         }
     }

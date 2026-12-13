@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.Basic as Basic
 import QtQuick.Layouts
 import MyASR.Workbench
 
@@ -18,7 +17,7 @@ ColumnLayout {
         Layout.topMargin: WorkbenchMetrics.gap
         visible: text.length > 0
         textFormat: Text.PlainText
-        font.pixelSize: 13
+        font.pixelSize: WorkbenchMetrics.controlTextSize
         wrapMode: Text.Wrap
         color: WorkbenchTheme.warning
         padding: 10
@@ -35,7 +34,7 @@ ColumnLayout {
             visible: page.vm.canRetryRecognition
             text: "重试"
             enabled: page.vm.ready && !page.vm.saving
-            Accessible.description: "使用已保存的识别设置重新连接"
+            Accessible.description: "按已保存设置重连"
             ToolTip.visible: hovered
             ToolTip.text: Accessible.description
             ToolTip.delay: 600
@@ -46,6 +45,7 @@ ColumnLayout {
             glyph: page.vm.voiceVisible ? "square" : "play"
             text: page.vm.voiceVisible ? "停止" : page.vm.ocrMode ? "切换到语音" : "开始"
             highlighted: true
+            pageAction: true
             enabled: page.vm.canStart && (page.vm.voiceVisible || !page.vm.routeEdited)
             onClicked: page.vm.toggleVoice()
         }
@@ -62,7 +62,6 @@ ColumnLayout {
             WorkbenchCombo {
                 objectName: "recognitionRoute"
                 Accessible.name: "识别方式"
-                Layout.preferredWidth: 178
                 model: page.vm.routes.map(code => ({"local":"本地识别", "cloudFile":"云端分段", "cloudRealtime":"云端实时"}[code] || code))
                 currentIndex: page.vm.routes.indexOf(page.vm.route)
                 onActivated: page.vm.route = page.vm.routes[currentIndex]
@@ -74,7 +73,6 @@ ColumnLayout {
             WorkbenchCombo {
                 objectName: "recognitionLanguage"
                 Accessible.name: "识别语言"
-                Layout.preferredWidth: 178
                 model: page.vm.languages.map(code => ({"ja":"日语", "en":"英语", "zh":"中文"}[code] || code))
                 currentIndex: page.vm.languages.indexOf(page.vm.language)
                 onActivated: page.vm.language = page.vm.languages[currentIndex]
@@ -133,22 +131,22 @@ ColumnLayout {
             WorkbenchCombo {
                 objectName: "recognitionModel"
                 Accessible.name: "识别模型"
-                Layout.preferredWidth: 178
-                Layout.minimumWidth: page.local ? 110 : 170
                 model: page.vm.modelIds
                 currentIndex: page.vm.modelIds.indexOf(page.vm.modelId)
                 onActivated: page.vm.modelId = currentText
             }
         }
         ProgressBar {
+            objectName: "modelProgress"
             Layout.fillWidth: true
             Layout.margins: WorkbenchMetrics.gap
-            visible: !!page.vm.download
+            visible: page.local && !!page.vm.download
             Accessible.name: "下载进度"
             value: page.vm.downloadProgress
         }
         Label {
-            visible: !!text
+            objectName: "modelMessage"
+            visible: page.local && !!text
             Layout.fillWidth: true
             Layout.leftMargin: WorkbenchMetrics.inset
             Layout.rightMargin: WorkbenchMetrics.inset
@@ -190,7 +188,7 @@ ColumnLayout {
                 onClicked: page.vm.clearKey()
             }
         }
-        Basic.TextField {
+        WorkbenchTextField {
             id: secret
             objectName: "cloudKey"
             Layout.fillWidth: true
@@ -199,16 +197,8 @@ ColumnLayout {
             Layout.bottomMargin: WorkbenchMetrics.gap
             visible: !page.local && page.editingKey
             echoMode: TextInput.Password
-            placeholderText: page.vm.keyIntent === "set" ? "已暂存新密钥，输入可替换，取消可撤销" : "输入新密钥，保留原值请留空"
+            placeholderText: page.vm.keyIntent === "set" ? "新密钥待保存" : "留空保留原密钥"
             Accessible.name: "OpenAI 密钥"
-            color: WorkbenchTheme.ink
-            placeholderTextColor: WorkbenchTheme.muted
-            selectByMouse: true
-            background: Rectangle {
-                radius: WorkbenchMetrics.controlRadius
-                color: WorkbenchTheme.surface
-                border.color: secret.activeFocus ? WorkbenchTheme.accent : WorkbenchTheme.line
-            }
             onTextEdited: page.vm.setKey(text)
             Connections {
                 target: page.vm
@@ -226,7 +216,7 @@ ColumnLayout {
                 SettingsRow {
                     title: "按语音停顿断句"
                     nested: true
-                    description: page.vm.route === "cloudRealtime" ? "只改变提交时机，持续上传期间仍包含静音。" : ""
+                    description: page.vm.route === "cloudRealtime" ? "云端实时仅改变提交时机" : ""
                     WorkbenchSwitch {
                         objectName: "vadEnabled"
                         Accessible.name: "按语音停顿断句"
@@ -255,7 +245,7 @@ ColumnLayout {
         SettingsRow {
             title: "保留条数"
             glyph: "history"
-            description: "本次运行中可回看的语音字幕，最多 50 条"
+            description: "语音字幕回看上限"
             WorkbenchNumber {
                 objectName: "display.historyLimit"
                 label: "保留条数"
@@ -267,9 +257,9 @@ ColumnLayout {
     }
     Notice {
         text: page.local ? "" : (page.vm.route === "cloudRealtime"
-            ? "云端实时会向 OpenAI 持续发送系统混音，包括静音帧。"
-            : "云端分段会向 OpenAI 逐段上传系统混音。")
-            + "可能包含其他应用声音，可能产生费用。语音模式启动后自动恢复。"
+            ? "持续上传系统混音至 OpenAI，含静音帧。"
+            : "分段上传系统混音至 OpenAI。")
+            + "可能含其他应用声音，可能产生费用。语音模式启动时自动恢复上传。"
     }
     StyleEditor { vm: page.vm; voice: true }
 }

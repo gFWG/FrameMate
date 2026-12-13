@@ -688,8 +688,18 @@ private slots:
         auto button=[&](const char* name){return form->rootObject()->findChild<QQuickItem*>(name);};
         auto download=button("downloadModel"), cancel=button("cancelModel"), remove=button("deleteModel");
         QVERIFY(download && cancel && remove);
-        auto click=[&](QQuickItem* item){
-            QTest::mouseClick(form,Qt::LeftButton,{},item->mapToScene(item->boundingRect().center()).toPoint());
+        auto* vm = form->rootObject()->property("vm").value<QObject*>();
+        auto* progress = button("modelProgress");
+        auto* message = button("modelMessage");
+        QVERIFY(vm && progress && message);
+        const auto click = [&](QQuickItem* item) {
+            // A route or download change can relayout the row on the next frame.
+            QSignalSpy frame(form, &QQuickWindow::frameSwapped);
+            form->update();
+            QVERIFY(frame.wait());
+            QSignalSpy clicked(item, SIGNAL(clicked()));
+            QTest::mouseClick(form, Qt::LeftButton, {}, item->mapToScene(item->boundingRect().center()).toPoint());
+            QCOMPARE(clicked.count(), 1);
         };
         QVERIFY(download->isEnabled() && !remove->isEnabled());
         app.dispatch(core::DesktopAvailable{true});
@@ -697,6 +707,11 @@ private slots:
         stream.hold=true;
         click(download);
         QTRY_VERIFY(cancel->isVisible() && cancel->isEnabled());
+        QVERIFY(progress->isVisible());
+        QVERIFY(vm->setProperty("route", QStringLiteral("cloudFile")));
+        QVERIFY(!progress->isVisible());
+        QVERIFY(vm->setProperty("route", QStringLiteral("local")));
+        QTRY_VERIFY(progress->isVisible() && cancel->isVisible());
         click(cancel);
         QTRY_VERIFY(!models.pending());
         QVERIFY(!models.installed(spec.id));
@@ -704,6 +719,7 @@ private slots:
         click(download);
         QTRY_VERIFY(models.installed(spec.id));
         QTRY_VERIFY(app.snapshot().wait==core::WaitReason::Model);
+        QTRY_VERIFY(message->isVisible());
         QVERIFY(!remove->isEnabled());
         const auto screenshots = qEnvironmentVariable("MYASR_UI_SCREENSHOTS");
         if (!screenshots.isEmpty()) {
@@ -713,16 +729,11 @@ private slots:
         }
         settings.submit({{"recognition.route","cloudFile"}},core::KeyEdit::Keep,{});
         QTRY_COMPARE(app.snapshot().route,core::Route::CloudFile);
-        auto* vm = form->rootObject()->property("vm").value<QObject*>();
-        QVERIFY(vm && vm->setProperty("route", QStringLiteral("local")));
+        QTRY_VERIFY(!message->isVisible());
+        QVERIFY(vm->setProperty("route", QStringLiteral("local")));
+        QVERIFY(message->isVisible());
         QTRY_VERIFY(remove->isVisible() && remove->isEnabled());
-        // Switching routes relayouts the model row before its next frame.
-        QSignalSpy frame(form, &QQuickWindow::frameSwapped);
-        form->update();
-        QVERIFY(frame.wait());
-        QSignalSpy clicked(remove, SIGNAL(clicked()));
         click(remove);
-        QCOMPARE(clicked.count(), 1);
         QTRY_VERIFY(!models.pending());
         QVERIFY(!models.installed(spec.id));
     }

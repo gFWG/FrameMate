@@ -20,6 +20,6 @@ execute_process(COMMAND "$ENV{SystemRoot}/System32/WindowsPowerShell/v1.0/powers
     -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "${CMAKE_CURRENT_LIST_DIR}/ShowPackage.ps1"
     -Executable "${stage}/FrameMate.exe" -Renderer "${renderer}" TIMEOUT 40 RESULT_VARIABLE result)
 if(NOT result STREQUAL "0")
-    message(FATAL_ERROR "MyASR ${renderer} package check returned ${result}; see PackageCheck.cpp for the failed check.")
+    message(FATAL_ERROR "FrameMate ${renderer} package check returned ${result}; see PackageCheck.cpp for the failed check.")
 endif()
-message(STATUS "MyASR passed ${renderer} using the installed Windows platform, tray, settings, dictionary, VAD and network plugin.")
+message(STATUS "FrameMate passed ${renderer} using the installed Windows platform, tray, settings, dictionary, VAD and network plugin.")

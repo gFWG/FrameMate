@@ -14,21 +14,23 @@ ColumnLayout {
         status: page.vm.ocrStatus
         active: page.vm.bound && !page.vm.paused && page.vm.calibrated
         description: page.vm.bound ? page.vm.targetTitle :
-            page.vm.voiceVisible ? "开始 OCR 后将暂停语音识别" : "选择游戏窗口并框选日文对白"
+            page.vm.voiceVisible ? "开始后暂停语音识别" : "选择窗口并框选对白"
         glyph: page.vm.bound ? "app-window" : ""
         WorkbenchButton {
             objectName: "stopOcr"
             text: "结束"
             visible: page.vm.bound
             glyph: "square"
+            pageAction: true
             onClicked: page.vm.stopCapture()
         }
         WorkbenchButton {
             objectName: "startOcr"
-            glyph: "scan-text"
+            glyph: "play"
             visible: !page.vm.bound
-            text: "开始 OCR"
+            text: "开始"
             highlighted: true
+            pageAction: true
             enabled: page.vm.canStart && !page.vm.picking
             onClicked: page.pickWindow()
         }
@@ -38,6 +40,7 @@ ColumnLayout {
             visible: page.vm.bound && page.vm.calibrated
             glyph: "play"
             highlighted: true
+            pageAction: true
             onClicked: {
                 page.Window.window.showMinimized()
                 page.vm.returnToTarget()
@@ -60,6 +63,7 @@ ColumnLayout {
             glyph: "app-window"
             title: "目标窗口"
             description: page.vm.targetTitle
+            descriptionElide: Text.ElideRight
             Label { visible: !page.vm.bound; text: "未选择"; color: WorkbenchTheme.muted }
             WorkbenchButton {
                 objectName: "changeOcr"

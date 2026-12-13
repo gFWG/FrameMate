@@ -6,7 +6,7 @@ import MyASR.Workbench
 
 Item {
     id: swatch
-    Layout.preferredWidth: 148
+    Layout.preferredWidth: WorkbenchMetrics.fieldWidth
     Layout.minimumWidth: 135
     implicitHeight: WorkbenchMetrics.controlHeight
     required property WorkbenchViewModel vm
@@ -25,16 +25,12 @@ Item {
         objectName: swatch.key
         Accessible.name: swatch.title + " " + swatch.hex
         anchors.fill: parent
-        leftPadding: 9
-        rightPadding: 9
-        background: Rectangle {
-            radius: 5; color: WorkbenchTheme.surface
-            border.color: colorButton.hovered || colorButton.visualFocus ? WorkbenchTheme.accent : WorkbenchTheme.line
-        }
+        horizontalPadding: WorkbenchMetrics.fieldPadding
+        background: WorkbenchFieldFrame { emphasized: colorButton.hovered || colorButton.visualFocus }
         contentItem: RowLayout {
             spacing: 8
             Rectangle { implicitWidth: 26; implicitHeight: 20; radius: 4; color: swatch.hex; border.color: "#66888888" }
-            Label { Layout.fillWidth: true; text: swatch.hex.toUpperCase(); color: WorkbenchTheme.ink; font.pixelSize: 13 }
+            Label { Layout.fillWidth: true; text: swatch.hex.toUpperCase(); color: WorkbenchTheme.ink; font.pixelSize: WorkbenchMetrics.controlTextSize }
             WorkbenchIcon { name: "chevron-down"; size: 14; color: WorkbenchTheme.muted }
         }
         onClicked: {
@@ -71,7 +67,7 @@ Item {
             spacing: 9
             padding: 16
             topPadding: 0
-            WorkbenchButton { objectName: swatch.key + "Cancel"; text: "取消"; Basic.DialogButtonBox.buttonRole: Basic.DialogButtonBox.RejectRole }
+            WorkbenchButton { objectName: swatch.key + "Cancel"; text: "取消"; large: true; Basic.DialogButtonBox.buttonRole: Basic.DialogButtonBox.RejectRole }
             WorkbenchButton { objectName: swatch.key + "Accept"; text: "确定"; enabled: hexInput.acceptableInput; highlighted: true; Basic.DialogButtonBox.buttonRole: Basic.DialogButtonBox.AcceptRole }
         }
         onOpened: setColor(selectedColor)
@@ -154,10 +150,13 @@ Item {
                 id: hueSlider
                 objectName: swatch.key + "Hue"
                 Layout.fillWidth: true
+                implicitHeight: WorkbenchMetrics.controlHeight
                 value: picker.hue
                 Accessible.name: "色相"
                 handle: Rectangle {
-                    implicitWidth: 18; implicitHeight: 18; radius: 9
+                    implicitWidth: WorkbenchMetrics.sliderThumbSize
+                    implicitHeight: implicitWidth
+                    radius: width / 2
                     x: hueSlider.leftPadding + hueSlider.visualPosition * (hueSlider.availableWidth - width)
                     y: (hueSlider.height - height) / 2
                     color: Qt.hsva(picker.hue, 1, 1, 1)
@@ -181,26 +180,20 @@ Item {
                 }
             }
             RowLayout {
-                spacing: 10
+                spacing: WorkbenchMetrics.gap
                 Rectangle {
-                    implicitWidth: 32; implicitHeight: 32; radius: 4
+                    implicitWidth: WorkbenchMetrics.controlHeight
+                    implicitHeight: implicitWidth
+                    radius: WorkbenchMetrics.controlRadius
                     color: picker.selectedColor; border.color: WorkbenchTheme.line
                 }
                 Label { text: "HEX"; color: WorkbenchTheme.muted }
-                Basic.TextField {
+                WorkbenchTextField {
                     id: hexInput
                     objectName: swatch.key + "HexInput"
                     Layout.fillWidth: true
-                    color: WorkbenchTheme.ink
-                    selectionColor: WorkbenchTheme.accent
-                    selectedTextColor: WorkbenchTheme.selectedText
-                    selectByMouse: true
+                    Accessible.name: "HEX 色值"
                     maximumLength: 7
-                    background: Rectangle {
-                        radius: 5
-                        color: WorkbenchTheme.surface
-                        border.color: hexInput.activeFocus ? WorkbenchTheme.accent : WorkbenchTheme.line
-                    }
                     validator: RegularExpressionValidator { regularExpression: /#?[0-9a-fA-F]{6}/ }
                     onTextEdited: {
                         if (!acceptableInput) return
@@ -208,16 +201,14 @@ Item {
                     }
                     onEditingFinished: text = swatch.colorHex(picker.selectedColor)
                 }
-                Rectangle {
+                WorkbenchFieldFrame {
                     id: screenPicker
                     objectName: swatch.key + "ScreenPicker"
-                    Layout.preferredWidth: 34
-                    Layout.preferredHeight: 34
-                    radius: 5
-                    color: WorkbenchTheme.surface
-                    border.color: pickerMouse.containsMouse || activeFocus ? WorkbenchTheme.accent : WorkbenchTheme.line
+                    Layout.preferredWidth: WorkbenchMetrics.controlHeight
+                    Layout.preferredHeight: WorkbenchMetrics.controlHeight
+                    emphasized: pickerMouse.containsMouse || activeFocus
                     Accessible.role: Accessible.Button
-                    Accessible.name: "从屏幕取色，按住并拖动，松开选取，Esc 取消"
+                    Accessible.name: "屏幕取色，按住拖动"
                     property color original: "white"
                     property bool selecting: false
                     property bool moved: false
@@ -264,7 +255,7 @@ Item {
                         onCanceled: screenPicker.cancel()
                     }
                     ToolTip.visible: pickerMouse.containsMouse && !screenPicker.selecting
-                    ToolTip.text: "按住并拖动到屏幕取色，松开选取，Esc 取消"
+                    ToolTip.text: "拖动取色，松开选取，按 Esc 取消"
                     ToolTip.delay: 500
                 }
             }

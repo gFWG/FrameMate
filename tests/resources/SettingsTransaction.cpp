@@ -13,6 +13,7 @@
 #include <QQuickItem>
 #include <QScopeGuard>
 #include <QQmlContext>
+#include <QQmlExpression>
 #include <QSemaphore>
 #include <QScreen>
 #include <QJsonDocument>
@@ -140,6 +141,34 @@ private slots:
         store.saveMode("ocr");
         QTRY_COMPARE(store.pending(),0);
         QCOMPARE(store.values()["display.mode"].toString(),QStringLiteral("ocr"));
+    }
+    void independentSaveErrors() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("settings.json");
+        AppComposition app;
+        SettingsStore store(app, path);
+        store.load();
+        QTRY_VERIFY(store.ready() && app.snapshot().loaded);
+        QVERIFY(QDir().mkdir(path));
+        store.saveMode("ocr");
+        store.saveGeometry({"screen", 3, 4, 500});
+        QTRY_COMPARE(store.pending(), 0);
+        QVERIFY(store.problem().contains("模式"));
+        QVERIFY(store.problem().contains("浮窗位置"));
+
+        QVERIFY(QDir().rmdir(path));
+        store.saveGeometry({"screen", 3, 4, 500});
+        QTRY_COMPARE(store.pending(), 0);
+        QVERIFY(!store.problem().contains("浮窗位置"));
+        QVERIFY(store.problem().contains("模式"));
+
+        store.submit({}, KeyEdit::Set, "invalid key");
+        store.saveMode("ocr");
+        store.saveTheme("dark");
+        QTRY_COMPARE(store.pending(), 0);
+        QVERIFY(!store.problem().contains("模式"));
+        QVERIFY(store.problem().contains("ASCII"));
+        QVERIFY(!store.hasKey());
     }
     void segmentationMigrationAndExtensions() {
         QTemporaryDir dir;
@@ -343,6 +372,7 @@ private slots:
         QVERIFY(store.needsRepair());
         QVERIFY(!app.snapshot().loaded);
         store.saveGeometry({"screen",3,4,500});
+        store.saveTheme("dark");
         QCOMPARE(store.pending(),0);
         QVERIFY(file.open(QIODevice::ReadOnly));
         QCOMPARE(file.readAll(),invalid);
@@ -558,13 +588,16 @@ private slots:
                 && text.contains(QStringLiteral("可能产生费用"))) warningVisible = true;
         }
         QVERIFY(warningVisible);
+        QTRY_COMPARE(store.pending(), 0);
+        QCOMPARE(store.values().value("display.theme").toString(), QStringLiteral("dark"));
+        const auto themeRevision = app.snapshot().revision;
         form->close();
         QTRY_VERIFY(!form->isVisible());
-        QCOMPARE(app.snapshot().revision, 0ULL);
+        QCOMPARE(app.snapshot().revision, themeRevision);
         QCOMPARE(openWorkbench(app), form);
         QTRY_VERIFY(form->isExposed());
         QCOMPARE(vm->fontSizePt(), 20.);
-        QCOMPARE(vm->theme(), QStringLiteral("system"));
+        QCOMPARE(vm->theme(), QStringLiteral("dark"));
         QVERIFY(!vm->hasChanges());
         vm->setHistoryLimit(20);
         QVERIFY(clickItem(root, "ocrPage"));
@@ -573,12 +606,12 @@ private slots:
         QVERIFY(clickItem(root, "saveSettings"));
         QTRY_COMPARE(store.pending(), 0);
         QVERIFY(!store.problem().isEmpty());
-        QCOMPARE(app.snapshot().revision, 0ULL);
+        QCOMPARE(app.snapshot().revision, themeRevision);
         QVERIFY(vm->hasChanges());
         QCOMPARE(vm->keyIntent(), QStringLiteral("clear"));
         vm->setFontSizePt(24);
         QVERIFY(clickItem(root, "saveSettings"));
-        QTRY_COMPARE(app.snapshot().revision, 1ULL);
+        QTRY_COMPARE(app.snapshot().revision, themeRevision + 1);
         QCOMPARE(app.snapshot().display.historyLimit, 20u);
         QTRY_COMPARE(store.pending(), 0);
         QVERIFY(file.open(QIODevice::ReadOnly));
@@ -603,6 +636,7 @@ private slots:
         auto* form = openWorkbench(app);
         QVERIFY(form);
         QTRY_VERIFY(form->isExposed());
+        QCOMPARE(form->title(), QStringLiteral("FrameMate"));
         auto* root = form->rootObject();
         auto* vm = root->property("vm").value<WorkbenchViewModel*>();
         QVERIFY(vm);
@@ -611,7 +645,6 @@ private slots:
         if (!qEnvironmentVariableIsEmpty("MYASR_UI_SCREENSHOTS")) {
             app.dispatch(Visibility{false});
             vm->setTheme("light");
-            vm->saveAll();
             QTRY_COMPARE(store.pending(), 0);
             form->resize(1000, 700);
             for (const auto* tab : {"livePage", "ocrPage", "dictionaryPage"}) {
@@ -627,6 +660,15 @@ private slots:
         }
         auto* save = root->findChild<QQuickItem*>("saveSettings");
         QVERIFY(save && !save->isVisible());
+        app.dispatch(Visibility{false});
+        QTRY_VERIFY(item("voiceAction") && item("voiceAction")->property("text").toString() == QStringLiteral("开始"));
+        const auto voiceActionSize = item("voiceAction")->size();
+        QVERIFY(click("ocrPage"));
+        QTRY_VERIFY(item("startOcr"));
+        auto* ocrAction = item("startOcr");
+        QCOMPARE(ocrAction->property("text").toString(), QStringLiteral("开始"));
+        QTRY_COMPARE(ocrAction->size(), voiceActionSize);
+        QVERIFY(click("livePage"));
         auto* limit = item("display.historyLimit");
         QVERIFY(limit && limit->isVisible());
         QCOMPARE(limit->property("from").toInt(), 1);
@@ -680,6 +722,120 @@ private slots:
         QVERIFY(vm->shadow());
         QCOMPARE(vm->letterSpacing(), 0.);
         QVERIFY(!app.ocr().ocrMode());
+    }
+    void workbenchControlSizing() {
+        QTemporaryDir dir;
+        AppComposition app;
+        SettingsStore store(app, dir.filePath("settings.json"));
+        app.ocr().restore(false);
+        app.dispatch(Visibility{false});
+        QTest::failOnWarning(QRegularExpression(".*"));
+        installWorkbench(app, store, nullptr, &app.ocr());
+        store.load();
+        QTRY_VERIFY(store.ready() && app.snapshot().loaded);
+        auto* form = openWorkbench(app);
+        QVERIFY(form);
+        QTRY_VERIFY(form->isExposed());
+        auto* root = form->rootObject();
+        auto* vm = root->property("vm").value<WorkbenchViewModel*>();
+        QVERIFY(vm);
+        const auto item = [root](const char* name) { return pageItem(root, name); };
+        const auto click = [root](const char* name) { return clickItem(root, name); };
+        const auto dropdownSize = QSizeF(176, 32);
+        const auto initialSize = form->size();
+        for (const auto& mode : {QStringLiteral("light"), QStringLiteral("dark")}) {
+            const bool compact = mode == "dark";
+            const auto size = compact ? form->minimumSize() : initialSize;
+            form->resize(size);
+            QTRY_COMPARE(root->size(), QSizeF(size));
+            vm->setTheme(mode);
+            QTRY_COMPARE(store.pending(), 0);
+            QVERIFY(click("livePage"));
+            const auto* themeButton = root->findChild<QQuickItem*>("themeChoice");
+            const auto* voiceTab = root->findChild<QQuickItem*>("livePage");
+            QVERIFY(themeButton && voiceTab);
+            QTRY_COMPARE(themeButton->height(), voiceTab->height());
+            // Retrying the selected theme must leave exactly that entry checked.
+            auto* menu = root->findChild<QObject*>("themeMenu");
+            QVERIFY(menu && click("themeChoice"));
+            QTRY_VERIFY(menu->property("opened").toBool());
+            const auto entries = menu->findChildren<QQuickItem*>();
+            QQuickItem* selected = nullptr;
+            for (auto* entry : entries)
+                if (entry->property("mode").toString() == mode) selected = entry;
+            QVERIFY(selected && selected->property("checked").toBool());
+            QVERIFY(QMetaObject::invokeMethod(selected, "click"));
+            QTRY_VERIFY(!menu->property("visible").toBool());
+            QVERIFY(selected->property("checked").toBool());
+            QCOMPARE(vm->theme(), mode);
+            QVERIFY(!vm->hasChanges());
+            QVERIFY(click("typeSection"));
+            QVERIFY(click("colorSection"));
+            for (const auto* name : {"recognitionRoute", "recognitionLanguage", "recognitionModel",
+                                    "fontFamily", "fontWeight", "display.foreground"}) {
+                QTRY_VERIFY(item(name));
+                QTRY_COMPARE(item(name)->size(), dropdownSize);
+            }
+            QTRY_VERIFY(item("display.historyLimit") && item("opacitySlider") && item("resetStyle"));
+            QCOMPARE(item("display.historyLimit")->size(), QSizeF(92, 32));
+            QCOMPARE(item("opacitySlider")->height(), 32.);
+            QCOMPARE(item("resetStyle")->height(), 32.);
+            capture(*form, "controls-" + mode);
+
+            const QString longFont = QStringLiteral("Example font family with a long descriptive name ").repeated(5).trimmed();
+            vm->setFontFamily(longFont);
+            auto* font = item("fontFamily");
+            auto* fontLabel = font->property("contentItem").value<QQuickItem*>();
+            QVERIFY(fontLabel);
+            QTRY_VERIFY(fontLabel->property("truncated").toBool());
+            QCOMPARE(fontLabel->property("text").toString(), longFont);
+            font->forceActiveFocus();
+            QTest::keyClick(form, Qt::Key_Space);
+            auto* popup = font->property("popup").value<QObject*>();
+            QVERIFY(popup);
+            QTRY_VERIFY(popup->property("opened").toBool());
+            QCOMPARE(popup->property("width").toDouble(), 320.);
+            auto* list = popup->property("contentItem").value<QQuickItem*>();
+            QVERIFY(list);
+            QTest::keyClick(form, Qt::Key_Down);
+            QTRY_COMPARE(list->property("currentIndex").toInt(), 1);
+            QTest::keyClick(form, Qt::Key_Up);
+            QTRY_COMPARE(list->property("currentIndex").toInt(), 0);
+            auto* option = list->property("currentItem").value<QQuickItem*>();
+            QVERIFY(option);
+            auto* label = option->property("contentItem").value<QQuickItem*>();
+            QVERIFY(label && label->property("truncated").toBool());
+            QQmlExpression tip(qmlContext(label), label, "ToolTip.visible ? ToolTip.text : ''");
+            QTRY_COMPARE(tip.evaluate().toString(), longFont);
+            QTest::keyClick(form, Qt::Key_Escape);
+            QTRY_VERIFY(!popup->property("visible").toBool());
+
+            vm->setRoute("cloudRealtime");
+            QVERIFY(click("editCloudKey"));
+            QTRY_VERIFY(item("cloudKey") && item("cloudKey")->isVisible());
+            QCOMPARE(item("cloudKey")->height(), 32.);
+            const auto* save = root->findChild<QQuickItem*>("saveSettings");
+            const auto* discard = root->findChild<QQuickItem*>("discardSettings");
+            QVERIFY(save && discard);
+            QTRY_COMPARE(save->size(), discard->size());
+
+            QVERIFY(click("dictionaryPage"));
+            const auto longPath = dir.filePath(QStringLiteral("long-dictionary-directory/").repeated(12) + "vocabulary.csv");
+            vm->setCsvPath(longPath);
+            QTRY_VERIFY(item("lookupUnderline"));
+            QCOMPARE(item("lookupUnderline")->height(), 32.);
+            const auto pathLabel = [&]() -> QQuickItem* {
+                for (auto* label : root->findChildren<QQuickItem*>()) {
+                    if (label->isVisible() && label->property("text").toString() == longPath)
+                        return label;
+                }
+                return nullptr;
+            };
+            QTRY_VERIFY(pathLabel() && pathLabel()->property("truncated").toBool());
+            QCOMPARE(pathLabel()->property("elide").toInt(), int(Qt::ElideLeft));
+            capture(*form, "dictionary-controls-" + mode);
+            QVERIFY(click("discardSettings"));
+        }
     }
     void workbenchAndDesktop() {
         QTemporaryDir dir;
@@ -753,7 +909,6 @@ private slots:
         const QStringList names{"live", "ocr", "dict"};
         for (const QString theme : {QStringLiteral("light"), QStringLiteral("dark")}) {
             vm->setTheme(theme);
-            vm->saveAll();
             QTRY_COMPARE(store.pending(), 0);
             QTRY_COMPARE(QGuiApplication::styleHints()->colorScheme(),
                          theme == "dark" ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light);
@@ -1039,7 +1194,10 @@ private slots:
         }
         QVERIFY(hexInput && colorPicker && screenPicker);
         QTRY_VERIFY(dialog->property("opened").toBool());
-        QTRY_VERIFY(screenPicker->width() > 0 && screenPicker->height() > 0);
+        QTRY_COMPARE(screenPicker->size(), QSizeF(32, 32));
+        QCOMPARE(hexInput->height(), 32.);
+        QCOMPARE(cancel->property("height").toDouble(), accept->property("height").toDouble());
+        QCOMPARE(cancel->property("width").toDouble(), accept->property("width").toDouble());
         // Popup.opened can precede the layout pass that centers the dialog.
         QSignalSpy frames(popup, &QQuickWindow::frameSwapped);
         popup->update();

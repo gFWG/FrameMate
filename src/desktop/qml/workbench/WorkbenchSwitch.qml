@@ -5,7 +5,7 @@ Basic.Switch {
     id: toggle
     padding: 0
     spacing: 10
-    implicitHeight: 26
+    implicitHeight: WorkbenchMetrics.controlHeight
     implicitWidth: indicator.width + (text ? contentItem.implicitWidth + spacing : 0)
     font.pixelSize: WorkbenchMetrics.textSize
     indicator: Rectangle {

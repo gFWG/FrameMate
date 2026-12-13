@@ -7,14 +7,19 @@ Item {
     required property string title
     property string glyph
     property string description
+    property int descriptionElide: Text.ElideNone
     property bool first: false
     property bool nested: false
-    property bool stack: false
+    property bool allowStack: true
+    readonly property int labelWidth: glyph ? 140 : 110
+    readonly property bool stacked: allowStack && actions.implicitWidth > 0 &&
+        actions.implicitWidth + labelWidth + body.columnSpacing > body.width
     default property alias controls: actions.data
 
     Layout.fillWidth: true
     Layout.minimumWidth: 0
-    implicitHeight: Math.max(nested ? 48 : WorkbenchMetrics.rowHeight, body.implicitHeight + 16)
+    implicitHeight: Math.max(nested ? WorkbenchMetrics.nestedRowHeight : WorkbenchMetrics.rowHeight,
+                             body.implicitHeight + 2 * WorkbenchMetrics.gap)
     Rectangle {
         anchors.fill: parent
         visible: row.nested
@@ -34,7 +39,7 @@ Item {
             leftMargin: row.nested && row.width >= 460 ? 46 : WorkbenchMetrics.inset
             rightMargin: WorkbenchMetrics.inset
         }
-        columns: row.stack ? 1 : 2
+        columns: row.stacked ? 1 : 2
         columnSpacing: 12
         rowSpacing: WorkbenchMetrics.gap
         RowLayout {
@@ -60,15 +65,14 @@ Item {
                     wrapMode: Text.Wrap
                     font.pixelSize: WorkbenchMetrics.textSize
                 }
-                Label {
+                WorkbenchSummary {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     visible: text.length > 0
                     text: row.description
-                    color: WorkbenchTheme.muted
                     font.pixelSize: WorkbenchMetrics.hintSize
-                    textFormat: Text.PlainText
-                    wrapMode: Text.Wrap
+                    elide: row.descriptionElide
+                    wrapMode: elide === Text.ElideNone ? Text.Wrap : Text.NoWrap
                 }
             }
         }
@@ -77,8 +81,8 @@ Item {
             spacing: WorkbenchMetrics.gap
             Layout.fillWidth: false
             Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
-            Layout.maximumWidth: Math.min(implicitWidth, row.stack ? body.width :
-                Math.max(150, body.width - (row.glyph ? 140 : 110)))
+            Layout.maximumWidth: Math.max(0, row.stacked ? body.width :
+                body.width - row.labelWidth - body.columnSpacing)
             Layout.minimumWidth: 0
         }
     }

@@ -36,7 +36,7 @@ CMake 默认下载并校验固定的 whisper.cpp 归档。若使用本地源码�
 
 ## Release 目录包
 
-迁移时使用空目录，避免混入上一版原始词典。安装后 `resources/build.sha256` 记录两份本机构建 DLL 和两份 LZMS 数据的摘要。Qt 开发工具使用的 `.qmltypes` 不随包分发。Qt SPDX 清单归档为 `resources/licenses/qt-6.8.3-spdx.zip`，包测试逐项核对完整内容。最新测量见[词典内存与延迟验证](dictionary-memory.md)，初次精简包的历史对照见[精简包验证](compact.md)。
+迁移时使用空目录，避免混入旧版的 `MyASR.exe` 或原始词典。安装后 `resources/build.sha256` 记录两份本机构建 DLL 和两份 LZMS 数据的摘要。Qt 开发工具使用的 `.qmltypes` 不随包分发。Qt SPDX 清单归档为 `resources/licenses/qt-6.8.3-spdx.zip`，包测试逐项核对完整内容。最新测量见[词典内存与延迟验证](dictionary-memory.md)，初次精简包的历史对照见[精简包验证](compact.md)。
 
 安装到空目录后运行包测试。包测试默认使用 `out/stage`，改变安装路径时需在配置时同时设置 `MYASR_PACKAGE_STAGE`。
 

@@ -70,9 +70,9 @@ void TrayIcon::reportWorkbenchFailure() {
     auto notification = data_;
     notification.uFlags = NIF_INFO;
     notification.dwInfoFlags = NIIF_WARNING;
-    StringCchCopyW(notification.szInfoTitle, ARRAYSIZE(notification.szInfoTitle), L"FrameMate 工作台加载失败");
+    StringCchCopyW(notification.szInfoTitle, ARRAYSIZE(notification.szInfoTitle), L"FrameMate");
     StringCchCopyW(notification.szInfo, ARRAYSIZE(notification.szInfo),
-                   L"请检查发布目录是否完整，然后重新打开工作台。");
+                   L"工作台无法打开，请检查程序文件。");
     Shell_NotifyIconW(NIM_MODIFY, &notification);
 }
 void TrayIcon::menu(std::optional<POINT> anchor) {

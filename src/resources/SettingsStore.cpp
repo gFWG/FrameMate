@@ -140,15 +140,20 @@ struct SettingsStore::Impl {
     // Published on acceptance, before the controller cancels any cloud run.
     std::atomic<quint64> clearId{};
     // GUI-thread state.
-    quint64 nextId{},formId{};
-    QSet<quint64> accepted;
-    QHash<quint64,QVariantMap> acceptedChanges;
+    quint64 nextId{}, formId{}, themeId{};
+    enum class SaveKind { Form, Theme, Mode, Geometry };
+    struct AcceptedEdit {
+        QVariantMap fields;
+        SaveKind kind{};
+    };
+    QHash<quint64, AcceptedEdit> acceptedChanges;
     QVariantMap ocrValues;
     std::mutex candidatesMutex;
     QHash<quint64,DictionaryCandidate> candidates;
     bool started{},reading{},readingDictionary{},ready{},repair{},closing{},didSave{};
     DictVersion publishedDictionary;
     QString problem, dictionaryProblem;
+    bool modeFailed{}, geometryFailed{};
     QVariantMap repairValues;
     bool repairHasKey{};
     Impl(SettingsStore& s,AppComposition& a,QString p,bool locked,ValidateDictionary v)
@@ -157,11 +162,11 @@ struct SettingsStore::Impl {
         QObject::connect(&thread,&QThread::finished,worker,&QObject::deleteLater);
         thread.start();
     }
-    void accept(QVariantMap changes, KeyEdit intent,QString key,bool explicitSave) {
+    void accept(QVariantMap changes, KeyEdit intent, QString key, SaveKind kind) {
         const auto id=++nextId;
-        accepted.insert(id);
-        acceptedChanges.insert(id,changes);
-        if(explicitSave) {
+        acceptedChanges.insert(id, {changes, kind});
+        if (kind == SaveKind::Theme) themeId = id;
+        if (kind == SaveKind::Form) {
             formId=id;
             problem.clear();
         }
@@ -213,7 +218,7 @@ struct SettingsStore::Impl {
         const auto cloudProblem=codec::cloudIssue(next);
         if(!cloudProblem.isEmpty()) { fail(cloudProblem); return; }
         if(edit.intent==KeyEdit::Set && (edit.key.isEmpty() || !codec::valid("cloud.apiKey",edit.key))) {
-            fail(QStringLiteral("密钥须由不含空格的可见 ASCII 字符组成"));
+            fail(QStringLiteral("密钥只能含可见 ASCII 字符，不能含空格"));
             return;
         }
         std::optional<DictionaryCandidate> candidate;
@@ -229,8 +234,10 @@ struct SettingsStore::Impl {
         const bool newKey=edit.intent==KeyEdit::Set && edit.id>revoked;
         if(newKey) codec::assign(next,"cloud.apiKey",edit.key);
         else if(revoked && setId<=revoked) codec::assign(next,"cloud.apiKey","");
-        const auto error=writeSettings(path,next);
-        if(!error.isEmpty()) { fail(QStringLiteral("保存失败：")+error); return; }
+        if (!writeSettings(path, next).isEmpty()) {
+            fail(QStringLiteral("保存失败，请重试"));
+            return;
+        }
         disk=next;
         if(newKey) setId=edit.id;
         if(candidate) assignVersion(*candidate);
@@ -262,11 +269,16 @@ SettingsStore::SettingsStore(AppComposition& app,QString path,bool lockHeld,Vali
     connect(&app,&AppComposition::exiting,this,[this]{d->closing=true; emit changed();});
     connect(&app,&AppComposition::sessionChanged,this,&SettingsStore::changed);
     connect(&app,&AppComposition::saveSucceeded,this,[this](quint64 id){
-        if(!d->accepted.remove(id)) return;
-        const auto changes=d->acceptedChanges.take(id);
+        if (!d->acceptedChanges.contains(id)) return;
+        const auto changes=d->acceptedChanges.take(id).fields;
+        if (id == d->themeId) {
+            d->themeId = 0;
+            emit themeSaveFinished(true);
+        }
         for(auto it=changes.begin();it!=changes.end();++it)
             if(it.key()=="display.mode" || it.key().startsWith("ocr.")) d->ocrValues[it.key()]=it.value();
-        if(changes.contains("display.mode")) d->problem.clear();
+        if (changes.contains("display.mode")) d->modeFailed = false;
+        if (changes.contains("display.geometry")) d->geometryFailed = false;
         DictionaryCandidate candidate;
         {
             std::lock_guard lock(d->candidatesMutex);
@@ -284,12 +296,26 @@ SettingsStore::SettingsStore(AppComposition& app,QString path,bool lockHeld,Vali
         emit changed();
     });
     connect(&app,&AppComposition::saveFailed,this,[this](quint64 id,QString message,bool revoked){
-        if(!d->accepted.remove(id)) return;
-        const auto changes=d->acceptedChanges.take(id);
-        if(id==d->formId) d->formId=0;
-        d->problem=std::move(message);
-        if(changes.contains("display.mode")) d->problem+=QStringLiteral("。当前模式未记住，下次启动将使用上次成功保存的模式。");
-        if(revoked) d->problem+=QStringLiteral("。本次运行已撤销密钥，磁盘可能仍有旧值，请重试清除。");
+        if (!d->acceptedChanges.contains(id)) return;
+        switch (d->acceptedChanges.take(id).kind) {
+        case Impl::SaveKind::Theme:
+            if (id == d->themeId) {
+                d->themeId = 0;
+                emit themeSaveFinished(false);
+            }
+            break;
+        case Impl::SaveKind::Mode:
+            d->modeFailed = true;
+            break;
+        case Impl::SaveKind::Geometry:
+            d->geometryFailed = true;
+            break;
+        case Impl::SaveKind::Form:
+            if (id == d->formId) d->formId = 0;
+            d->problem = std::move(message);
+            if (revoked) d->problem += QStringLiteral("。本次已停用密钥，磁盘可能仍有旧值，请重试清除。");
+            break;
+        }
         emit changed();
     });
 }
@@ -304,7 +330,7 @@ void SettingsStore::load() {
     d->started=true;
     if(!d->lockHeld) {
         d->app.setSettingsRepairRequired(true);
-        d->problem=QStringLiteral("无法取得用户目录独占锁，请检查权限并重新打开应用");
+        d->problem=QStringLiteral("用户目录无法锁定，请检查权限后重启");
         emit changed();
         return;
     }
@@ -357,17 +383,24 @@ bool SettingsStore::ready() const {return d->ready && !d->closing;}
 bool SettingsStore::needsRepair() const {return d->repair;}
 bool SettingsStore::saving() const {return d->formId!=0;}
 bool SettingsStore::hasKey() const {return d->repair ? d->repairHasKey : d->app.snapshot().hasCredential;}
-int SettingsStore::pending() const {return int(d->accepted.size())+d->reading;}
+int SettingsStore::pending() const { return int(d->acceptedChanges.size()) + d->reading; }
 QString SettingsStore::dictionaryMessage() const {
     const auto tokenizerIssue=d->app.tokenizerIssue();
     if (!tokenizerIssue.isEmpty()) return tokenizerIssue;
     if (d->readingDictionary && !d->publishedDictionary.value) return QStringLiteral("正在读取词表");
     return d->dictionaryProblem;
 }
-QString SettingsStore::problem() const { return d->problem; }
+QString SettingsStore::problem() const {
+    if (!d->modeFailed && !d->geometryFailed) return d->problem;
+    QStringList messages;
+    if (!d->problem.isEmpty()) messages << d->problem;
+    if (d->modeFailed) messages << QStringLiteral("模式保存失败，重启后恢复上次模式");
+    if (d->geometryFailed) messages << QStringLiteral("浮窗位置未记住");
+    return messages.join('\n');
+}
 QString SettingsStore::message() const {
     if(saving()) return QStringLiteral("正在保存");
-    if(!d->problem.isEmpty()) return d->problem;
+    if (const auto issue = problem(); !issue.isEmpty()) return issue;
     const auto state=d->app.snapshot();
     if(!d->didSave) {
         if(!state.loaded) return QStringLiteral("正在读取设置");
@@ -391,15 +424,19 @@ QVariantMap SettingsStore::options() const {return codec::options();}
 void SettingsStore::saveGeometry(const Geometry& g) {
     if(!ready() || d->repair || !d->app.snapshot().loaded) return;
     d->accept({{"display.geometry",QVariantMap{{"screenName",QString::fromStdString(g.screenName)},
-        {"leftDip",g.leftDip},{"bottomGapDip",g.bottomGapDip},{"widthDip",g.widthDip}}}},KeyEdit::Keep,{},false);
+        {"leftDip",g.leftDip},{"bottomGapDip",g.bottomGapDip},{"widthDip",g.widthDip}}}}, KeyEdit::Keep, {}, Impl::SaveKind::Geometry);
 }
 void SettingsStore::saveMode(QString mode) {
     if(!ready() || d->repair || !d->app.snapshot().loaded) return;
-    d->accept({{"display.mode",std::move(mode)}},KeyEdit::Keep,{},false);
+    d->accept({{"display.mode", std::move(mode)}}, KeyEdit::Keep, {}, Impl::SaveKind::Mode);
+}
+void SettingsStore::saveTheme(QString theme) {
+    if (!ready() || needsRepair()) return;
+    d->accept({{"display.theme", std::move(theme)}}, KeyEdit::Keep, {}, Impl::SaveKind::Theme);
 }
 void SettingsStore::submit(QVariantMap changes,KeyEdit intent,QString key,bool repair) {
     if(!ready() || (d->repair && (!repair || saving()))) return;
-    d->accept(std::move(changes),intent,std::move(key),true);
+    d->accept(std::move(changes), intent, std::move(key), Impl::SaveKind::Form);
 }
 void SettingsStore::save(QVariantMap changes,QString intent,QString key,bool repair) {
     if(saving()) return;

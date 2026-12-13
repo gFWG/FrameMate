@@ -1,13 +1,20 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Controls.Basic as Basic
+import QtQuick.Layouts
 
 Basic.ComboBox {
     id: field
+    implicitWidth: WorkbenchMetrics.fieldWidth
     implicitHeight: WorkbenchMetrics.controlHeight
-    font.pixelSize: 13
-    leftPadding: 9
-    rightPadding: 22
+    Layout.minimumWidth: WorkbenchMetrics.fieldMinimumWidth
+    font.pixelSize: WorkbenchMetrics.controlTextSize
+    leftPadding: WorkbenchMetrics.fieldPadding
+    rightPadding: WorkbenchMetrics.fieldPadding + 17
+    topPadding: 0
+    bottomPadding: 0
+    hoverEnabled: true
     FontMetrics { id: metrics; font: field.font }
     delegate: Basic.ItemDelegate {
         id: option
@@ -15,17 +22,16 @@ Basic.ComboBox {
         readonly property bool selected: index === field.currentIndex
         highlighted: index === field.highlightedIndex
         width: ListView.view ? ListView.view.width : field.width
-        height: 34
-        leftPadding: 9
+        implicitHeight: WorkbenchMetrics.menuRowHeight
+        leftPadding: WorkbenchMetrics.fieldPadding
         rightPadding: 32
         text: field.textAt(index)
-        contentItem: Text {
+        contentItem: WorkbenchSummary {
             text: option.text
-            textFormat: Text.PlainText
+            highlighted: field.popup.visible && option.highlighted
             font: field.font
             color: option.highlighted ? field.palette.highlightedText : field.palette.text
             verticalAlignment: Text.AlignVCenter
-            elide: Text.ElideRight
         }
         background: Rectangle {
             radius: 4
@@ -46,14 +52,16 @@ Basic.ComboBox {
         padding: 4
         palette: field.palette
         width: {
-            let preferred = Math.max(field.width, 116)
+            const limit = Math.max(0, Math.min(field.Window.width - 2 * margins, WorkbenchMetrics.menuMaximumWidth))
+            let preferred = Math.max(field.width, WorkbenchMetrics.fieldMinimumWidth)
             if (visible) {
-                for (let i = 0; i < field.count; ++i)
+                for (let i = 0; i < field.count && preferred < limit; ++i)
                     preferred = Math.max(preferred, Math.ceil(metrics.advanceWidth(field.textAt(i))) + 56)
             }
-            return Math.min(field.Window.width - 12, preferred)
+            return Math.min(limit, preferred)
         }
-        height: Math.min(field.Window.height - 12, 8 * 34 + 8, field.count * 34 + 8)
+        height: Math.min(field.Window.height - 2 * margins,
+                         Math.min(8, field.count) * WorkbenchMetrics.menuRowHeight + 2 * padding)
         contentItem: ListView {
             clip: true
             model: field.delegateModel
@@ -78,19 +86,20 @@ Basic.ComboBox {
         name: "chevron-down"
         color: field.palette.text
         size: 14
-        x: field.width - width - 4
+        x: field.width - width - WorkbenchMetrics.fieldPadding
         y: (field.height - height) / 2
     }
     contentItem: Text {
+        id: currentTextLabel
         text: field.displayText
+        textFormat: Text.PlainText
         font: field.font
         color: field.palette.text
         verticalAlignment: Text.AlignVCenter
         elide: Text.ElideRight
     }
-    background: Rectangle {
-        color: field.palette.base
-        border.color: field.hovered || field.activeFocus ? field.palette.accent : field.palette.mid
-        radius: WorkbenchMetrics.controlRadius
-    }
+    ToolTip.visible: (hovered || visualFocus) && !down && !popup.visible && currentTextLabel.truncated
+    ToolTip.delay: 600
+    ToolTip.text: displayText
+    background: WorkbenchFieldFrame { emphasized: field.hovered || field.activeFocus }
 }

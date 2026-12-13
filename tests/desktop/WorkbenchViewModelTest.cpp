@@ -4,6 +4,7 @@
 #include "desktop/OcrController.h"
 #include "resources/SettingsStore.h"
 
+#include <QDir>
 #include <QFile>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -134,8 +135,11 @@ private slots:
         WorkbenchViewModel vm(app, store, nullptr, &app.ocr());
         vm.setActive(true);
         QSignalSpy themes(&app.desktop(), &DesktopViewModel::themePreviewRequested);
+        QSignalSpy saves(&store, &SettingsStore::saved);
         vm.setTheme("dark");
         QVERIFY(vm.dark());
+        QVERIFY(!vm.hasChanges());
+        QVERIFY(!vm.saving());
         vm.setKey("fixture");
         vm.setPage(WorkbenchViewModel::Dictionary);
         vm.setMinimized(true);
@@ -147,14 +151,58 @@ private slots:
         vm.setActive(false);
         QVERIFY(!vm.active());
         QCOMPARE(vm.keyIntent(), QStringLiteral("keep"));
-        QCOMPARE(vm.theme(), QStringLiteral("system"));
+        QCOMPARE(vm.theme(), QStringLiteral("dark"));
         QVERIFY(!vm.hasChanges());
+        QTRY_COMPARE(store.pending(), 0);
+        QCOMPARE(store.values().value("display.theme").toString(), QStringLiteral("dark"));
+        QCOMPARE(saves.count(), 0);
         QCOMPARE(themes.count(), 2);
         QVERIFY(themes.last().at(0).toString().isEmpty());
         vm.setActive(true);
         QCOMPARE(vm.page(), WorkbenchViewModel::Dictionary);
+        QVERIFY(vm.dark());
         QVERIFY(!vm.hasChanges());
         QVERIFY(!store.hasKey());
+    }
+
+    void themeWriteFailureAndRetry() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("settings.json");
+        AppComposition app;
+        SettingsStore store(app, path);
+        store.load();
+        QTRY_VERIFY(store.ready() && app.snapshot().loaded);
+        WorkbenchViewModel vm(app, store, nullptr, nullptr);
+        vm.setActive(true);
+        QVERIFY(QDir().mkdir(path));
+        vm.setTheme("dark");
+        QTRY_COMPARE(vm.themeProblem(), QStringLiteral("主题未记住，请重新选择"));
+        QVERIFY(vm.dark());
+        QVERIFY(!vm.hasChanges());
+        QVERIFY(vm.problem().isEmpty());
+        vm.setHistoryLimit(19);
+        vm.saveAll();
+        QTRY_COMPARE(vm.problem(), QStringLiteral("保存失败，请重试"));
+        QVERIFY(vm.hasChanges());
+        QVERIFY(!vm.themeProblem().isEmpty());
+        QCOMPARE(vm.historyLimit(), 19);
+
+        QVERIFY(QDir().rmdir(path));
+        vm.setTheme("dark");
+        QTRY_COMPARE(store.pending(), 0);
+        QCOMPARE(store.values().value("display.theme").toString(), QStringLiteral("dark"));
+        QCOMPARE(store.values().value("display.historyLimit").toInt(), 10);
+        QVERIFY(vm.themeProblem().isEmpty());
+        QVERIFY(vm.hasChanges());
+
+        vm.setTheme("light");
+        vm.saveAll();
+        vm.setTheme("system");
+        QTRY_COMPARE(store.pending(), 0);
+        QCOMPARE(store.values().value("display.theme").toString(), QStringLiteral("system"));
+        QCOMPARE(store.values().value("display.historyLimit").toInt(), 19);
+        QCOMPARE(vm.theme(), QStringLiteral("system"));
+        QVERIFY(!vm.hasChanges());
     }
 
     void displayUpdateFiltering() {

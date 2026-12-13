@@ -88,4 +88,4 @@ list(REMOVE_ITEM ocr_models resources/ocr/det/inference.onnx resources/ocr/rec/i
 if(ocr_models)
     message(FATAL_ERROR "Unexpected ONNX model in package: ${ocr_models}")
 endif()
-message(STATUS "Verified MyASR release files, Qt plugins and pinned resource digests.")
+message(STATUS "Verified FrameMate release files, Qt plugins and pinned resource digests.")

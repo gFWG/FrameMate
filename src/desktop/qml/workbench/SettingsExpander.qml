@@ -37,6 +37,7 @@ ColumnLayout {
             title: section.title
             glyph: section.glyph
             first: section.first
+            allowStack: false
             component Dot: Rectangle {
                 visible: color.a > 0
                 implicitWidth: 17
@@ -46,14 +47,11 @@ ColumnLayout {
             }
             Dot { color: section.foreground }
             Dot { color: section.backgroundColor }
-            Label {
+            WorkbenchSummary {
                 text: section.summary
-                textFormat: Text.PlainText
-                elide: Text.ElideRight
+                Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 Layout.maximumWidth: Math.max(130, toggle.width - 250)
-                color: WorkbenchTheme.muted
-                font.pixelSize: 13
             }
             WorkbenchIcon {
                 name: toggle.checked ? "chevron-up" : "chevron-down"

@@ -47,7 +47,7 @@ AppComposition（GUI，模式和目标）
 
 ## 3. 工作台、浮窗与查词
 
-[Workbench.qml](../../src/desktop/qml/workbench/Workbench.qml) 提供语音字幕、窗口 OCR 和日语查词三页。语音历史只在浮窗回看。浏览页面不改变识别会话。点击「开始 OCR」才切到 OCR，工作台最小化后点击目标窗口，接着直接拖框。Esc 或右键取消时不自动恢复语音。两种模式共享查词设置，分别保存排版、配色和效果。
+[Workbench.qml](../../src/desktop/qml/workbench/Workbench.qml) 提供语音字幕、窗口 OCR 和日语查词三页。语音历史只在浮窗回看。浏览页面不改变识别会话。在「窗口 OCR」页点击「开始」后，工作台最小化，此时点击目标窗口并直接拖框。Esc 或右键取消时不自动恢复语音。两种模式共享查词设置，分别保存排版、配色和效果。
 
 [CaptionSurface.qml](../../src/desktop/qml/CaptionSurface.qml) 有拖动、调宽和回看逻辑。只提取可共用的词卡内容和菜单交互，OCR 不实例化这些手柄或历史区域。沿用 [OverlayWindow](../../src/desktop/OverlayWindow.cpp) 的非激活行为、延迟关闭、移入词卡和滚动。菜单项的建议见[首页](README.md)。弹出自己的菜单不应误判成切出游戏，打开工作台则按失焦处理。
 
@@ -75,6 +75,6 @@ AppComposition（GUI，模式和目标）
 }
 ```
 
-扩展 [SettingsCodec](../../src/resources/SettingsCodec.cpp) 的默认值、读取、`fields` 和 `valid`。复用字体、8–72 pt、`#RRGGBB` 校验。只影响展示的字段不进入语音 `effective()`。模式用现有单写者单独提交字段，仿照 `saveGeometry` 使用非表单提交，避免 `saved()` 重置未保存的草稿或顺带保存密钥。样式继续用保存栏。写入失败保持当次选择并明确提示未记住，不能因此恢复语音。切换页面保留全部草稿，点击「保存全部更改」后统一提交所有页面的字段及密钥操作。
+扩展 [SettingsCodec](../../src/resources/SettingsCodec.cpp) 的默认值、读取、`fields` 和 `valid`。复用字体、8–72 pt、`#RRGGBB` 校验。只影响展示的字段不进入语音 `effective()`。模式用现有单写者单独提交字段，仿照 `saveGeometry` 使用非表单提交，避免 `saved()` 重置未保存的草稿或顺带保存密钥。样式继续用保存栏。写入失败保持当次选择并提示保存失败。切换页面保留全部草稿，点击「保存更改」后统一提交所有页面的字段及密钥操作。
 
 只在本次绑定中保留 HWND、进程身份、标定时的客户区相对矩形、基准尺寸和显隐意图。重新选窗、退出或切回语音后清除。无按游戏档案、截图文件、OCR 历史或模型安装索引。

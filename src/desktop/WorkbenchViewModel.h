@@ -74,6 +74,9 @@ public:
     QString theme() const { return theme_; }
     void setTheme(QString);
     Q_SIGNAL void themeChanged();
+    Q_PROPERTY(QString themeProblem READ themeProblem NOTIFY themeProblemChanged)
+    QString themeProblem() const { return themeProblem_; }
+    Q_SIGNAL void themeProblemChanged();
     Q_PROPERTY(bool dark READ dark NOTIFY darkChanged)
     bool dark() const { return dark_; }
     Q_SIGNAL void darkChanged();
@@ -280,7 +283,7 @@ private:
     QString pendingKey_, fontLanguage_;
     mutable QHash<QString, QStringList> fontCache_;
     quint64 keyVersion_{}, submittedKeyVersion_{};
-    bool minimized_{}, submitting_{};
+    bool minimized_{}, submitting_{}, themeOverride_{};
 
     template<class T>
     void publish(T& current, T next, void (WorkbenchViewModel::*notify)()) {
@@ -319,6 +322,7 @@ private:
     bool routeEdited_{};
     QString problem_{};
     QString theme_{};
+    QString themeProblem_{};
     bool dark_{};
 
     bool voiceVisible_{};

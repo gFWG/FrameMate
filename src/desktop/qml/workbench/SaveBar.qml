@@ -6,39 +6,42 @@ import MyASR.Workbench
 ColumnLayout {
     id: bar
     required property WorkbenchViewModel vm
-    visible: vm.needsRepair || vm.hasChanges || vm.saving || !!vm.problem
+    visible: vm.needsRepair || vm.hasChanges || vm.saving || !!vm.problem || !!vm.themeProblem
     spacing: WorkbenchMetrics.gap
-    Label {
+    component ErrorLabel: Label {
         Layout.fillWidth: true
-        visible: !bar.vm.saving && !!text
-        text: bar.vm.problem
+        visible: !!text
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
         color: WorkbenchTheme.error
         font.pixelSize: WorkbenchMetrics.hintSize
     }
+    ErrorLabel { text: bar.vm.themeProblem }
+    ErrorLabel { text: bar.vm.saving ? "" : bar.vm.problem }
     CheckBox {
         objectName: "repairConfirmed"
+        implicitHeight: WorkbenchMetrics.controlHeight
         visible: bar.vm.needsRepair
         enabled: !bar.vm.saving
         checked: bar.vm.repairConfirmed
-        text: "使用当前表单修复并替换设置文件"
+        text: "确认替换设置文件"
         onClicked: bar.vm.repairConfirmed = checked
     }
     SettingsGroup {
         visible: bar.vm.hasChanges || bar.vm.needsRepair || bar.vm.saving
         SettingsRow {
             first: true
-            title: bar.vm.saving ? "正在保存…" : bar.vm.needsRepair ? "需要修复设置" : "有未保存的更改"
+            title: bar.vm.saving ? "正在保存…" : bar.vm.needsRepair ? "需要修复设置" : "更改未保存"
             WorkbenchButton {
                 objectName: "discardSettings"
-                text: "取消全部更改"
+                text: "撤销更改"
+                large: true
                 enabled: bar.vm.hasChanges && !bar.vm.saving
                 onClicked: bar.vm.reset()
             }
             WorkbenchButton {
                 objectName: "saveSettings"
-                text: "保存全部更改"
+                text: "保存更改"
                 highlighted: true
                 enabled: bar.vm.ready && !bar.vm.saving && (bar.vm.hasChanges || bar.vm.needsRepair)
                     && (!bar.vm.needsRepair || bar.vm.repairConfirmed)
