@@ -293,7 +293,14 @@ if(BUILD_TESTING)
     add_test(NAME lexicon.replay COMMAND annotation_replay -o -,txt)
     set_tests_properties(lexicon.replay PROPERTIES LABELS lexicon RUN_SERIAL TRUE)
 
-    if(EXISTS "${PROJECT_SOURCE_DIR}/resources/dialogue_2000.csv")
+    add_executable(lexicon_measure EXCLUDE_FROM_ALL tests/lexicon/MeasureTokenizer.cpp)
+    target_link_libraries(lexicon_measure PRIVATE myasr_desktop Qt6::Core psapi)
+    target_compile_options(lexicon_measure PRIVATE /utf-8)
+    add_dependencies(lexicon_measure myasr_lexicon_resources)
+
+    set(MYASR_DIALOGUE_CSV "${PROJECT_SOURCE_DIR}/resources/dialogue_2000.csv" CACHE FILEPATH
+        "Optional UTF-8 id,text CSV for full dictionary regression")
+    if(EXISTS "${MYASR_DIALOGUE_CSV}")
         add_executable(corpus_replay tests/lexicon/CorpusReplay.cpp)
         target_link_libraries(corpus_replay PRIVATE myasr_desktop)
         add_dependencies(corpus_replay myasr_lexicon_resources)
@@ -302,8 +309,9 @@ if(BUILD_TESTING)
             -Executable "$<TARGET_FILE:corpus_replay>"
             -Original "${MYASR_UNIDIC_DIRECTORY}"
             -Compact "$<TARGET_FILE_DIR:corpus_replay>/resources/unidic"
+            -Csv "${MYASR_DIALOGUE_CSV}"
             -Resources "${PROJECT_SOURCE_DIR}/resources")
-        set_tests_properties(lexicon.corpus PROPERTIES LABELS lexicon)
+        set_tests_properties(lexicon.corpus PROPERTIES LABELS lexicon TIMEOUT 300)
     endif()
 endif()
 

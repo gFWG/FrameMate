@@ -121,8 +121,10 @@ struct OcrController::Impl {
         });
         connect(&capture,&ocr::GameCapture::frame,&q,[this](QImage frame){
             if (!active || frame.size()!=region) return;
+            const bool newDialogue = latest.isNull() || !page.rows.empty();
             latest=std::move(frame);
             if (gate.observe(Clock::now(),strokes.update(latest))) {
+                if (newDialogue) emit q.dialoguePending();
                 clearPage();
                 schedule();
             } else if (!busy && gate.hasResult() && backgroundChanged(source,latest,page.patch)) {

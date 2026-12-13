@@ -6,7 +6,11 @@ if(NOT MYASR_OCR_EXPERIMENT_ROOT)
         "SDK and weight cache created by PrepareOcrExperiment.ps1" FORCE)
 endif()
 set(ort_dir "${MYASR_OCR_EXPERIMENT_ROOT}/onnxruntime-win-x64-1.23.2")
-set(cv_dir "${MYASR_OCR_EXPERIMENT_ROOT}/opencv/build")
+set(MYASR_COMPACT_OPENCV_ROOT "${PROJECT_SOURCE_DIR}/out/ocr-compact/opencv/build" CACHE PATH
+    "OpenCV installation built by PrepareCompactOpenCV.ps1")
+set(cv_dir "${MYASR_COMPACT_OPENCV_ROOT}")
+set(cv_bin_dir "${cv_dir}/x64/vc17/bin")
+set(cv_lib_dir "${cv_dir}/x64/vc17/lib")
 set(ocr_model_dir "${MYASR_OCR_EXPERIMENT_ROOT}/model")
 set(cv_lib "opencv_world4120$<$<CONFIG:Debug>:d>")
 
@@ -29,19 +33,28 @@ myasr_verify_ocr_file("${ocr_model_dir}/rec/inference.yml"
     ab078671bb49f06228eadccd34f1bb501e157f7a047095ffb943ba81512c77d1)
 myasr_verify_ocr_file("${ort_dir}/lib/onnxruntime.dll"
     dec964ab1ee36cc9b0ae247d13b376627992fc57dec0454354017ab8fd84f1ea)
-myasr_verify_ocr_file("${cv_dir}/x64/vc16/bin/opencv_world4120.dll"
-    0455560c75bc456b5f758c94af653b6f0397ed8a28b9605cf52c62e7c8f18781)
-myasr_verify_ocr_file("${cv_dir}/x64/vc16/bin/opencv_world4120d.dll"
-    405ee9e5ce78d0093ea617de10c1d9a319e85cbcaab6250e62385f6c57a84bb3)
+set(cv_hash_manifest "${cv_dir}/myasr-opencv-sha256.txt")
+if(NOT EXISTS "${cv_hash_manifest}")
+    message(FATAL_ERROR "Missing compact OpenCV manifest: ${cv_hash_manifest}. Run tools/PrepareCompactOpenCV.ps1.")
+endif()
+file(STRINGS "${cv_hash_manifest}" cv_hashes)
+list(LENGTH cv_hashes cv_hash_count)
+if(NOT cv_hash_count EQUAL 2)
+    message(FATAL_ERROR "Invalid compact OpenCV manifest: ${cv_hash_manifest}")
+endif()
+list(GET cv_hashes 0 cv_release_hash)
+list(GET cv_hashes 1 cv_debug_hash)
+myasr_verify_ocr_file("${cv_bin_dir}/opencv_world4120.dll" "${cv_release_hash}")
+myasr_verify_ocr_file("${cv_bin_dir}/opencv_world4120d.dll" "${cv_debug_hash}")
 foreach(path IN ITEMS
         "${ort_dir}/include/onnxruntime_cxx_api.h" "${ort_dir}/lib/onnxruntime.lib"
         "${ort_dir}/lib/onnxruntime.dll" "${ort_dir}/LICENSE" "${ort_dir}/ThirdPartyNotices.txt"
         "${cv_dir}/include/opencv2/core.hpp" "${cv_dir}/LICENSE"
-        "${cv_dir}/etc/licenses/zlib-LICENSE"
-        "${cv_dir}/x64/vc16/lib/opencv_world4120.lib"
-        "${cv_dir}/x64/vc16/lib/opencv_world4120d.lib"
-        "${cv_dir}/x64/vc16/bin/opencv_world4120.dll"
-        "${cv_dir}/x64/vc16/bin/opencv_world4120d.dll")
+        "${cv_dir}/etc/licenses/SoftFloat-COPYING.txt"
+        "${cv_lib_dir}/opencv_world4120.lib"
+        "${cv_lib_dir}/opencv_world4120d.lib"
+        "${cv_bin_dir}/opencv_world4120.dll"
+        "${cv_bin_dir}/opencv_world4120d.dll")
     if(NOT EXISTS "${path}")
         message(FATAL_ERROR "Missing OCR dependency: ${path}. Run tools/PrepareOcrExperiment.ps1.")
     endif()
@@ -56,13 +69,13 @@ target_compile_definitions(myasr_ocr_engine PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN
 target_include_directories(myasr_ocr_engine PRIVATE src)
 target_include_directories(myasr_ocr_engine SYSTEM PRIVATE "${ort_dir}/include" "${cv_dir}/include")
 target_link_libraries(myasr_ocr_engine PRIVATE Qt6::Gui "${ort_dir}/lib/onnxruntime.lib"
-    "${cv_dir}/x64/vc16/lib/${cv_lib}.lib")
+    "${cv_lib_dir}/${cv_lib}.lib")
 
 add_custom_target(myasr_ocr_resources
     COMMAND ${CMAKE_COMMAND} -E make_directory "${myasr_runtime_dir}/resources/ocr/det"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${myasr_runtime_dir}/resources/ocr/rec"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${ort_dir}/lib/onnxruntime.dll" "${cv_dir}/x64/vc16/bin/${cv_lib}.dll" "${myasr_runtime_dir}"
+        "${ort_dir}/lib/onnxruntime.dll" "${cv_bin_dir}/${cv_lib}.dll" "${myasr_runtime_dir}"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${ocr_model_dir}/det/inference.onnx" "${ocr_model_dir}/det/inference.yml"
         "${myasr_runtime_dir}/resources/ocr/det"
@@ -98,7 +111,7 @@ if(BUILD_TESTING)
         MYASR_OCR_MODEL_DIR="${ocr_model_dir}")
     target_include_directories(ocr_replay SYSTEM PRIVATE "${ort_dir}/include" "${cv_dir}/include")
     target_link_libraries(ocr_replay PRIVATE myasr_desktop "${ort_dir}/lib/onnxruntime.lib"
-        "${cv_dir}/x64/vc16/lib/${cv_lib}.lib")
+        "${cv_lib_dir}/${cv_lib}.lib")
     add_dependencies(ocr_replay myasr_lexicon_resources myasr_ocr_resources)
     add_test(NAME ocr.model.reference COMMAND ocr_replay reference)
     add_test(NAME ocr.render.fit COMMAND ocr_replay fit)

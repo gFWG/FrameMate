@@ -3,11 +3,14 @@
 #include "desktop/OcrLayout.h"
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDataStream>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFont>
 #include <QGuiApplication>
 #include <QImage>
+#include <QIODevice>
 #include <QPainter>
 
 #include <algorithm>
@@ -80,6 +83,26 @@ void checkPage(const Page& page, const QImage& input, size_t expectedRows) {
     for (const auto& row : page.rows)
         require(!row.text.isEmpty() && !row.ink.isEmpty() && input.rect().contains(row.ink),
                 "invalid row text or geometry");
+}
+
+// Compare the exact production results across two DLL builds without putting
+// the user's screenshot or dialogue in test logs. Exclude scanline padding.
+void logPageDigests(const Page& page, size_t sample) {
+    QByteArray text, boxes;
+    QDataStream textStream(&text, QIODevice::WriteOnly);
+    QDataStream boxStream(&boxes, QIODevice::WriteOnly);
+    for (const auto& row : page.rows) {
+        textStream << row.text;
+        boxStream << row.ink;
+    }
+    QCryptographicHash patch(QCryptographicHash::Sha256);
+    for (int y = 0; y < page.patch.height(); ++y)
+        patch.addData(QByteArrayView(reinterpret_cast<const char*>(page.patch.constScanLine(y)),
+                                    page.patch.width() * 4));
+    std::cout << "result=" << sample
+              << " text=" << QCryptographicHash::hash(text, QCryptographicHash::Sha256).toHex().constData()
+              << " boxes=" << QCryptographicHash::hash(boxes, QCryptographicHash::Sha256).toHex().constData()
+              << " patch=" << patch.result().toHex().constData() << '\n';
 }
 
 void checkLayout(const Page& page, QImage image, size_t sample) {
@@ -180,6 +203,7 @@ int main(int argc, char** argv) {
             auto page = engine->recognize(image);
             const double ms = timer.nsecsElapsed() / 1000000.0;
             checkPage(page, image, expectedRows);
+            logPageDigests(page, i + 1);
             timer.restart();
             checkLayout(page, image, i+1);
             const double renderMs = timer.nsecsElapsed() / 1000000.0;

@@ -46,6 +46,7 @@ public:
 signals:
     void changed();
     void modeChanged(bool enabled);
+    void dialoguePending();
     void analysisRequested();
     void returned();
     void pickingFinished(bool selected);

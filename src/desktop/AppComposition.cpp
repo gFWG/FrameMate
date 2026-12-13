@@ -55,6 +55,7 @@ struct AppComposition::Impl {
     std::function<std::unique_ptr<QWindow>()> settingsFactory;
     lexicon::LexiconAnalyze analyzeWords;
     std::unique_ptr<lexicon::LexiconWorker> wordWorker;
+    bool pendingJapanese{};
     std::shared_ptr<const lexicon::VocabularyIndex> dictionary;
     DictVersion dictionaryVersion;
     QString tokenizerIssue;
@@ -89,6 +90,7 @@ struct AppComposition::Impl {
             else resumeAfterOcr();
         });
         QObject::connect(&ocr,&OcrController::analysisRequested,&app,[this]{pumpLexicon();});
+        QObject::connect(&ocr,&OcrController::dialoguePending,&app,[this]{warmUpLexicon();});
         inferenceTimer.setSingleShot(true);
         inferenceTimer.setTimerType(Qt::PreciseTimer);
         QObject::connect(&inferenceTimer,&QTimer::timeout,&app,[this]{
@@ -182,6 +184,11 @@ struct AppComposition::Impl {
                     app.dispatch(std::move(result));
                 });
         }
+    }
+    void warmUpLexicon() {
+        if (closing || !dictionary || !tokenizerIssue.isEmpty()) return;
+        ensureWordWorker();
+        wordWorker->warmUp();
     }
     void pumpLexicon() {
         if (closing) return;
@@ -283,6 +290,9 @@ struct AppComposition::Impl {
             overlay.trackCaption(state.captions,controller.history(),state.run);
         }
         tray.refresh();
+        const bool pending = state.language == "ja" && state.captions.processing && !ocr.ocrMode();
+        if (pending && !pendingJapanese) warmUpLexicon();
+        pendingJapanese = pending;
         pumpLexicon();
     }
     void shutdownReturned() {

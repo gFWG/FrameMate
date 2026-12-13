@@ -35,12 +35,6 @@ $files = @(
         Url = 'https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-win-x64-1.23.2.zip'
         Size = 78127794
         Sha256 = '0b38df9af21834e41e73d602d90db5cb06dbd1ca618948b8f1d66d607ac9f3cd'
-    },
-    @{
-        Path = 'opencv-4.12.0-windows.exe'
-        Url = 'https://github.com/opencv/opencv/releases/download/4.12.0/opencv-4.12.0-windows.exe'
-        Size = 186838616
-        Sha256 = 'b753b14d880b9bc8d89d6acd3b665c040baec0211078435432fcae117db707af'
     }
 )
 
@@ -79,16 +73,6 @@ $archives = @(
         File = 'onnxruntime-win-x64-1.23.2.zip'
         Directory = 'onnxruntime-win-x64-1.23.2'
         Members = @()
-    },
-    @{
-        File = 'opencv-4.12.0-windows.exe'
-        Directory = 'opencv'
-        Members = @(
-            'opencv/build/include',
-            'opencv/build/x64/vc16/lib',
-            'opencv/build/x64/vc16/bin/opencv_world4120.dll',
-            'opencv/build/x64/vc16/bin/opencv_world4120d.dll'
-        )
     }
 )
 foreach ($archive in $archives) {
@@ -99,30 +83,15 @@ foreach ($archive in $archives) {
     }
 }
 
-$opencvLicense = Join-Path $root 'opencv/build/LICENSE'
-$opencvThirdParty = Join-Path $root 'opencv/build/etc/licenses'
-if (-not (Test-Path -LiteralPath $opencvLicense -PathType Leaf) -or
-    -not (Test-Path -LiteralPath $opencvThirdParty -PathType Container)) {
-    & tar.exe -xf (Join-Path $root 'opencv-4.12.0-windows.exe') -C $root `
-        'opencv/build/LICENSE' 'opencv/build/etc/licenses'
-    if ($LASTEXITCODE -ne 0) { throw 'Could not extract OpenCV licenses' }
-}
-
 $required = @(
     'onnxruntime-win-x64-1.23.2/include/onnxruntime_cxx_api.h',
     'onnxruntime-win-x64-1.23.2/lib/onnxruntime.lib',
-    'onnxruntime-win-x64-1.23.2/lib/onnxruntime.dll',
-    'opencv/build/include/opencv2/core.hpp',
-    'opencv/build/include/opencv2/imgproc.hpp',
-    'opencv/build/include/opencv2/photo.hpp',
-    'opencv/build/x64/vc16/lib/opencv_world4120.lib',
-    'opencv/build/x64/vc16/lib/opencv_world4120d.lib',
-    'opencv/build/x64/vc16/bin/opencv_world4120.dll',
-    'opencv/build/x64/vc16/bin/opencv_world4120d.dll'
+    'onnxruntime-win-x64-1.23.2/lib/onnxruntime.dll'
 )
 foreach ($relative in $required) {
     if (-not (Test-Path -LiteralPath (Join-Path $root $relative) -PathType Leaf)) {
         throw "Extracted SDK is incomplete: $relative"
     }
 }
-Write-Output "OCR experiment dependencies ready at $root"
+Write-Output "OCR models and ONNX Runtime ready at $root"
+Write-Output 'Prepare OpenCV separately using tools/PrepareCompactOpenCV.ps1.'

@@ -3,6 +3,7 @@
 
 #include "lexicon/VocabularyIndex.h"
 #include <QThread>
+#include <QTimer>
 
 using namespace myasr::lexicon;
 
@@ -11,10 +12,22 @@ struct LexiconWorker::Impl {
         QString directory;
         LexiconAnalyze analyzeOverride;
         std::unique_ptr<Tokenizer> tokenizer;
+        QTimer* idle = new QTimer(this);
+
+        explicit Engine(std::chrono::milliseconds retention) {
+            idle->setSingleShot(true);
+            idle->setInterval(retention);
+            connect(idle, &QTimer::timeout, this, [this] { tokenizer.reset(); });
+        }
+
+        void prepare() {
+            if (!tokenizer) tokenizer = std::make_unique<Tokenizer>(directory);
+            idle->start();
+        }
 
         Analysis run(std::string_view text, const VocabularyIndex& index) {
             if (analyzeOverride) return analyzeOverride(text, index);
-            if (!tokenizer) tokenizer = std::make_unique<Tokenizer>(directory);
+            prepare();
             return tokenizer->analyze(text, index);
         }
     };
@@ -22,10 +35,11 @@ struct LexiconWorker::Impl {
     QThread thread;
     myasr::resources::ThreadReturn nativeReturn{thread};
     bool stopping{},returned{};
-    Engine* engine = new Engine;
+    Engine* engine;
     Completed completed;
 
-    Impl(QString directory, LexiconAnalyze analyze, Completed done) : completed(std::move(done)) {
+    Impl(QString directory, LexiconAnalyze analyze, Completed done, std::chrono::milliseconds retention)
+        : engine(new Engine(retention)), completed(std::move(done)) {
         engine->directory = std::move(directory);
         engine->analyzeOverride = std::move(analyze);
         engine->moveToThread(&thread);
@@ -38,9 +52,25 @@ struct LexiconWorker::Impl {
     }
 };
 
-LexiconWorker::LexiconWorker(QString directory, LexiconAnalyze analyze, Completed done)
-    : d(std::make_unique<Impl>(std::move(directory), std::move(analyze), std::move(done))) {}
+LexiconWorker::LexiconWorker(QString directory, LexiconAnalyze analyze, Completed done,
+                             std::chrono::milliseconds retention)
+    : d(std::make_unique<Impl>(std::move(directory), std::move(analyze), std::move(done), retention)) {}
 LexiconWorker::~LexiconWorker() = default;
+
+void LexiconWorker::warmUp() {
+    if (busy_ || d->stopping) return;
+    // Queue on the same thread as analyzeText. There is no additional analysis
+    // slot, and a final arriving during decompression stays in order.
+    auto* engine = d->engine;
+    QMetaObject::invokeMethod(engine, [engine] {
+        if (engine->analyzeOverride) return;
+        try {
+            engine->prepare();
+        } catch (...) {
+            // Best effort. The actual lookup still owns error reporting.
+        }
+    }, Qt::QueuedConnection);
+}
 
 bool LexiconWorker::finishShutdown(std::function<void()> returned) {
     if (busy_) return false;

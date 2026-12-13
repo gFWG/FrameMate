@@ -1,6 +1,7 @@
 #include "desktop/AppComposition.h"
 #include "desktop/WordHitTest.h"
 #include "lexicon/Tokenizer.h"
+#include "lexicon/LexiconWorker.h"
 #include "lexicon/VocabularyIndex.h"
 #include "resources/SettingsStore.h"
 
@@ -281,6 +282,74 @@ private slots:
 
         Tokenizer missing(resource("/resources/missing"));
         QVERIFY(!missing.analyze("猫", *index).resourceError.isEmpty());
+    }
+
+    void compressedResourceIntegrity_data() {
+        QTest::addColumn<QString>("file");
+        QTest::addColumn<int>("offset");
+        QTest::newRow("matrix-truncated") << "matrix.bin.lzms" << -1;
+        QTest::newRow("sys-header") << "sys.dic.lzms" << 16;
+        QTest::newRow("matrix-length") << "matrix.bin.lzms" << 51;
+        QTest::newRow("sys-data") << "sys.dic.lzms" << 8192;
+    }
+
+    void compressedResourceIntegrity() {
+        QFETCH(QString, file);
+        QFETCH(int, offset);
+        QTemporaryDir area;
+        QVERIFY(area.isValid());
+        const QDir installed(resource("/resources/unidic"));
+        for (const auto& name : installed.entryList(QDir::Files))
+            QVERIFY(QFile::copy(installed.filePath(name), area.filePath(name)));
+        QFile damaged(area.filePath(file));
+        QVERIFY(damaged.open(QIODevice::ReadWrite));
+        if (offset < 0) {
+            QVERIFY(damaged.resize(damaged.size() - 1));
+        } else {
+            QVERIFY(damaged.seek(offset));
+            char byte{};
+            QVERIFY(damaged.getChar(&byte));
+            QVERIFY(damaged.seek(offset));
+            QVERIFY(damaged.putChar(char(byte ^ 0x40)));
+        }
+        damaged.close();
+        QString error;
+        const auto index = VocabularyIndex::load(resource("/resources/vocabulary.csv"), error);
+        QVERIFY(index);
+        const auto result = Tokenizer(area.path()).analyze("猫", *index);
+        QVERIFY(!result.resourceError.isEmpty());
+        QVERIFY(result.spans.empty());
+    }
+
+    void workerWarmUpAndIdleRelease() {
+        QTemporaryDir area;
+        QVERIFY(area.isValid());
+        const QDir installed(resource("/resources/unidic"));
+        for (const auto& name : installed.entryList(QDir::Files))
+            QVERIFY(QFile::copy(installed.filePath(name), area.filePath(name)));
+        QString error;
+        const auto index = VocabularyIndex::load(resource("/resources/vocabulary.csv"), error);
+        QVERIFY(index);
+        std::optional<Analysis> result;
+        LexiconWorker worker(area.path(), {}, {}, std::chrono::milliseconds(500));
+        auto lookup = [&] {
+            result.reset();
+            worker.analyzeText("猫", index, [&](Analysis value) { result = std::move(value); });
+        };
+        worker.warmUp();
+        lookup();
+        QTRY_VERIFY(result.has_value());
+        QCOMPARE(result->spans.size(), size_t(1));
+        // An active tokenizer owns the decoded bytes. Once idle, the next
+        // lookup must reopen the resource and notice it is no longer valid.
+        QVERIFY(write(area.filePath("sys.dic.lzms"), "broken"));
+        lookup();
+        QTRY_VERIFY(result.has_value());
+        QCOMPARE(result->spans.size(), size_t(1));
+        QTest::qWait(800);
+        lookup();
+        QTRY_VERIFY(result.has_value());
+        QVERIFY(!result->resourceError.isEmpty());
     }
 
     void rejectsWrongNativeSchema_data() {

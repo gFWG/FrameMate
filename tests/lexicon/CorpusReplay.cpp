@@ -20,7 +20,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     const QFileInfo originalFile(QDir(args[1]).filePath("sys.dic"));
-    const QFileInfo compactFile(QDir(args[2]).filePath("sys.dic"));
+    const QFileInfo compactFile(QDir(args[2]).filePath("sys.dic.lzms"));
     if (!compactFile.isFile() || compactFile.size() >= originalFile.size()) {
         qCritical() << "Expected a smaller derived dictionary.";
         return 1;

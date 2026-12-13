@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.21)
+file(SHA256 "${source}" digest)
+if(NOT digest STREQUAL expected)
+    message(FATAL_ERROR "Unexpected UniDic input: ${source} (${digest})")
+endif()
+execute_process(COMMAND "${generator}" "${source}" "${destination}.tmp" COMMAND_ERROR_IS_FATAL ANY)
+file(RENAME "${destination}.tmp" "${destination}")
