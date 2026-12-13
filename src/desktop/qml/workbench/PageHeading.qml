@@ -33,7 +33,7 @@ RowLayout {
                 Layout.minimumWidth: 0
                 Layout.preferredWidth: stateText.implicitWidth + 31
                 implicitHeight: stateText.implicitHeight + 6
-                color: heading.active ? WorkbenchTheme.selected : WorkbenchTheme.line
+                color: heading.active ? WorkbenchTheme.secondaryBackground : WorkbenchTheme.line
                 radius: height / 2
                 Rectangle {
                     x: 9
@@ -45,7 +45,7 @@ RowLayout {
                     id: stateText
                     anchors { left: parent.left; leftMargin: 22; right: parent.right; rightMargin: 9; verticalCenter: parent.verticalCenter }
                     text: heading.status
-                    color: heading.active ? WorkbenchTheme.accentInk : WorkbenchTheme.muted
+                    color: heading.active ? WorkbenchTheme.secondaryInk : WorkbenchTheme.muted
                     font.pixelSize: WorkbenchMetrics.hintSize
                     textFormat: Text.PlainText
                     elide: Text.ElideRight

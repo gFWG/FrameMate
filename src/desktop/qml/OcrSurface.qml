@@ -4,9 +4,14 @@ import QtQuick.Window
 
 Item {
     id: surface
+    ThemePalette {
+        id: chrome
+        dark: desktop.view.darkTheme
+    }
 
     OverlayButtonVisual {
         objectName: "ocrMenuButton"
+        theme: chrome
         visible: ocrHost.showButton
         x: ocrHost.buttonRect.x
         y: ocrHost.buttonRect.y
@@ -20,6 +25,7 @@ Item {
 
     OverlayButtonVisual {
         objectName: "ocrRefreshButton"
+        theme: chrome
         visible: ocrHost.showButton
         x: ocrHost.refreshRect.x
         y: ocrHost.refreshRect.y
@@ -33,6 +39,7 @@ Item {
 
     WordTip {
         anchorItem: surface
+        theme: chrome
         hit: ocrHost.wordTip
     }
 
@@ -43,7 +50,12 @@ Item {
         flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus | Qt.WindowStaysOnTopHint
         width: 166
         height: items.implicitHeight + 10
-        color: desktop.view.darkTheme ? "#2d282d" : "#fffefd"
+        color: chrome.surface
+        Rectangle {
+            anchors.fill: parent
+            color: "transparent"
+            border.color: chrome.controlBorder
+        }
         Column {
             id: items
             x: 5
@@ -60,12 +72,12 @@ Item {
                     hoverEnabled: true
                     contentItem: Text {
                         text: parent.text
-                        color: desktop.view.darkTheme ? "#fff4ec" : "#39292e"
+                        color: chrome.ink
                         verticalAlignment: Text.AlignVCenter
                     }
                     background: Rectangle {
                         radius: 5
-                        color: parent.hovered ? (desktop.view.darkTheme ? "#513338" : "#ffe3de") : "transparent"
+                        color: parent.down ? chrome.selected : parent.hovered ? chrome.hover : "transparent"
                     }
                     onClicked: {
                         menu.hide()

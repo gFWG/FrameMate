@@ -21,6 +21,14 @@ Rectangle {
     onDesiredHeightChanged: if (host) host.layoutLater()
     property bool hovered: hover.hovered
     HoverHandler { id: hover; acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad }
+    ThemePalette {
+        id: chrome
+        dark: desktop.view.darkTheme
+    }
+    ThemePalette {
+        id: captionPalette
+        dark: root.backgroundColor.hslLightness < 0.5
+    }
 
     MouseArea {
         anchors.fill: parent
@@ -53,18 +61,17 @@ Rectangle {
         onOpened: if (root.host) root.host.presentCaptionMenu(contentItem, Qt.size(implicitWidth, implicitHeight))
         font.family: "Microsoft YaHei UI"
         font.pixelSize: 14
-        palette.window: desktop.view.darkTheme ? "#2d282d" : "#fffefd"
-        readonly property color menuInk: desktop.view.darkTheme ? "#fff4ec" : "#39292e"
-        palette.windowText: menuInk
-        palette.text: menuInk
-        palette.highlight: desktop.view.darkTheme ? "#513338" : "#ffe3de"
-        palette.highlightedText: menuInk
+        palette.window: chrome.surface
+        palette.windowText: chrome.ink
+        palette.text: chrome.ink
+        palette.light: chrome.hover
+        palette.midlight: chrome.selected
         background: Rectangle {
             implicitWidth: 180
             implicitHeight: 40
             radius: 6
             color: menu.palette.window
-            border.color: desktop.view.darkTheme ? "#483e44" : "#efdfd7"
+            border.color: chrome.controlBorder
         }
         MenuItem { objectName: "hideMenuItem"; text: "隐藏浮窗"; onTriggered: desktop.command(Commands.ToggleVisible) }
         MenuItem {
@@ -87,8 +94,10 @@ Rectangle {
             objectName: "statusDot"
             anchors.verticalCenter: parent.verticalCenter
             width: 8; height: 8; radius: 4
-            color: desktop.view.tone === "green" ? "#7ce5a1" : desktop.view.tone === "amber" ? "#ffb347" : desktop.view.tone === "red" ? "#ff8179" : "#b0b7b3"
-            border.color: "#7539292e"
+            color: desktop.view.tone === "green" ? captionPalette.success
+                 : desktop.view.tone === "amber" ? captionPalette.detail
+                 : desktop.view.tone === "red" ? captionPalette.error : captionPalette.muted
+            border.color: captionPalette.controlBorder
             SequentialAnimation on opacity {
                 running: desktop.view.processing && !desktop.view.reducedMotion && root.visible
                 loops: Animation.Infinite
@@ -137,7 +146,7 @@ Rectangle {
         onHeightChanged: if (root.host) root.host.invalidateWordHover()
         onVisibleChanged: if (root.host) root.host.invalidateWordHover()
         onContentYChanged: if (root.host) root.host.invalidateWordHover()
-        ScrollBar.vertical: ScrollBar { }
+        ScrollBar.vertical: ScrollBar { palette.mid: captionPalette.muted }
         CaptionEffects {
             width: document.width
             text: pane.value
@@ -207,6 +216,7 @@ Rectangle {
         hoverEnabled: true
         contentItem: Item { }
         background: OverlayButtonVisual {
+            theme: chrome
             glyph: control.glyph
             highlighted: control.down || control.hovered
             opacity: control.enabled ? 1 : 0.38
@@ -276,6 +286,7 @@ Rectangle {
     WordTip {
         id: tipWindow
         anchorItem: root
+        theme: chrome
         hit: root.host ? root.host.wordTip : ({})
     }
     MouseArea {

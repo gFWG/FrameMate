@@ -5,6 +5,7 @@ import QtQuick.Window
 Window {
     id: tipWindow
     required property Item anchorItem
+    required property ThemePalette theme
     property var hit: ({})
     objectName: "wordTipWindow"
     transientParent: anchorItem.Window.window
@@ -27,10 +28,6 @@ Window {
     width: wordTip.width
     height: wordTip.height
     visible: wordTip.wordKey.length > 0 && anchorItem.visible && !!anchorItem.Window.window && anchorItem.Window.window.visible
-    ThemePalette {
-        id: theme
-        dark: desktop.view.darkTheme
-    }
     Rectangle {
         id: wordTip
         objectName: "wordTip"
@@ -39,9 +36,9 @@ Window {
             [hit.line, hit.historyId, hit.version, hit.begin16, hit.end16, hit.preview].join("/")
         onWordKeyChanged: tipViewport.contentY = 0
         visible: tipWindow.visible
-        width: Math.min(tipWindow.work.width, 560, Math.max(130, tipText.implicitWidth + 20,
-                        tipHeadword.implicitWidth + tipLevel.implicitWidth + 29, tipReading.implicitWidth + 20))
-        height: Math.min(tipWindow.work.height / 2, tipContent.implicitHeight + 14)
+        width: Math.min(tipWindow.work.width, 560, Math.max(192, 29 + Math.max(tipText.implicitWidth,
+                        tipHeader.preferredWidth, tipReading.implicitWidth + 16)))
+        height: Math.min(tipWindow.work.height / 2, tipContent.implicitHeight + 20)
         HoverHandler {
             id: tipHover
             acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
@@ -54,63 +51,98 @@ Window {
                 event.accepted = true
             }
         }
-        color: theme.surface
-        border.color: theme.line
-        radius: 6
+        color: tipWindow.theme.window
+        border.color: tipWindow.theme.controlBorder
+        radius: 9
         Flickable {
             id: tipViewport
             objectName: "wordTipViewport"
             anchors.fill: parent
-            anchors.margins: 7
-            anchors.leftMargin: 10
-            anchors.rightMargin: 10
+            anchors.margins: 10
             contentWidth: width
             contentHeight: tipContent.implicitHeight
             interactive: false
             clip: true
             ScrollIndicator.vertical: ScrollIndicator {
                 active: tipViewport.contentHeight > tipViewport.height
-                palette.mid: theme.muted
+                palette.mid: tipWindow.theme.accentInk
             }
             Column {
                 id: tipContent
-                width: tipViewport.width
-                spacing: 3
-                Row {
+                width: Math.max(0, tipViewport.width - 9)
+                spacing: 8
+                Rectangle {
                     id: tipHeader
+                    readonly property int inset: 10
+                    readonly property int gap: 8
+                    readonly property bool hasLevel: tipLevel.text.length > 0
+                    readonly property real preferredWidth: 2 * inset + 3 + tipHeadword.implicitWidth +
+                        (hasLevel ? gap + levelBadge.width : 0)
                     width: parent.width
-                    spacing: 9
+                    height: Math.max(tipHeadword.height, hasLevel ? levelBadge.height : 0) + 14
+                    color: tipWindow.theme.selected
+                    radius: 6
+                    Rectangle {
+                        objectName: "wordTipAccent"
+                        anchors { left: parent.left; top: parent.top; bottom: parent.bottom; margins: 4 }
+                        width: 3
+                        radius: 2
+                        color: tipWindow.theme.accent
+                    }
                     Text {
                         id: tipHeadword
-                        width: Math.min(implicitWidth, Math.max(0, tipHeader.width - tipLevel.implicitWidth - tipHeader.spacing))
+                        x: tipHeader.inset + 3
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Math.max(0, tipHeader.width - x - tipHeader.inset -
+                                        (tipHeader.hasLevel ? levelBadge.width + tipHeader.gap : 0))
                         wrapMode: Text.WrapAnywhere
                         text: wordTip.hit.surface || ""
                         textFormat: Text.PlainText
-                        color: theme.ink
+                        color: tipWindow.theme.ink
                         font.family: "Yu Gothic UI"
                         font.pointSize: desktop.view.lookupFontSize + 2
                         font.weight: Font.DemiBold
                     }
-                    Text {
-                        id: tipLevel
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: wordTip.hit.level || ""
-                        visible: text.length > 0
-                        color: theme.accentInk
-                        font.family: "Segoe UI"
-                        font.pointSize: Math.max(1, desktop.view.lookupFontSize - 2)
+                    Rectangle {
+                        id: levelBadge
+                        objectName: "wordTipLevel"
+                        anchors { right: parent.right; rightMargin: tipHeader.inset; verticalCenter: parent.verticalCenter }
+                        width: tipLevel.implicitWidth + 12
+                        height: tipLevel.implicitHeight + 4
+                        visible: tipHeader.hasLevel
+                        radius: height / 2
+                        color: tipWindow.theme.detail
+                        Text {
+                            id: tipLevel
+                            anchors.centerIn: parent
+                            text: wordTip.hit.level || ""
+                            textFormat: Text.PlainText
+                            color: tipWindow.theme.selectedText
+                            font.family: "Segoe UI"
+                            font.pointSize: Math.max(1, desktop.view.lookupFontSize - 2)
+                            font.weight: Font.DemiBold
+                        }
                     }
                 }
-                Text {
-                    id: tipReading
-                    width: parent.width
-                    text: [wordTip.hit.reading, wordTip.hit.pos1].filter(value => !!value).join("  ·  ")
-                    visible: text.length > 0
-                    textFormat: Text.PlainText
-                    wrapMode: Text.Wrap
-                    color: theme.muted
-                    font.family: "Yu Gothic UI"
-                    font.pointSize: desktop.view.lookupFontSize
+                Rectangle {
+                    objectName: "wordTipReading"
+                    width: Math.min(parent.width, tipReading.implicitWidth + 16)
+                    height: tipReading.height + 8
+                    visible: tipReading.text.length > 0
+                    color: tipWindow.theme.secondary
+                    radius: 5
+                    Text {
+                        id: tipReading
+                        x: 8
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Math.max(0, parent.width - 16)
+                        text: [wordTip.hit.reading, wordTip.hit.pos1].filter(value => !!value).join("  ·  ")
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        color: tipWindow.theme.selectedText
+                        font.family: "Yu Gothic UI"
+                        font.pointSize: desktop.view.lookupFontSize
+                    }
                 }
                 Text {
                     id: tipText
@@ -119,7 +151,7 @@ Window {
                     visible: text.length > 0
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap
-                    color: theme.ink
+                    color: tipWindow.theme.ink
                     font.family: "Microsoft YaHei UI"
                     font.pointSize: desktop.view.lookupFontSize
                 }

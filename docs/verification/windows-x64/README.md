@@ -55,6 +55,14 @@ ctest --preset win-release -L '^package$'
 ./tests/package/ReadOnlyStage.ps1 -Stage out/stage -CMake (Get-Command cmake).Source
 ```
 
+## 2026-12-13 深浅配色统一
+
+语音与 OCR 共用词卡。回归打开词卡后切换深浅主题，分别核对珊瑚粉词面标记、金黄读音区、橙色 JLPT 标识、暖色背景和释义文字，同时检查长释义滚动。工作台与语音浮窗回归检查菜单及按钮颜色，OCR 原生回归检查深浅两套菜单及按钮，并继续覆盖选窗、框选、查词和输入释放。
+
+Windows x64 Debug 和 Release 编译通过，工作台 QML 静态检查通过。主机执行 `ctest --preset win-debug -LE '^(native|package)$' --parallel 3`，125 项全部通过，耗时 124.71 秒。`ctest --preset win-release --parallel 3` 的 136 项全部通过，耗时 119.58 秒，包含 8 项原生测试和 3 项发布包检查。
+
+Release 安装于 `out/stage-palette`。`out/FrameMate-win-x64-palette.zip` 与安装目录逐项核对了路径、大小和 SHA-256。目录共 1,115 个文件、142,875,194 字节。ZIP 为 82,604,475 字节，SHA-256 为 `52CBB0A9A68BE65EE8DF64D2C2BAD66EC5795EA95A9F322C06DE638E07D295FD`。打包校验完成后确认此前两个暂存目录未被使用，清理了这两个目录和对应 ZIP。
+
 ## 2026-12-13 描边颜色与词卡主题
 
 构建 Windows x64 Debug 和 Release，工作台 QML 静态检查通过。设置回归覆盖旧配置自动描边、两种模式独立持久化、取色时取消及恢复自动颜色。字幕回归确认保存后重绘描边。OCR 排版回归确认改色只重绘，保留已锁定的字号和查词命中位置。查词回归在词卡打开时切换深浅主题，并检查长释义滚动。
@@ -63,7 +71,7 @@ ctest --preset win-release -L '^package$'
 
 Release 安装于 `out/stage-outline`。`out/FrameMate-win-x64-outline.zip` 与安装目录的 1,115 个文件逐项核对了路径、大小和 SHA-256，展开大小 142,858,298 字节。ZIP 大小为 82,599,111 字节，SHA-256 为 `469092C2E34CD4F98E71BB7F589C7FB3799D5472DC9A1E57896BD9DAE24C5DA9`。
 
-`out/stage-ocr-font` 中的旧版仍在运行。清理期间移除的两个插件已从对应 ZIP 恢复，整个旧目录重新通过逐文件核对。保留该目录及其 ZIP。
+当次清理时，`out/stage-ocr-font` 中的旧版仍在运行。清理期间移除的两个插件已从对应 ZIP 恢复，整个旧目录重新通过逐文件核对，因此当时保留该目录及其 ZIP。
 
 ## 2026-12-13 窗口 OCR 字号锁定
 

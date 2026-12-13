@@ -53,7 +53,8 @@ GridLayout {
             Rectangle {
                 visible: !root.compact && tab.running
                 implicitWidth: 7; implicitHeight: 7; radius: 4
-                color: WorkbenchTheme.accent
+                color: WorkbenchTheme.secondary
+                border.color: WorkbenchTheme.secondaryInk
             }
         }
         Accessible.name: text

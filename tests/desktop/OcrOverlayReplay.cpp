@@ -231,6 +231,17 @@ int main(int argc, char** argv) {
     auto* menu = overlay.rootObject()->findChild<QQuickWindow*>("ocrMenu");
     if (!menu || !waitUntil([&] { return menu->isVisible(); })) return 23;
     if (shared->gameRightClicks || GetForegroundWindow() != gameHwnd) return 24;
+    auto* toolbar = overlay.rootObject()->findChild<QQuickItem*>("ocrMenuButton");
+    if (!toolbar) return 34;
+    for (const bool dark : {false, true}) {
+        app.desktop().previewTheme(dark ? "dark" : "light");
+        const QColor surface(dark ? "#2d282d" : "#fffefd");
+        const QColor hover(dark ? "#513338" : "#ffe3de");
+        if (!waitUntil([&] {
+                const auto button = toolbar->property("color").value<QColor>();
+                return menu->color() == surface && (button == surface || button == hover);
+            })) return 34;
+    }
     menu->hide();
     const QPoint outside(origin.x + 15, origin.y + 65);
     if (!click(gameHwnd, outside, false, true) || !waitUntil([&] { return shared->gameClicks == 1; })) return 29;

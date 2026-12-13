@@ -953,6 +953,18 @@ private slots:
             QTRY_COMPARE(store.pending(), 0);
             QTRY_COMPARE(QGuiApplication::styleHints()->colorScheme(),
                          theme == "dark" ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light);
+            const auto* overlay = app.overlay().rootObject();
+            const auto* menu = overlay->findChild<QObject*>("captionMenu");
+            const auto* button = overlay->findChild<QQuickItem*>("captionMenuButton");
+            QVERIFY(menu && button);
+            const auto* menuFrame = menu->property("background").value<QQuickItem*>();
+            const auto* buttonFrame = button->property("background").value<QQuickItem*>();
+            QVERIFY(menuFrame && buttonFrame);
+            const QColor surface(theme == "dark" ? "#2d282d" : "#fffefd");
+            const QColor selected(theme == "dark" ? "#513338" : "#ffe3de");
+            QCOMPARE(menuFrame->property("color").value<QColor>(), surface);
+            const auto buttonColor = buttonFrame->property("color").value<QColor>();
+            QVERIFY(buttonColor == surface || buttonColor == selected);
             form->resize(1000, 700);
             QTRY_COMPARE(root->size(), QSizeF(1000, 700));
             QVERIFY(!save->isEnabled());

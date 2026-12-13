@@ -9,6 +9,7 @@
 #include <QPainter>
 #include <QPointer>
 #include <QScreen>
+#include <QStyleHints>
 #include <QTimer>
 #include <QWindow>
 #include <algorithm>
@@ -115,6 +116,24 @@ std::vector<WindowIdentity> availableWindows() {
     return windows;
 }
 
+struct PickerPalette {
+    QColor background, ink, accent;
+};
+
+PickerPalette pickerPalette() {
+    const bool dark = QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark;
+    return {QColor(dark ? "#201c20" : "#fff8f0"), QColor(dark ? "#fff4ec" : "#39292e"),
+            QColor(dark ? "#ff979b" : "#ff7f83")};
+}
+
+void drawSelectionBorder(QPainter& painter, const QRectF& bounds, const QColor& accent) {
+    // Keep the coral edge visible against arbitrary pixels in the target window.
+    painter.setPen(QPen(QColor("#39292e"), 4));
+    painter.drawRect(bounds);
+    painter.setPen(QPen(accent, 2));
+    painter.drawRect(bounds);
+}
+
 class PickerWindow final : public QWindow {
 public:
     using Click = std::function<void(bool)>;
@@ -175,8 +194,9 @@ private:
         backing_.resize(size());
         backing_.beginPaint(QRect(QPoint(), size()));
         QPainter painter(backing_.paintDevice());
+        const auto theme = pickerPalette();
         painter.setCompositionMode(QPainter::CompositionMode_Source);
-        painter.fillRect(QRect(QPoint(), size()), QColor(6, 16, 22, 65));
+        painter.fillRect(QRect(QPoint(), size()), QColor(57, 41, 46, 65));
         painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
         if (!highlight_.isEmpty()) {
             const auto dpr = devicePixelRatio();
@@ -187,13 +207,13 @@ private:
             // on a layered Win32 window are skipped by native hit testing,
             // which would leak the selecting click to the game.
             painter.setCompositionMode(QPainter::CompositionMode_Source);
-            painter.fillRect(box, QColor(6, 16, 22, 30));
+            painter.fillRect(box, QColor(57, 41, 46, 30));
             painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
-            painter.setPen(QPen(QColor(122, 236, 190), 3));
-            painter.drawRect(box.adjusted(1, 1, -1, -1));
+            drawSelectionBorder(painter, box.adjusted(2, 2, -2, -2), theme.accent);
         }
-        painter.fillRect(QRect(0, 0, width(), 44), QColor(18, 31, 39, 235));
-        painter.setPen(Qt::white);
+        painter.fillRect(QRect(0, 0, width(), 44), theme.background);
+        painter.fillRect(QRect(0, 42, width(), 2), theme.accent);
+        painter.setPen(theme.ink);
         painter.drawText(QRect(16, 0, width() - 32, 44), Qt::AlignVCenter | Qt::AlignLeft,
                          title_.isEmpty() ? QStringLiteral("点击目标窗口    Esc 取消") :
                          QStringLiteral("点击选择  %1    Esc 取消").arg(title_));
@@ -309,12 +329,11 @@ private:
         painter.setCompositionMode(QPainter::CompositionMode_Source);
         painter.fillRect(QRect(QPoint(), size()), QColor(0, 0, 0, 45));
         painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
-        painter.setPen(QPen(QColor(255, 255, 255), 2));
         if (dragging_) {
             const qreal scale = devicePixelRatio();
             const auto first = (start_ - client_.topLeft()) / scale;
             const auto last = (end_ - client_.topLeft()) / scale;
-            painter.drawRect(QRect(first, last).normalized());
+            drawSelectionBorder(painter, QRect(first, last).normalized(), pickerPalette().accent);
         }
         painter.end();
         backing_.endPaint();

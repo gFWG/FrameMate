@@ -262,7 +262,7 @@ private slots:
         QTRY_COMPARE(app.snapshot().wait, WaitReason::MediaFoundation);
         auto* status = app.overlay().rootObject()->findChild<QQuickItem*>("overlayStatus");
         QVERIFY(status);
-        QCOMPARE(status->property("color").value<QColor>(), QColor("#ff8179"));
+        QCOMPARE(status->property("color").value<QColor>(), QColor("#ffb3ae"));
         const auto children = app.overlay().rootObject()->findChildren<QQuickItem*>();
         QVERIFY(std::any_of(children.begin(), children.end(), [](const QQuickItem* item) {
             return item->isVisible() && item->property("text").toString().contains(QStringLiteral("修复媒体组件"));
@@ -291,7 +291,7 @@ private slots:
         QCOMPARE(status->property("text").toString(), QStringLiteral("正在准备"));
         app.dispatch(Failed{*app.snapshot().run,WaitReason::Credentials});
         QCOMPARE(status->property("text").toString(), QStringLiteral("检查密钥"));
-        QCOMPARE(dot->property("color").value<QColor>(), QColor("#ff8179"));
+        QCOMPARE(dot->property("color").value<QColor>(), QColor("#ffb3ae"));
         QTRY_COMPARE(app.snapshot().outstandingOwners, size_t(0));
         QCOMPARE(prepares, 1);
 
@@ -303,12 +303,12 @@ private slots:
             QTRY_COMPARE(app.snapshot().outstandingOwners, size_t(0));
             if (i < 3) {
                 QCOMPARE(status->property("text").toString(), QStringLiteral("重连中"));
-                QCOMPARE(dot->property("color").value<QColor>(), QColor("#ffb347"));
+                QCOMPARE(dot->property("color").value<QColor>(), QColor("#ffbf70"));
                 app.dispatch(ConditionChanged{WaitReason::Network});
             }
         }
         QCOMPARE(status->property("text").toString(), QStringLiteral("重连已停止"));
-        QCOMPARE(dot->property("color").value<QColor>(), QColor("#ff8179"));
+        QCOMPARE(dot->property("color").value<QColor>(), QColor("#ffb3ae"));
         QCOMPARE(prepares, 5);
         app.dispatch(Exit{});
     }

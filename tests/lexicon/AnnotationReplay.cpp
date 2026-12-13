@@ -739,15 +739,22 @@ private slots:
         });
         QVERIFY(item != labels.end());
         auto* text = *item;
+        auto* accent = tip->findChild<QQuickItem*>("wordTipAccent");
+        auto* reading = tip->findChild<QQuickItem*>("wordTipReading");
+        auto* level = tip->findChild<QQuickItem*>("wordTipLevel");
+        QVERIFY(accent && reading && level);
         for (const bool dark : {false, true}) {
             const QString scheme = dark ? "dark" : "light";
             app.desktop().previewTheme(scheme);
-            QTRY_COMPARE(tip->property("color").value<QColor>(), QColor(dark ? "#2d282d" : "#fffefd"));
+            QTRY_COMPARE(tip->property("color").value<QColor>(), QColor(dark ? "#201c20" : "#fff8f0"));
+            QCOMPARE(accent->property("color").value<QColor>(), QColor(dark ? "#ff979b" : "#ff7f83"));
+            QCOMPARE(reading->property("color").value<QColor>(), QColor(dark ? "#ffda85" : "#ffd166"));
+            QCOMPARE(level->property("color").value<QColor>(), QColor(dark ? "#ffbf70" : "#ffb347"));
             QCOMPARE(text->property("color").value<QColor>(), QColor(dark ? "#fff4ec" : "#39292e"));
             QVERIFY(tipWindow->isVisible());
             if (!screenshots.isEmpty()) {
                 QTest::qWait(120);
-                QVERIFY(tipWindow->grabWindow().save(QDir(screenshots).filePath("lookup-card-" + scheme + ".png")));
+                QVERIFY(tipWindow->grabWindow().save(QDir(screenshots).filePath("lookup-scroll-" + scheme + ".png")));
             }
         }
         app.desktop().previewTheme("system");
@@ -793,7 +800,7 @@ private slots:
         QTRY_VERIFY(tip->isVisible());
         QCOMPARE(textPosition(), start);
 
-        QVERIFY(write(csv, "lemma_id,lemma,pronBase,definition,pos1,level\n2,猫,ネコ,short,,N5\n"));
+        QVERIFY(write(csv, "lemma_id,lemma,pronBase,definition,pos1,level\n2,猫,ネコ,猫。常见的家养动物。,名词,N5\n"));
         settings.submit({{"dictionary.csvPath", csv}}, KeyEdit::Keep, {});
         QTRY_COMPARE(app.snapshot().revision, 2ULL);
         const auto longCaption = (QString("猫\n") + QString("空\n").repeated(240)).toUtf8();
@@ -806,8 +813,17 @@ private slots:
         document->documentLayout()->documentSize();
         const auto catPoint = main->mapToScene(charCenter(*document, 0)).toPoint();
         pointer.move(catPoint);
-        QTRY_COMPARE(window.property("wordTip").toMap().value("definition").toString(), QString("short"));
+        QTRY_COMPARE(window.property("wordTip").toMap().value("definition").toString(),
+                     QStringLiteral("猫。常见的家养动物。"));
         QVERIFY(viewport->property("contentHeight").toReal() <= viewport->height());
+        if (!screenshots.isEmpty()) {
+            for (const QString scheme : {QStringLiteral("light"), QStringLiteral("dark")}) {
+                app.desktop().previewTheme(scheme);
+                QTest::qWait(120);
+                QVERIFY(tipWindow->grabWindow().save(QDir(screenshots).filePath("lookup-card-" + scheme + ".png")));
+            }
+            app.desktop().previewTheme("system");
+        }
         wheel(catPoint, -120);
         QTRY_VERIFY(pane->property("contentY").toReal() > 0);
         QTRY_VERIFY(!tip->isVisible());
