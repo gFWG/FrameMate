@@ -716,7 +716,13 @@ private slots:
         auto* vm = form->rootObject()->property("vm").value<QObject*>();
         QVERIFY(vm && vm->setProperty("route", QStringLiteral("local")));
         QTRY_VERIFY(remove->isVisible() && remove->isEnabled());
+        // Switching routes relayouts the model row before its next frame.
+        QSignalSpy frame(form, &QQuickWindow::frameSwapped);
+        form->update();
+        QVERIFY(frame.wait());
+        QSignalSpy clicked(remove, SIGNAL(clicked()));
         click(remove);
+        QCOMPARE(clicked.count(), 1);
         QTRY_VERIFY(!models.pending());
         QVERIFY(!models.installed(spec.id));
     }

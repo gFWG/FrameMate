@@ -94,7 +94,7 @@ bool OcrLayout::render(const ocr::Page& page,const OcrStyle& style,double dpr,
                 for (double dot=std::max(1.6,begin+2); dot<std::min(end-1,size.width()-1.5); dot+=4) {
                     painter.setBrush(bright ? QColor(11,28,51,205) : Qt::white);
                     painter.drawEllipse(QPointF(dot,y),1.55,1.55);
-                    painter.setBrush(bright ? QColor("#99fbef") : QColor("#096896"));
+                    painter.setBrush(bright ? QColor("#ffd166") : QColor("#925210"));
                     painter.drawEllipse(QPointF(dot,y),1.,1.);
                 }
             }

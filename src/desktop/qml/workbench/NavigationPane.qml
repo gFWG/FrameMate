@@ -18,7 +18,7 @@ GridLayout {
         required property string glyph
         property bool running: false
         readonly property bool current: root.vm.page === pageIndex
-        readonly property color tint: current ? WorkbenchTheme.accent : WorkbenchTheme.ink
+        readonly property color tint: current ? WorkbenchTheme.accentInk : WorkbenchTheme.ink
         Layout.fillWidth: !root.compact
         Layout.preferredHeight: root.compact ? 33 : 39
         flat: true
@@ -154,7 +154,7 @@ GridLayout {
                     WorkbenchIcon {
                         visible: option.checked
                         name: "check"
-                        color: option.highlighted || option.hovered ? themeButton.palette.highlightedText : WorkbenchTheme.accent
+                        color: option.highlighted || option.hovered ? themeButton.palette.highlightedText : WorkbenchTheme.accentInk
                     }
                 }
             }

@@ -359,7 +359,7 @@ void WorkbenchViewModel::restoreStyle() {
 
 void WorkbenchViewModel::restoreContrast() {
     stage("display.foreground", "#FFFFFF");
-    stage("display.background", "#14201B");
+    stage("display.background", "#201C20");
     stage("display.backgroundOpacity", 0.96);
     refreshDraft();
 }

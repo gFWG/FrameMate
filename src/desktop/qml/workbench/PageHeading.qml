@@ -45,7 +45,7 @@ RowLayout {
                     id: stateText
                     anchors { left: parent.left; leftMargin: 22; right: parent.right; rightMargin: 9; verticalCenter: parent.verticalCenter }
                     text: heading.status
-                    color: heading.active ? WorkbenchTheme.accent : WorkbenchTheme.muted
+                    color: heading.active ? WorkbenchTheme.accentInk : WorkbenchTheme.muted
                     font.pixelSize: WorkbenchMetrics.hintSize
                     textFormat: Text.PlainText
                     elide: Text.ElideRight

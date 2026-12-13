@@ -50,8 +50,8 @@ Window {
                 event.accepted = true
             }
         }
-        color: desktop.view.darkTheme ? "#202b25" : "#f8faf8"
-        border.color: desktop.view.darkTheme ? "#718077" : "#a9b9ae"
+        color: desktop.view.darkTheme ? "#2d282d" : "#fffefd"
+        border.color: desktop.view.darkTheme ? "#78646c" : "#d8bdb7"
         radius: 6
         Flickable {
             id: tipViewport
@@ -81,7 +81,7 @@ Window {
                         wrapMode: Text.WrapAnywhere
                         text: wordTip.hit.surface || ""
                         textFormat: Text.PlainText
-                        color: desktop.view.darkTheme ? "#f2f7f2" : "#263a2e"
+                        color: desktop.view.darkTheme ? "#fff4ec" : "#39292e"
                         font.family: "Yu Gothic UI"
                         font.pointSize: desktop.view.lookupFontSize + 2
                         font.weight: Font.DemiBold
@@ -91,7 +91,7 @@ Window {
                         anchors.verticalCenter: parent.verticalCenter
                         text: wordTip.hit.level || ""
                         visible: text.length > 0
-                        color: desktop.view.darkTheme ? "#a1d9b8" : "#216248"
+                        color: desktop.view.darkTheme ? "#ffb2b4" : "#9b333f"
                         font.family: "Segoe UI"
                         font.pointSize: Math.max(1, desktop.view.lookupFontSize - 2)
                     }
@@ -103,7 +103,7 @@ Window {
                     visible: text.length > 0
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap
-                    color: desktop.view.darkTheme ? "#b7c2bc" : "#52615b"
+                    color: desktop.view.darkTheme ? "#c9b9bb" : "#756267"
                     font.family: "Yu Gothic UI"
                     font.pointSize: desktop.view.lookupFontSize
                 }
@@ -114,7 +114,7 @@ Window {
                     visible: text.length > 0
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap
-                    color: desktop.view.darkTheme ? "#f2f7f2" : "#263a2e"
+                    color: desktop.view.darkTheme ? "#fff4ec" : "#39292e"
                     font.family: "Microsoft YaHei UI"
                     font.pointSize: desktop.view.lookupFontSize
                 }

@@ -43,7 +43,7 @@ Item {
         flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus | Qt.WindowStaysOnTopHint
         width: 166
         height: items.implicitHeight + 10
-        color: desktop.view.darkTheme ? "#202b25" : "#f8faf8"
+        color: desktop.view.darkTheme ? "#2d282d" : "#fffefd"
         Column {
             id: items
             x: 5
@@ -60,12 +60,12 @@ Item {
                     hoverEnabled: true
                     contentItem: Text {
                         text: parent.text
-                        color: desktop.view.darkTheme ? "#f2f7f2" : "#263a2e"
+                        color: desktop.view.darkTheme ? "#fff4ec" : "#39292e"
                         verticalAlignment: Text.AlignVCenter
                     }
                     background: Rectangle {
                         radius: 5
-                        color: parent.hovered ? (desktop.view.darkTheme ? "#35463b" : "#deebe5") : "transparent"
+                        color: parent.hovered ? (desktop.view.darkTheme ? "#513338" : "#ffe3de") : "transparent"
                     }
                     onClicked: {
                         menu.hide()

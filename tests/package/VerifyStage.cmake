@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-foreach(required IN ITEMS MyASR.exe qt.conf whisper.dll ggml.dll ggml-base.dll
+foreach(required IN ITEMS FrameMate.exe qt.conf whisper.dll ggml.dll ggml-base.dll
         myasr_ocr_engine.dll onnxruntime.dll opencv_world4120.dll
         resources/ocr/det/inference.onnx resources/ocr/det/inference.yml
         resources/ocr/rec/inference.onnx resources/ocr/rec/inference.yml
@@ -78,7 +78,7 @@ execute_process(COMMAND powershell.exe -NoProfile -NonInteractive -ExecutionPoli
 
 file(GLOB_RECURSE binaries RELATIVE "${stage}" "${stage}/*.bin" "${stage}/*.gguf" "${stage}/*.exe"
     "${stage}/*.qmltypes" "${stage}/*.spdx" "${stage}/*.lzms" "${stage}/sys.dic")
-list(REMOVE_ITEM binaries MyASR.exe resources/vad/ggml-silero-v6.2.0.bin
+list(REMOVE_ITEM binaries FrameMate.exe resources/vad/ggml-silero-v6.2.0.bin
     resources/unidic/char.bin resources/unidic/matrix.bin.lzms resources/unidic/sys.dic.lzms)
 if(binaries OR EXISTS "${stage}/models")
     message(FATAL_ERROR "Unexpected executable, model, or binary resource in package: ${binaries}")

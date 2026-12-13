@@ -44,7 +44,7 @@ CMake 默认下载并校验固定的 whisper.cpp 归档。若使用本地源码�
 cmake --build --preset win-release
 cmake --install out/build/win-x64 --config Release --prefix out/stage
 ctest --preset win-release -L '^package$'
-./out/stage/MyASR.exe
+./out/stage/FrameMate.exe
 ```
 
 安装调用 Qt 的 `windeployqt` 收集 QML 和插件。发布包保留 FluentWinUI3 → Fusion → Basic 样式依赖链和 D3D11 编译器，排除 DXC 及 Imagine、Material、Universal、Windows 四套可选样式。包测试在 D3D11 和软件渲染下检查工作台、颜色及词表文件对话框，并加载 OCR 模块执行自检。MSVC CRT 未能自动发现时，将 `MYASR_MSVC_CRT_DIRECTORY` 指向所选工具集 x64 Release 的 `Microsoft.VC143.CRT` 目录。程序目录包含应用、动态库、词典、VAD 和 OCR 权重及许可，设置、日志及下载的语音识别模型存放在当前用户的数据目录。
@@ -56,6 +56,10 @@ ctest --preset win-release -L '^package$'
 ```
 
 ## 历史验证基线
+
+2026-12-13 FrameMate Windows x64 Release 使用 MSVC 19.44 和 Qt 6.8.3 构建并安装到 `out/stage`。首次运行 `ctest --preset win-release` 时，模型删除按钮测试在切换识别方式后失败。测试改为等待下一帧并断言收到一次点击，原有删除断言保留。该项连续通过三次，随后完整复测 127/127 通过（128.60 秒）。使用固定 base-q5_1、六段日语音频及 quality.wav，未开启可选的原生桌面交互测试。
+
+包内容、D3D11 与软件渲染启动、只读中文路径和 SSE4.2 回退推理均通过。FrameMate.exe 内含全部 10 种尺寸的图标。发布目录共 1,115 个文件、142,817,338 字节。逐文件比对 ZIP 的路径、大小与 SHA-256 均一致。`FrameMate-win-x64.zip` 大小 82,583,978 字节，SHA-256 为 `1F815537F0E8E16610D6A3AF4F999E884B5659AE853665473D56FBFDD111FD9E`。
 
 2026-12-08 使用原词表的发布包从 335.56 MiB 缩小至 176.44 MiB，随后换用合并词表的发布包为 177.92 MiB（均按未压缩文件字节数统计）。`sys.dic` 的 756,264 条记录共用 214,681 组查词字段，文件为 43,296,244 字节。使用上述 19,066 条词汇回放 60,179 条字幕，原版与精简版均有 60,129 条字幕命中，591,477 个词条 ID 和高亮范围逐一相同。
 

@@ -5,7 +5,7 @@ import QtQuick.Layouts
 Basic.Button {
     id: button
     property string glyph
-    property color ink: flat ? palette.accent : palette.text
+    property color ink: flat ? WorkbenchTheme.accentInk : palette.text
     property int iconSize: 16
     property bool compact: false
     readonly property color contentColor: !enabled ? palette.text : highlighted ? palette.highlightedText : ink

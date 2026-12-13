@@ -46,7 +46,7 @@ install(CODE "
     include(\"${PROJECT_SOURCE_DIR}/cmake/InstallCompact.cmake\")
     execute_process(COMMAND \"$<TARGET_FILE:Qt6::windeployqt>\" --release --no-compiler-runtime
         --no-translations --no-system-dxc-compiler --skip-plugin-types qmltooling
-        --qmldir \"${PROJECT_SOURCE_DIR}/src/desktop/qml\" \"\${stage}/MyASR.exe\"
+        --qmldir \"${PROJECT_SOURCE_DIR}/src/desktop/qml\" \"\${stage}/FrameMate.exe\"
         COMMAND_ERROR_IS_FATAL ANY)
     include(\"${PROJECT_SOURCE_DIR}/cmake/OptionalQtFiles.cmake\")
     foreach(relative IN LISTS myasr_optional_qt_files)

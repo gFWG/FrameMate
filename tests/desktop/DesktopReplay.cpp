@@ -303,7 +303,7 @@ private slots:
             QTRY_COMPARE(app.snapshot().outstandingOwners, size_t(0));
             if (i < 3) {
                 QCOMPARE(status->property("text").toString(), QStringLiteral("重连中"));
-                QCOMPARE(dot->property("color").value<QColor>(), QColor("#f2bc66"));
+                QCOMPARE(dot->property("color").value<QColor>(), QColor("#ffb347"));
                 app.dispatch(ConditionChanged{WaitReason::Network});
             }
         }

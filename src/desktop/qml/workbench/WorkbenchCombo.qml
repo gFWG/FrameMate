@@ -36,7 +36,7 @@ Basic.ComboBox {
                 anchors { right: parent.right; rightMargin: 11; verticalCenter: parent.verticalCenter }
                 size: 15
                 name: "check"
-                color: option.highlighted ? field.palette.highlightedText : field.palette.accent
+                color: option.highlighted ? field.palette.highlightedText : WorkbenchTheme.accentInk
             }
         }
     }

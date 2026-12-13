@@ -18,7 +18,7 @@ endif()
 # with an explicit normal show state exercises the visible desktop entry point.
 execute_process(COMMAND "$ENV{SystemRoot}/System32/WindowsPowerShell/v1.0/powershell.exe"
     -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "${CMAKE_CURRENT_LIST_DIR}/ShowPackage.ps1"
-    -Executable "${stage}/MyASR.exe" -Renderer "${renderer}" TIMEOUT 40 RESULT_VARIABLE result)
+    -Executable "${stage}/FrameMate.exe" -Renderer "${renderer}" TIMEOUT 40 RESULT_VARIABLE result)
 if(NOT result STREQUAL "0")
     message(FATAL_ERROR "MyASR ${renderer} package check returned ${result}; see PackageCheck.cpp for the failed check.")
 endif()

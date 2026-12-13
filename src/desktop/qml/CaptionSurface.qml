@@ -53,18 +53,18 @@ Rectangle {
         onOpened: if (root.host) root.host.presentCaptionMenu(contentItem, Qt.size(implicitWidth, implicitHeight))
         font.family: "Microsoft YaHei UI"
         font.pixelSize: 14
-        palette.window: desktop.view.darkTheme ? "#2a312e" : "#ffffff"
-        readonly property color menuInk: desktop.view.darkTheme ? "#f0f4f0" : "#1c2723"
+        palette.window: desktop.view.darkTheme ? "#2d282d" : "#fffefd"
+        readonly property color menuInk: desktop.view.darkTheme ? "#fff4ec" : "#39292e"
         palette.windowText: menuInk
         palette.text: menuInk
-        palette.highlight: desktop.view.darkTheme ? "#324a3d" : "#dcebe2"
+        palette.highlight: desktop.view.darkTheme ? "#513338" : "#ffe3de"
         palette.highlightedText: menuInk
         background: Rectangle {
             implicitWidth: 180
             implicitHeight: 40
             radius: 6
             color: menu.palette.window
-            border.color: desktop.view.darkTheme ? "#49554e" : "#d6dfda"
+            border.color: desktop.view.darkTheme ? "#483e44" : "#efdfd7"
         }
         MenuItem { objectName: "hideMenuItem"; text: "隐藏浮窗"; onTriggered: desktop.command(Commands.ToggleVisible) }
         MenuItem {
@@ -87,8 +87,8 @@ Rectangle {
             objectName: "statusDot"
             anchors.verticalCenter: parent.verticalCenter
             width: 8; height: 8; radius: 4
-            color: desktop.view.tone === "green" ? "#7ce5a1" : desktop.view.tone === "amber" ? "#f2bc66" : desktop.view.tone === "red" ? "#ff8179" : "#b0b7b3"
-            border.color: "#7514251e"
+            color: desktop.view.tone === "green" ? "#7ce5a1" : desktop.view.tone === "amber" ? "#ffb347" : desktop.view.tone === "red" ? "#ff8179" : "#b0b7b3"
+            border.color: "#7539292e"
             SequentialAnimation on opacity {
                 running: desktop.view.processing && !desktop.view.reducedMotion && root.visible
                 loops: Animation.Infinite

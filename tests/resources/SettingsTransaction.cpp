@@ -549,7 +549,7 @@ private slots:
             vm->setTheme(theme);
             const bool dark = theme == "dark";
             QTRY_COMPARE(QGuiApplication::styleHints()->colorScheme(), dark ? Qt::ColorScheme::Dark : Qt::ColorScheme::Light);
-            QTRY_COMPARE(keyField->property("placeholderTextColor").value<QColor>(), dark ? QColor("#afbfba") : QColor("#586762"));
+            QTRY_COMPARE(keyField->property("placeholderTextColor").value<QColor>(), dark ? QColor("#c9b9bb") : QColor("#756267"));
         }
         bool warningVisible = false;
         for (auto* label : root->findChildren<QQuickItem*>()) {
@@ -777,8 +777,8 @@ private slots:
             auto* background = option->property("background").value<QQuickItem*>();
             QVERIFY(label && background);
             QCOMPARE(label->property("text").toString(), QStringLiteral("云端分段"));
-            QCOMPARE(background->property("color").value<QColor>(), theme == "dark" ? QColor("#82dcb9") : QColor("#116e57"));
-            QCOMPARE(label->property("color").value<QColor>(), theme == "dark" ? QColor("#0a3729") : QColor("#ffffff"));
+            QCOMPARE(background->property("color").value<QColor>(), theme == "dark" ? QColor("#ff979b") : QColor("#ff7f83"));
+            QCOMPARE(label->property("color").value<QColor>(), QColor("#381e27"));
             capture(*form, "dropdown-" + theme);
             QTest::keyClick(form, Qt::Key_Escape);
             QTRY_VERIFY(!popup->property("visible").toBool());

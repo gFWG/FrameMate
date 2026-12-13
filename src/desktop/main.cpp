@@ -10,7 +10,8 @@
 
 int main(int argc,char** argv) {
     QGuiApplication gui(argc,argv);
-    gui.setApplicationName("MyASR");
+    gui.setApplicationName("MyASR"); // Keep the existing AppLocalDataLocation.
+    gui.setApplicationDisplayName("FrameMate");
     const auto arguments = gui.arguments();
     const bool check = arguments.value(1) == "--verify-package";
     std::optional<QTemporaryDir> profile;
@@ -28,14 +29,14 @@ int main(int argc,char** argv) {
         lock = CreateFileW(path.c_str(),GENERIC_READ,0,nullptr,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
     const DWORD error = lock == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
     if (error == ERROR_SHARING_VIOLATION) {
-        MessageBoxW(nullptr,L"MyASR 已在运行。",L"MyASR",MB_OK|MB_ICONINFORMATION);
+        MessageBoxW(nullptr,L"FrameMate 已在运行。",L"FrameMate",MB_OK|MB_ICONINFORMATION);
         return 0;
     }
     auto release = qScopeGuard([&]{ if (lock != INVALID_HANDLE_VALUE) CloseHandle(lock); });
     if (error) {
         const auto message = QStringLiteral("无法打开应用锁（Windows 错误 %1）。请检查目录权限：\n%2")
             .arg(error).arg(data.absolutePath()).toStdWString();
-        MessageBoxW(nullptr,message.c_str(),L"MyASR",MB_OK|MB_ICONWARNING);
+        MessageBoxW(nullptr,message.c_str(),L"FrameMate",MB_OK|MB_ICONWARNING);
     }
     myasr::desktop::AppRuntime runtime(data.absolutePath(),!error,myasr::net::makeWinHttpTransport());
     // The windows have closed and all owners have returned. End the host's event loop.

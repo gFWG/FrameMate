@@ -70,6 +70,7 @@ protected:
         auto word = std::lower_bound(spans_.begin(), spans_.end(), start,
             [](const auto& range, int position) { return range.second <= position; });
         QTextCharFormat underline;
+        underline.setUnderlineColor(QColor("#ffd166"));
         underline.setUnderlineStyle(QTextCharFormat::DotLine);
         for (; word != spans_.end() && word->first < end; ++word) {
             const int first = std::max(start, word->first);
@@ -115,7 +116,7 @@ QString phaseStatus(const SessionSnapshot& s) {
         case WaitReason::Credentials: return QStringLiteral("请在设置中检查密钥");
         case WaitReason::Configuration: return QStringLiteral("请检查配置");
         case WaitReason::MediaFoundation:
-            return QStringLiteral("请修复 Windows 媒体组件（N 版安装 Media Feature Pack），然后重启 MyASR");
+            return QStringLiteral("请修复 Windows 媒体组件（N 版安装 Media Feature Pack），然后重启 FrameMate");
         case WaitReason::Stream:
             if (s.route == Route::Local && s.outstandingOwners) return QStringLiteral("等待本地识别释放资源");
             return QStringLiteral("等待音频恢复");

@@ -10,7 +10,7 @@ namespace myasr::desktop {
 struct OcrStyle {
     QStringList families{"Yu Gothic UI","Meiryo"};
     double points{20};
-    QColor ink{"#f7faf6"};
+    QColor ink{"#fff4ec"};
     int fontWeight{600};
     double letterSpacing{0};
     double outlineWidth{0};

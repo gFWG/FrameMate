@@ -114,19 +114,19 @@ ColumnLayout {
             Label {
                 visible: modelRow.showInstalled
                 text: "已安装"
-                color: WorkbenchTheme.accent
+                color: WorkbenchTheme.accentInk
                 font.pixelSize: WorkbenchMetrics.hintSize
                 leftPadding: 19
                 Rectangle {
                     anchors.verticalCenter: parent.verticalCenter
                     width: 14; height: 14; radius: 7
-                    border.color: WorkbenchTheme.accent
+                    border.color: WorkbenchTheme.accentInk
                     color: "transparent"
                     WorkbenchIcon {
                         anchors.centerIn: parent
                         name: "check"
                         size: 10
-                        color: WorkbenchTheme.accent
+                        color: WorkbenchTheme.accentInk
                     }
                 }
             }

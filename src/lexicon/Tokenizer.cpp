@@ -180,11 +180,11 @@ struct Tokenizer::Impl {
     explicit Impl(const QString& directory) {
         const QDir dir(directory);
         if (!dir.exists() || !QFileInfo::exists(dir.filePath("mecabrc"))) {
-            error = QStringLiteral("缺少日语分词资源，请修复 MyASR 安装后重启");
+            error = QStringLiteral("缺少日语分词资源，请修复 FrameMate 安装后重启");
             return;
         }
         if (!loadMeCab()) {
-            error = QStringLiteral("无法载入 MeCab，请修复 MyASR 安装后重启");
+            error = QStringLiteral("无法载入 MeCab，请修复 FrameMate 安装后重启");
             return;
         }
         auto dict = QDir::toNativeSeparators(dir.absolutePath()).toUtf8();
@@ -196,18 +196,18 @@ struct Tokenizer::Impl {
         if (!info || info->version != 102 || !info->charset ||
             (QByteArrayView(info->charset).compare("utf8", Qt::CaseInsensitive) != 0 &&
              QByteArrayView(info->charset).compare("utf-8", Qt::CaseInsensitive) != 0)) {
-            error = QStringLiteral("无法打开 UTF-8 UniDic 分词字典，请修复 MyASR 安装后重启");
+            error = QStringLiteral("无法打开 UTF-8 UniDic 分词字典，请修复 FrameMate 安装后重启");
             return;
         }
         lattice.reset(mecab_lattice_new());
         if (!lattice) {
-            error = QStringLiteral("无法初始化 MeCab 分词器，请重启 MyASR");
+            error = QStringLiteral("无法初始化 MeCab 分词器，请重启 FrameMate");
             return;
         }
         if (!hasUniDicColumns(dir.filePath("dicrc")) || !matchesUniDicFeatures()) {
             lattice.reset();
             tagger.reset();
-            error = QStringLiteral("UniDic-lite 1.0.8 的分词字段不匹配，请修复 MyASR 安装后重启");
+            error = QStringLiteral("UniDic-lite 1.0.8 的分词字段不匹配，请修复 FrameMate 安装后重启");
         }
     }
 

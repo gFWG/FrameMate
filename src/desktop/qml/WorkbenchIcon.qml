@@ -7,7 +7,7 @@ import QtQuick.Layouts
 Image {
     id: icon
     property string name: ""
-    property color color: "#216248"
+    property color color: "#9b333f"
     property real size: 17
     Layout.preferredWidth: size
     Layout.preferredHeight: size

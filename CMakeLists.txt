@@ -88,6 +88,7 @@ qt_add_executable(MyASR WIN32 src/desktop/main.cpp src/desktop/PackageCheck.cpp 
 add_library(myasr_runtime STATIC src/desktop/AppRuntime.cpp src/resources/Diagnostics.cpp)
 target_link_libraries(myasr_runtime PUBLIC myasr_workbench_host PRIVATE Qt6::Network)
 target_compile_options(myasr_runtime PRIVATE /utf-8 /permissive-)
+set_target_properties(MyASR PROPERTIES OUTPUT_NAME FrameMate)
 target_link_libraries(MyASR PRIVATE myasr_runtime Qt6::Network)
 target_compile_options(MyASR PRIVATE /utf-8)
 set_target_properties(myasr_desktop PROPERTIES AUTOMOC ON)

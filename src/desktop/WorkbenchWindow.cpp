@@ -12,7 +12,7 @@ namespace {
 std::unique_ptr<QWindow> createWorkbench(AppComposition& app, resources::SettingsStore& store,
                                          resources::ModelStore* models, OcrController* ocr) {
     auto window = std::make_unique<QQuickView>();
-    window->setTitle(QStringLiteral("MyASR 工作台"));
+    window->setTitle(QStringLiteral("FrameMate 工作台"));
     window->setResizeMode(QQuickView::SizeRootObjectToView);
     auto* vm = new WorkbenchViewModel(app, store, models, ocr, window.get());
     window->setInitialProperties({{"vm", QVariant::fromValue(vm)}});

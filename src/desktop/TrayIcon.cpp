@@ -60,7 +60,7 @@ void TrayIcon::addIcon() {
 void TrayIcon::refresh() {
     if (!hwnd_) return;
     const auto status=ocr_ && ocr_->ocrMode() ? "OCR · "+ocr_->status() : model_.view().value("status").toString();
-    auto tip = (QStringLiteral("MyASR · ")+status).toStdWString();
+    auto tip = (QStringLiteral("FrameMate · ")+status).toStdWString();
     if (tip == data_.szTip) return;
     StringCchCopyNW(data_.szTip,ARRAYSIZE(data_.szTip),tip.c_str(),ARRAYSIZE(data_.szTip)-1);
     Shell_NotifyIconW(NIM_MODIFY,&data_);
@@ -70,7 +70,7 @@ void TrayIcon::reportWorkbenchFailure() {
     auto notification = data_;
     notification.uFlags = NIF_INFO;
     notification.dwInfoFlags = NIIF_WARNING;
-    StringCchCopyW(notification.szInfoTitle, ARRAYSIZE(notification.szInfoTitle), L"MyASR 工作台加载失败");
+    StringCchCopyW(notification.szInfoTitle, ARRAYSIZE(notification.szInfoTitle), L"FrameMate 工作台加载失败");
     StringCchCopyW(notification.szInfo, ARRAYSIZE(notification.szInfo),
                    L"请检查发布目录是否完整，然后重新打开工作台。");
     Shell_NotifyIconW(NIM_MODIFY, &notification);

@@ -94,7 +94,7 @@ OverlayWindow::OverlayWindow(DesktopViewModel& model)
         }
     },Qt::DirectConnection);
     setFlags(Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::WindowDoesNotAcceptFocus);
-    setTitle("MyASR");
+    setTitle("FrameMate");
     setColor(Qt::transparent);
     setResizeMode(SizeRootObjectToView);
     layoutTimer_.setSingleShot(true);
