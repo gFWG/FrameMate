@@ -4,7 +4,7 @@
 
 使用 Windows 11 x64、Visual Studio 2022 的 MSVC v143 x64 开发环境、Windows SDK、CMake 3.21 或更高版本和 Qt 6.8.3 MSVC x64。Qt 安装需包含 Base、Declarative、SVG、部署工具及对应 SPDX 清单。准备 MeCab v0.996.15 原生发布包和 unidic-lite 1.0.8 的编译词典。固定版本、来源、摘要及许可见[随包组件说明](../../../resources/THIRD_PARTY.md)。
 
-`MYASR_MECAB_ROOT` 指向原生包的解包目录，测试使用其中的 `dic/ipadic` 验证不兼容词典会被拒绝。生产 DLL 由 [PrepareCompactMeCab.ps1](../../../tools/PrepareCompactMeCab.ps1) 从固定源码构建到 `out/compact-mecab`，可通过 `MYASR_COMPACT_MECAB_ROOT` 指定其他输出目录。`MYASR_UNIDIC_DIRECTORY` 指向原始 `unidic_lite/dicdir`，其中需要 `mecabrc`、`dicrc`、`char.bin`、`matrix.bin`、`sys.dic`、`unk.dic`、`BSD` 和 `AUTHORS`。构建先精简词条特征，再对连接矩阵合并完全相同的行和列，并遍历原始矩阵核对每个成本。两份数据分别按 8 MiB 块用 Windows LZMS 压缩并逐块回读验证。发布目录只携带压缩形式，读取层对解压后内容核对固定摘要。
+`MYASR_MECAB_ROOT` 指向原生包的解包目录，测试使用其中的 `dic/ipadic` 验证不兼容词典会被拒绝。生产 DLL 由 [PrepareCompactMeCab.ps1](../../../tools/PrepareCompactMeCab.ps1) 从固定源码构建到 `out/compact-mecab`，可通过 `MYASR_COMPACT_MECAB_ROOT` 指定其他输出目录。`MYASR_UNIDIC_DIRECTORY` 指向原始 `unidic_lite/dicdir`，其中需要 `mecabrc`、`dicrc`、`char.bin`、`matrix.bin`、`sys.dic`、`unk.dic`、`BSD` 和 `AUTHORS`。构建先投影 UniDic 特征，验证 Trie、词条及词性约束后对它们无损编码。连接矩阵合并完全相同的行列，按 16×16 分块存储基准值、残差及例外值，逐项核对全部原始成本。两份数据均按 4 MiB 分块用 Windows LZMS 压缩并回读验证。发布包只携带压缩形式。读取层校验每块压缩数据和两份解压后内容的固定摘要。
 
 OCR 使用 ONNX Runtime 1.23.2、OpenCV 4.12.0 和固定的 PP-OCRv6 Small 模型。`MYASR_OCR_EXPERIMENT_ROOT` 默认使用 `out/ocr-deps` 存放 ORT 和模型。`MYASR_COMPACT_OPENCV_ROOT` 默认使用 `out/ocr-compact/opencv/build`，其中的 OpenCV 由 Ninja Multi-Config 和 MSVC 构建，保留 core、imgproc、photo 和 CPU 指令分发。配置阶段核对模型、官方 ORT 固定摘要和本机构建的 OpenCV、MeCab 摘要。正常启动不加载 OCR 专用 DLL，切换到 OCR 时才按程序目录加载。
 
@@ -32,11 +32,11 @@ CMake 默认下载并校验固定的 whisper.cpp 归档。若使用本地源码�
 
 在已解锁的桌面上，配置时加 `-DMYASR_OCR_NATIVE_TESTS=ON` 并重新编译，可用 `ctest --preset win-debug -L native -V` 运行交互测试。这些测试会移动鼠标、点击并切换前台窗口，运行期间请勿操作桌面。`settings.screen_picker` 在每块显示器上验证吸管取色。`ocr.capture.app.d3d11` 和 `ocr.capture.app.software` 使用 `resources/test_pic/5.png` 与 `6.png`，覆盖静止画面手动刷新、查词及连续翻页。完成后可用 `cmake --preset win-x64 -DMYASR_OCR_NATIVE_TESTS=OFF` 恢复默认测试范围。
 
-配置时若 `resources/dialogue_2000.csv` 存在，或用 `-DMYASR_DIALOGUE_CSV=...` 指定其他 UTF-8 的 `id,text` 语料，可在构建后用 `ctest --preset win-release -R '^lexicon\.corpus$' -V` 回放整份语料。测试直接加载随包词表源文件 `resources/merged-vocabulary.csv`。构建与安装将它复制为程序目录中的 `resources/vocabulary.csv`。原版和精简版 UniDic 逐句使用同一词表，比对字幕中每个命中词条的 ID、顺序及 UTF-16 起止位置。
+配置时若 `resources/dialogue_2000.csv` 存在，或用 `-DMYASR_DIALOGUE_CSV=...` 指定其他 UTF-8 的 `id,text` 语料，可在构建后用 `ctest --preset win-release -R '^lexicon\.corpus$' -V` 回放整份语料。测试直接加载随包词表源文件 `resources/merged-vocabulary.csv`。构建与安装将它复制为程序目录中的 `resources/vocabulary.csv`。原版和精简版 UniDic 逐句使用同一词表，比对字幕中每个命中词条的 ID、顺序及 UTF-16 起止位置，同时比对 MeCab 最佳路径的节点、成本和查词字段。
 
 ## Release 目录包
 
-迁移时使用空目录，避免混入上一版原始词典。安装后 `resources/build.sha256` 记录两份本机构建 DLL 和两份 LZMS 数据的摘要。Qt 开发工具使用的 `.qmltypes` 不随包分发。Qt SPDX 清单归档为 `resources/licenses/qt-6.8.3-spdx.zip`，包测试逐项核对完整内容。词典及 OCR 体积、内存与回放测量见[精简包验证](compact.md)。
+迁移时使用空目录，避免混入上一版原始词典。安装后 `resources/build.sha256` 记录两份本机构建 DLL 和两份 LZMS 数据的摘要。Qt 开发工具使用的 `.qmltypes` 不随包分发。Qt SPDX 清单归档为 `resources/licenses/qt-6.8.3-spdx.zip`，包测试逐项核对完整内容。最新测量见[词典内存与延迟验证](dictionary-memory.md)，初次精简包的历史对照见[精简包验证](compact.md)。
 
 安装到空目录后运行包测试。包测试默认使用 `out/stage`，改变安装路径时需在配置时同时设置 `MYASR_PACKAGE_STAGE`。
 

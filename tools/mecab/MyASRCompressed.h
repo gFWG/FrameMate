@@ -1,12 +1,28 @@
 #pragma once
 
 #include <cstddef>
+#include <memory>
+#include <string>
 
 namespace MeCab {
 
-// Returns 1 for a verified compressed resource, 0 if no compressed resource
-// exists, and -1 for malformed or unreadable data. The caller owns *data.
-int myasrLoadCompressed(const char *filename, unsigned char **data,
-                        size_t *length);
+// One Viterbi::open loads sys.dic first, then matrix.bin. Keep the second
+// verified allocation only until it is transferred to the connector. Failure
+// anywhere in between leaves cleanup to the scope, including nested opens.
+struct MyASRLoadScope {
+    MyASRLoadScope();
+    ~MyASRLoadScope();
+    MyASRLoadScope(const MyASRLoadScope&) = delete;
+    MyASRLoadScope& operator=(const MyASRLoadScope&) = delete;
 
-}  // namespace MeCab
+    MyASRLoadScope* previous;
+    std::string pendingName;
+    std::unique_ptr<unsigned char[]> pending;
+    size_t pendingSize = 0;
+};
+
+// Returns 1 on success, 0 for a raw dictionary, -1 for invalid data.
+// The caller owns *data on success.
+int myasrLoadCompressed(const char* filename, unsigned char** data, size_t* length);
+
+} // namespace MeCab

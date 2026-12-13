@@ -46,6 +46,8 @@ WASAPI 以共享模式采集默认 `eRender/eMultimedia` 端点。每段音频�
 
 分词器与解压后的系统词典、连接矩阵由 [LexiconWorker](../src/lexicon/LexiconWorker.cpp) 的后台线程持有。日语语音出现待定稿话轮或 OCR 有新对白帧时，预热请求与后续分析在同一线程排队。无预热时首次分析也会初始化。闲置两分钟后在该线程销毁分词器，已生成的标注只引用词条 ID 和原文范围。词表索引与分词器分别管理，切换 CSV 不必重新解压。加载过程中不写入应用目录或用户缓存。
 
+定制的 MeCab 在一次分词器初始化中只读映射两份压缩流，共用最多四条解压线程（含调用线程）。解压后解除文件映射，分词器保留紧凑 Trie、词条、特征池和分块矩阵。当前句的候选节点特征按需重建，由 MeCab 的 lattice 分配器持有。分词器另有 1 MiB 连接成本缓存，随分词器释放。详见[词典内存与延迟验证](verification/windows-x64/dictionary-memory.md)。
+
 `CaptionReducer` 根据 `TurnKey` 接收 `Open`、完整草稿修订、`Final` 和 `Gap`。定稿按源顺序释放，后继可先到达但须等待前驱终结，旧结果不能覆盖较新的实时字幕。空白定稿不会进入历史，相同文本的独立话轮仍各自保留。文本、未完成话轮和收件队列都有上限，协议错误或流中断由控制器处理。[归并器](../src/core/CaptionReducer.cpp) · [收件口](../src/core/ResultInbox.cpp)
 
 `HistoryStore` 跨识别会话保留每条定稿的原文、语言和源区间，按历史 ID 记录回看位置。只为已入史的日语句子分词。MeCab 的 UTF-8 字节位置映射为原文的 UTF-16 区间，悬浮命中使用 Qt 实际排版的位置。基本形相同时，先按统一为平假名的读音查找。读音未命中时按基本形查找。每组候选按 N5 至 N1、无等级排序，同等级保留最早的记录。匹配使用 `pronBase`，词卡优先展示 `reading` 的平假名读音、词表提供的一级词性和可选等级。异步结果携带历史 ID 和词库版本，过期结果会被丢弃。[历史](../src/core/HistoryStore.cpp) · [分词定位](../src/lexicon/Tokenizer.cpp) · [词条选择](../src/lexicon/VocabularyIndex.cpp) · [排版命中](../src/desktop/WordHitTest.cpp)

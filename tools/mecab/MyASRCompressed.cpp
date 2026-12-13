@@ -1,149 +1,218 @@
 #include "MyASRCompressed.h"
+#include "CompactFormat.h"
 #include "common.h"
 #include "utils.h"
 
 #include <windows.h>
 #include <bcrypt.h>
 #include <compressapi.h>
-
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstring>
-#include <fstream>
-#include <memory>
 #include <thread>
 #include <vector>
 
 namespace MeCab {
 namespace {
-constexpr size_t blockSize = 8 * 1024 * 1024;
-constexpr size_t headerSize = 8 + 8 + 32;
-constexpr unsigned char magic[] = {'M', 'A', 'L', 'Z', 'M', 'S', '0', '2'};
+using namespace MyASRFormat;
+thread_local MyASRLoadScope* currentLoad = nullptr;
 
-// The original projected UniDic sys.dic and the deduplicated transition
-// matrix are fixed build inputs. A digest stored only in the archive would
-// detect accidental corruption, but would not establish which data was loaded.
-constexpr unsigned char sysDigest[] = {
-  0xc6,0x4b,0x05,0x52,0xa5,0x87,0x47,0x74,0x97,0x3a,0x22,0xb8,0x3a,0x61,0x8d,0xc0,
-  0x82,0x04,0x41,0x41,0x7b,0x34,0x99,0x34,0x65,0xb1,0xc5,0x76,0xb0,0x0f,0xee,0x0e};
-constexpr unsigned char matrixDigest[] = {
-  0xd7,0x35,0x74,0xfb,0x90,0xbe,0x1c,0xe9,0xf1,0xbf,0x52,0x8c,0x77,0xe4,0xef,0xbd,
-  0xca,0x8e,0xed,0x53,0xfa,0x52,0xc0,0xbc,0x55,0xfd,0xe7,0xaf,0x87,0x4c,0x59,0x55};
+struct Resource {
+    const char* name;
+    size_t bytes;
+    const char* sha256;
+};
 
-struct Chunk { size_t offset, size, output, outputSize; };
+// Pin decoded contents independently of the Windows compressor version.
+constexpr Resource systemFile{"sys.dic", 21032424,
+                              "813beb00d9e2cb916f9d8de77575bb5cf8d507f17ce8b95fc079d6b86e00feea"};
+constexpr Resource matrixFile{"matrix.bin", 27163612,
+                              "3dc10429cf008b1716c6f36895aca46122fa82f91ab3dde8cc9f6ce399cc68dd"};
 
-uint32_t u32(const unsigned char *p) {
-  return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 |
-         uint32_t(p[3]) << 24;
+bool matches(const unsigned char* data, size_t size, const unsigned char* expected) {
+    unsigned char hash[32];
+    return BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, const_cast<PUCHAR>(data),
+                      static_cast<ULONG>(size), hash, sizeof(hash)) >= 0 &&
+           std::memcmp(hash, expected, sizeof(hash)) == 0;
 }
 
-bool hashMatches(const unsigned char *data, size_t length,
-                 const unsigned char *expected) {
-  BCRYPT_ALG_HANDLE algorithm = nullptr;
-  BCRYPT_HASH_HANDLE hash = nullptr;
-  unsigned char digest[32]{};
-  bool ok = false;
-  if (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) >= 0) {
-    if (BCryptCreateHash(algorithm, &hash, nullptr, 0, nullptr, 0, 0) >= 0) {
-      ok = length <= ULONG_MAX &&
-          BCryptHashData(hash, const_cast<PUCHAR>(data), static_cast<ULONG>(length), 0) >= 0 &&
-          BCryptFinishHash(hash, digest, sizeof(digest), 0) >= 0 &&
-          std::memcmp(digest, expected, sizeof(digest)) == 0;
-      BCryptDestroyHash(hash);
+struct Stream {
+    explicit Stream(const Resource& file) : spec(file) {}
+    Stream(const Stream&) = delete;
+    Stream& operator=(const Stream&) = delete;
+    const Resource& spec;
+    HANDLE file = INVALID_HANDLE_VALUE, mapping = nullptr;
+    const unsigned char* view = nullptr;
+    size_t size = 0;
+    std::unique_ptr<unsigned char[]> output;
+    std::atomic<size_t> remaining{0};
+
+    ~Stream() {
+        if (view) UnmapViewOfFile(view);
+        if (mapping) CloseHandle(mapping);
+        if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
     }
-    BCryptCloseAlgorithmProvider(algorithm, 0);
-  }
-  return ok;
-}
 
-bool endsWith(const std::string &value, const char *suffix) {
-  const size_t n = std::strlen(suffix);
-  return value.size() >= n && value.compare(value.size() - n, n, suffix) == 0;
-}
-}  // namespace
-
-int myasrLoadCompressed(const char *filename, unsigned char **data, size_t *length) {
-  *data = nullptr;
-  *length = 0;
-  const std::string name(filename);
-  const bool isSys = endsWith(name, "sys.dic");
-  const bool isMatrix = endsWith(name, "matrix.bin");
-  if (!isSys && !isMatrix) return 0;
-  const std::string compressedName = name + ".lzms";
-  const auto wide = Utf8ToWide(compressedName.c_str());
-  const DWORD attributes = GetFileAttributesW(wide.c_str());
-  if (attributes == INVALID_FILE_ATTRIBUTES) {
-    const DWORD error = GetLastError();
-    return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? 0 : -1;
-  }
-  try {
-    std::ifstream file(wide.c_str(), std::ios::binary | std::ios::ate);
-    if (!file) return -1;
-    const auto end = file.tellg();
-    if (end < static_cast<std::streamoff>(headerSize) ||
-        end > static_cast<std::streamoff>(128 * 1024 * 1024)) return -1;
-    std::vector<unsigned char> packed(static_cast<size_t>(end));
-    file.seekg(0);
-    if (!file.read(reinterpret_cast<char *>(packed.data()), end)) return -1;
-    const auto expectedLength = isSys ? size_t(43296244) : size_t(42417410);
-    const auto expectedDigest = isSys ? sysDigest : matrixDigest;
-    if (std::memcmp(packed.data(), magic, sizeof(magic)) != 0 ||
-        u32(packed.data() + 8) != expectedLength || u32(packed.data() + 12) != 0 ||
-        std::memcmp(packed.data() + 16, expectedDigest, 32) != 0) return -1;
-    std::vector<Chunk> chunks;
-    size_t at = headerSize;
-    size_t outputAt = 0;
-    while (outputAt < expectedLength) {
-      if (at > packed.size() || packed.size() - at < 4) return -1;
-      const size_t compressed = u32(packed.data() + at);
-      at += 4;
-      if (!compressed || compressed > packed.size() - at) return -1;
-      const size_t outputSize = std::min(blockSize, expectedLength - outputAt);
-      chunks.push_back({at, compressed, outputAt, outputSize});
-      at += compressed;
-      outputAt += outputSize;
+    int open(const std::string& directory) {
+        const auto path = Utf8ToWide((directory + spec.name + ".lzms").c_str());
+        file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE) {
+            const DWORD error = GetLastError();
+            return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? 0 : -1;
+        }
+        LARGE_INTEGER bytes{};
+        if (!GetFileSizeEx(file, &bytes) || bytes.QuadPart < LONGLONG(headerSize) ||
+            bytes.QuadPart > 128 * 1024 * 1024)
+            return -1;
+        size = static_cast<size_t>(bytes.QuadPart);
+        mapping = CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
+        if (!mapping) return -1;
+        view = static_cast<const unsigned char*>(MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0));
+        return view ? 1 : -1;
     }
-    if (at != packed.size()) return -1;
-    std::unique_ptr<unsigned char[]> output(new unsigned char[expectedLength]);
+};
+
+struct Block {
+    Stream* stream;
+    const unsigned char* packed;
+    size_t size, offset, length;
+};
+
+// A mapped network or removable drive can become unavailable mid-read.
+// Confine SEH to leaf routines, without swallowing unrelated faults.
+int pageError(DWORD code) {
+    return code == EXCEPTION_IN_PAGE_ERROR ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH;
+}
+
+bool parse(Stream& s, Block* blocks, size_t count) {
+    __try {
+        uint64_t length;
+        std::memcpy(&length, s.view + 8, 8);
+        if (length != s.spec.bytes || std::memcmp(s.view, magic, 8)) return false;
+        const char* hex = "0123456789abcdef";
+        for (size_t i = 0; i < 32; ++i) {
+            const unsigned char byte = s.view[16 + i];
+            if (hex[byte >> 4] != s.spec.sha256[i * 2] || hex[byte & 15] != s.spec.sha256[i * 2 + 1])
+                return false;
+        }
+        size_t cursor = headerSize;
+        for (size_t i = 0; i < count; ++i) {
+            if (s.size - cursor < blockHeader) return false;
+            uint32_t packedSize;
+            std::memcpy(&packedSize, s.view + cursor, 4);
+            cursor += blockHeader;
+            if (!packedSize || packedSize > s.size - cursor) return false;
+            const size_t offset = i * blockSize;
+            blocks[i] = {&s, s.view + cursor, packedSize, offset,
+                         (std::min)(blockSize, s.spec.bytes - offset)};
+            cursor += packedSize;
+        }
+        return cursor == s.size;
+    } __except (pageError(GetExceptionCode())) {
+        return false;
+    }
+}
+
+bool decode(DECOMPRESSOR_HANDLE handle, const Block& b) {
+    __try {
+        Stream& s = *b.stream;
+        SIZE_T actual = 0;
+        if (!matches(b.packed, b.size, b.packed - 32) ||
+            !Decompress(handle, const_cast<PUCHAR>(b.packed), b.size, s.output.get() + b.offset, b.length,
+                        &actual) ||
+            actual != b.length)
+            return false;
+        // The last block of each file sees all prior writes and verifies its
+        // entire output while the other workers can continue on the other file.
+        return s.remaining.fetch_sub(1) != 1 || matches(s.output.get(), s.spec.bytes, s.view + 16);
+    } __except (pageError(GetExceptionCode())) {
+        return false;
+    }
+}
+
+bool loadPair(Stream& sys, Stream& matrix) {
+    std::vector<Block> blocks;
+    for (Stream* stream : {&sys, &matrix}) {
+        const size_t count = (stream->spec.bytes + blockSize - 1) / blockSize;
+        const size_t first = blocks.size();
+        blocks.resize(first + count);
+        if (!parse(*stream, blocks.data() + first, count)) return false;
+        stream->output.reset(new unsigned char[stream->spec.bytes]);
+        stream->remaining = count;
+    }
+    // With equal output sizes, compressed bytes approximate decoding work.
+    std::sort(blocks.begin(), blocks.end(), [](const Block& a, const Block& b) { return a.size > b.size; });
     std::atomic<size_t> next{0};
     std::atomic<bool> ok{true};
     auto worker = [&] {
-      DECOMPRESSOR_HANDLE handle = nullptr;
-      if (!CreateDecompressor(COMPRESS_ALGORITHM_LZMS, nullptr, &handle)) {
-        ok.store(false);
-        return;
-      }
-      for (;;) {
-        const size_t i = next.fetch_add(1);
-        if (i >= chunks.size() || !ok.load()) break;
-        const auto &chunk = chunks[i];
-        SIZE_T actual = 0;
-        if (!Decompress(handle, packed.data() + chunk.offset, chunk.size,
-                        output.get() + chunk.output, chunk.outputSize, &actual) ||
-            actual != chunk.outputSize) {
-          ok.store(false);
-          break;
+        DECOMPRESSOR_HANDLE handle = nullptr;
+        if (!CreateDecompressor(COMPRESS_ALGORITHM_LZMS, nullptr, &handle)) {
+            ok = false;
+            return;
         }
-      }
-      CloseDecompressor(handle);
+        while (ok.load()) {
+            const size_t i = next.fetch_add(1);
+            if (i >= blocks.size()) break;
+            if (!decode(handle, blocks[i])) ok = false;
+        }
+        CloseDecompressor(handle);
     };
-    const size_t available = std::max(1u, std::thread::hardware_concurrency());
-    const size_t threadCount = std::min({size_t(4), chunks.size(), available});
-    std::vector<std::thread> threads;
-    try {
-      for (size_t i = 1; i < threadCount; ++i) threads.emplace_back(worker);
-      worker();
-    } catch (...) {
-      ok.store(false);
+    std::thread extra[3];
+    const unsigned concurrency = (std::min)(4u, std::thread::hardware_concurrency());
+    for (unsigned i = 1; i < concurrency; ++i) {
+        try {
+            extra[i - 1] = std::thread(worker);
+        } catch (...) {
+            break;
+        } // Fewer workers still consume the same queue.
     }
-    for (auto &thread : threads) thread.join();
-    if (!ok.load() || !hashMatches(output.get(), expectedLength, expectedDigest)) return -1;
-    *length = expectedLength;
-    *data = output.release();
-    return 1;
-  } catch (...) {
-    return -1;
-  }
+    worker();
+    for (auto& t : extra)
+        if (t.joinable()) t.join();
+    return ok.load();
 }
-}  // namespace MeCab
+} // namespace
+
+MyASRLoadScope::MyASRLoadScope() : previous(currentLoad) {
+    currentLoad = this;
+}
+MyASRLoadScope::~MyASRLoadScope() {
+    currentLoad = previous;
+}
+
+int myasrLoadCompressed(const char* filename, unsigned char** data, size_t* length) {
+    *data = nullptr;
+    *length = 0;
+    try {
+        const std::string path(filename);
+        const size_t prefix = path.find_last_of("/\\") + 1;
+        const std::string leaf = path.substr(prefix);
+        const bool sysFirst = leaf == systemFile.name;
+        if (!sysFirst && leaf != matrixFile.name) return 0;
+        if (currentLoad && currentLoad->pending && currentLoad->pendingName == path) {
+            *length = currentLoad->pendingSize;
+            *data = currentLoad->pending.release();
+            return 1;
+        }
+        const std::string dir = path.substr(0, prefix);
+        Stream sys(systemFile), matrix(matrixFile);
+        const int a = sys.open(dir), b = matrix.open(dir);
+        if (a == 0 && b == 0) return 0;
+        if (a != 1 || b != 1 || !loadPair(sys, matrix)) return -1;
+        Stream& first = sysFirst ? sys : matrix;
+        Stream& second = sysFirst ? matrix : sys;
+        if (currentLoad) {
+            currentLoad->pendingName = dir + second.spec.name;
+            currentLoad->pendingSize = second.spec.bytes;
+            currentLoad->pending = std::move(second.output);
+        }
+        *length = first.spec.bytes;
+        *data = first.output.release();
+        return 1;
+    } catch (...) {
+        return -1;
+    }
+}
+} // namespace MeCab

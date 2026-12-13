@@ -24,7 +24,8 @@ $outputPath = (Resolve-Path -LiteralPath $Output).Path
 tar -xzf $Archive -C $outputPath 'mecab-0.996.15/mecab'
 if ($LASTEXITCODE -ne 0) { throw 'Cannot extract MeCab source archive.' }
 $source = Join-Path $outputPath 'mecab-0.996.15/mecab/src'
-Copy-Item -LiteralPath "$PSScriptRoot/mecab/MyASRCompressed.cpp", "$PSScriptRoot/mecab/MyASRCompressed.h" -Destination $source -Force
+Copy-Item -LiteralPath "$PSScriptRoot/mecab/MyASRCompressed.cpp" -Destination $source -Force
+Get-ChildItem -LiteralPath "$PSScriptRoot/mecab" -Filter '*.h' -File | Copy-Item -Destination $source -Force
 
 function Replace-Once([string]$file, [string]$old, [string]$replacement) {
     $path = Join-Path $source $file
@@ -71,49 +72,26 @@ Replace-Once 'mmap.h' '    if (text) { ::UnmapViewOfFile(text); }' @'
     heapOwned = false;
 '@
 Replace-Once 'mmap.h' '  Mmap(): text(0), hFile(INVALID_HANDLE_VALUE), hMap(0) {}' '  Mmap(): text(0), hFile(INVALID_HANDLE_VALUE), hMap(0), heapOwned(false) {}'
+Replace-Once 'mmap.h' '  size_t file_size()          { return length; }' @'
+  size_t file_size()          { return length; }
+  bool verified_compact() const { return heapOwned; }
+'@
 
-Replace-Once 'connector.h' '  size_t  rsize_;' @'
-  size_t  rsize_;
-  const unsigned short *rcMap_;
-  const unsigned short *lcMap_;
-  size_t compactLsize_;
+Replace-Once 'viterbi.cpp' '#include "viterbi.h"' @'
+#include "viterbi.h"
+#include "MyASRCompressed.h"
 '@
-Replace-Once 'connector.h' '    size_t index = static_cast<size_t>(rcAttr) + lsize_ * static_cast<size_t>(lcAttr);' @'
-    size_t index = rcMap_ ? static_cast<size_t>(rcMap_[rcAttr]) + compactLsize_ * lcMap_[lcAttr]
-                          : static_cast<size_t>(rcAttr) + lsize_ * static_cast<size_t>(lcAttr);
+Replace-Once 'viterbi.cpp' 'bool Viterbi::open(const Param &param) {' @'
+bool Viterbi::open(const Param &param) {
+  MyASRLoadScope dictionaryLoad;
 '@
-Replace-Once 'connector.h' '    size_t index = static_cast<size_t>(lNode->rcAttr) + lsize_ * static_cast<size_t>(rNode->lcAttr);' @'
-    size_t index = rcMap_ ? static_cast<size_t>(rcMap_[lNode->rcAttr]) + compactLsize_ * lcMap_[rNode->lcAttr]
-                          : static_cast<size_t>(lNode->rcAttr) + lsize_ * static_cast<size_t>(rNode->lcAttr);
-'@
-Replace-Once 'connector.h' '      cmmap_(new Mmap<short>), matrix_(0), lsize_(0), rsize_(0) {}' '      cmmap_(new Mmap<short>), matrix_(0), lsize_(0), rsize_(0), rcMap_(0), lcMap_(0), compactLsize_(0) {}'
-Replace-Once 'connector.cpp' '  matrix_ = cmmap_->begin();' @'
-  matrix_ = cmmap_->begin();
-  rcMap_ = lcMap_ = 0;
-  compactLsize_ = 0;
-  // MyASR's losslessly deduplicated transition matrix. The mapping arrays
-  // preserve every cost for all original left and right context IDs.
-  if (cmmap_->file_size() >= 16 && std::memcmp(matrix_, "MAMAT001", 8) == 0) {
-    const auto *words = reinterpret_cast<const unsigned short *>(matrix_);
-    lsize_ = words[4];
-    rsize_ = words[5];
-    compactLsize_ = words[6];
-    const size_t compactRsize = words[7];
-    CHECK_FALSE(lsize_ && rsize_ && compactLsize_ && compactRsize &&
-                cmmap_->size() == 8 + lsize_ + rsize_ + compactLsize_ * compactRsize)
-        << "invalid compact matrix size: " << filename;
-    rcMap_ = words + 8;
-    lcMap_ = rcMap_ + lsize_;
-    for (size_t i = 0; i < lsize_; ++i)
-      CHECK_FALSE(rcMap_[i] < compactLsize_) << "invalid compact rc index";
-    for (size_t i = 0; i < rsize_; ++i)
-      CHECK_FALSE(lcMap_[i] < compactRsize) << "invalid compact lc index";
-    matrix_ = const_cast<short *>(reinterpret_cast<const short *>(lcMap_ + rsize_));
-    return true;
-  }
-'@
+
+. "$PSScriptRoot/mecab/PatchMatrix.ps1"
+. "$PSScriptRoot/mecab/PatchSystem.ps1"
 
 $makefile = [IO.File]::ReadAllText((Join-Path $source 'Makefile.msvc.in'))
+# This DLL uses thread-local state spanning tokenizer and connector open.
+$makefile = $makefile.Replace(' /GA ', ' ')
 $makefile = $makefile.Replace('@DIC_VERSION@', '102').Replace('@VERSION@', '0.996.15')
 $makefile = $makefile.Replace(' ADVAPI32.LIB', ' ADVAPI32.LIB CABINET.LIB BCRYPT.LIB')
 $makefile = $makefile.Replace('OBJ =   feature_index.obj', 'OBJ =   MyASRCompressed.obj feature_index.obj')

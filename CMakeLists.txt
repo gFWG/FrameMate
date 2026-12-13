@@ -302,7 +302,7 @@ if(BUILD_TESTING)
         "Optional UTF-8 id,text CSV for full dictionary regression")
     if(EXISTS "${MYASR_DIALOGUE_CSV}")
         add_executable(corpus_replay tests/lexicon/CorpusReplay.cpp)
-        target_link_libraries(corpus_replay PRIVATE myasr_desktop)
+        target_link_libraries(corpus_replay PRIVATE myasr_desktop myasr_mecab)
         add_dependencies(corpus_replay myasr_lexicon_resources)
         add_test(NAME lexicon.corpus COMMAND powershell.exe -NoProfile -ExecutionPolicy Bypass
             -File "${PROJECT_SOURCE_DIR}/tests/lexicon/CorpusReplay.ps1"

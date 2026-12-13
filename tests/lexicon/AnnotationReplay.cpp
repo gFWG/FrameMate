@@ -19,6 +19,7 @@
 #include <QTextBlock>
 #include <QTextLayout>
 #include <QtTest>
+#include <future>
 
 using namespace myasr::desktop;
 using namespace myasr::lexicon;
@@ -291,6 +292,10 @@ private slots:
         QTest::newRow("sys-header") << "sys.dic.lzms" << 16;
         QTest::newRow("matrix-length") << "matrix.bin.lzms" << 51;
         QTest::newRow("sys-data") << "sys.dic.lzms" << 8192;
+        QTest::newRow("matrix-missing") << "matrix.bin.lzms" << -2;
+        QTest::newRow("sys-missing") << "sys.dic.lzms" << -2;
+        QTest::newRow("matrix-wrong-stream") << "matrix.bin.lzms" << -3;
+        QTest::newRow("sys-wrong-stream") << "sys.dic.lzms" << -3;
     }
 
     void compressedResourceIntegrity() {
@@ -302,23 +307,50 @@ private slots:
         for (const auto& name : installed.entryList(QDir::Files))
             QVERIFY(QFile::copy(installed.filePath(name), area.filePath(name)));
         QFile damaged(area.filePath(file));
-        QVERIFY(damaged.open(QIODevice::ReadWrite));
-        if (offset < 0) {
-            QVERIFY(damaged.resize(damaged.size() - 1));
+        if (offset == -2) {
+            QVERIFY(damaged.remove());
+        } else if (offset == -3) {
+            QVERIFY(damaged.remove());
+            const auto other = file == "matrix.bin.lzms" ? "sys.dic.lzms" : "matrix.bin.lzms";
+            QVERIFY(QFile::copy(area.filePath(other), area.filePath(file)));
         } else {
-            QVERIFY(damaged.seek(offset));
-            char byte{};
-            QVERIFY(damaged.getChar(&byte));
-            QVERIFY(damaged.seek(offset));
-            QVERIFY(damaged.putChar(char(byte ^ 0x40)));
+            QVERIFY(damaged.open(QIODevice::ReadWrite));
+            if (offset < 0) {
+                QVERIFY(damaged.resize(damaged.size() - 1));
+            } else {
+                QVERIFY(damaged.seek(offset));
+                char byte{};
+                QVERIFY(damaged.getChar(&byte));
+                QVERIFY(damaged.seek(offset));
+                QVERIFY(damaged.putChar(char(byte ^ 0x40)));
+            }
+            damaged.close();
         }
-        damaged.close();
         QString error;
         const auto index = VocabularyIndex::load(resource("/resources/vocabulary.csv"), error);
         QVERIFY(index);
         const auto result = Tokenizer(area.path()).analyze("猫", *index);
         QVERIFY(!result.resourceError.isEmpty());
         QVERIFY(result.spans.empty());
+    }
+
+    void concurrentTokenizerInstances() {
+        QString error;
+        const auto index = VocabularyIndex::load(resource("/resources/vocabulary.csv"), error);
+        QVERIFY2(index, qPrintable(error));
+        const auto directory = resource("/resources/unidic");
+        const auto run = [directory, index] {
+            Tokenizer tokenizer(directory);
+            for (int i = 0; i < 12; ++i) {
+                const auto result = tokenizer.analyze("猫が窓の外を見ています。", *index);
+                if (!result.resourceError.isEmpty() || result.spans.empty()) return false;
+            }
+            return true;
+        };
+        auto a = std::async(std::launch::async, run);
+        auto b = std::async(std::launch::async, run);
+        QVERIFY(a.get());
+        QVERIFY(b.get());
     }
 
     void workerWarmUpAndIdleRelease() {
