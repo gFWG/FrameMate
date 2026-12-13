@@ -10,9 +10,9 @@ Configure the `win-x64` preset in an x64 Visual Studio 2022 developer shell with
 
 ## Build output retention
 
-Keep one verified MyASR release under `out/` with its matching ZIP. After each successful release and during weekly maintenance, review generated files in this checkout. Confirm the latest package passes the package checks and matches the staged files before retiring an older release. Keep the last working release if verification fails or the latest version is unclear.
+Clean up files from superseded versions only after a new version builds successfully and passes verification. Perform cleanup as the final step of that build. Do not schedule time-based cleanup. Keep the latest verified MyASR release under `out/` with its matching ZIP. Before retiring the previous release, confirm that the new package passes the package checks and matches the staged files. Keep the last working release if verification fails or the latest version is unclear.
 
-Remove obsolete staging directories, superseded ZIPs, completed build trees, disposable test and benchmark copies, logs, generated screenshots, and stale dependency caches. Record important results in the verification docs before removing temporary evidence. Keep the current dependency SDKs, models, manifests, and one copy of each archive needed by the offline preparation scripts. Reconfigure CMake before rebuilding a removed build tree.
+Remove obsolete staging directories, ZIPs, build trees, disposable test and benchmark copies, logs, generated screenshots, and stale dependency caches belonging to superseded versions. Record important results in the verification docs before removing temporary evidence. Keep the current build tree, dependency SDKs, models, manifests, and one copy of each archive needed by the offline preparation scripts.
 
 Only remove identified generated files inside this checkout's `out/`. Check resolved paths, tracked files, nested repositories and reparse points first. Skip active builds, running tests, in-use packages, links and uncertain files. Preserve user data, source fixtures (including ignored `resources/test_pic/`), local configuration, Git metadata and other worktrees.
 
