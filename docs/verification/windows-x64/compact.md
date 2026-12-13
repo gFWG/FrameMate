@@ -132,4 +132,4 @@ foreach ($lead in 0,250,350) {
 & "$run/ocr_engine_replay.exe"
 ```
 
-本次原始日志、逐轮 JSON 和窗口测试采样位于本机的 `out/size-study`，未进入发布包。
+原始日志、逐轮 JSON 和窗口测试采样为临时产物，汇总结果保存在本文。后续版本见[词典内存与延迟验证](dictionary-memory.md)。

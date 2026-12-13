@@ -8,6 +8,14 @@ Follow the audio path from `src/audio/` through `src/local/` or `src/cloud/` to 
 
 Configure the `win-x64` preset in an x64 Visual Studio 2022 developer shell with Qt 6.8.3. After configuration, use `cmake --build --preset win-debug` and `ctest --preset win-debug -LE '^package$'` during development. Dependency paths, Release installation and package checks are in the [Windows build guide](docs/verification/windows-x64/README.md).
 
+## Build output retention
+
+Keep one verified MyASR release under `out/` with its matching ZIP. After each successful release and during weekly maintenance, review generated files in this checkout. Confirm the latest package passes the package checks and matches the staged files before retiring an older release. Keep the last working release if verification fails or the latest version is unclear.
+
+Remove obsolete staging directories, superseded ZIPs, completed build trees, disposable test and benchmark copies, logs, generated screenshots, and stale dependency caches. Record important results in the verification docs before removing temporary evidence. Keep the current dependency SDKs, models, manifests, and one copy of each archive needed by the offline preparation scripts. Reconfigure CMake before rebuilding a removed build tree.
+
+Only remove identified generated files inside this checkout's `out/`. Check resolved paths, tracked files, nested repositories and reparse points first. Skip active builds, running tests, in-use packages, links and uncertain files. Preserve user data, source fixtures (including ignored `resources/test_pic/`), local configuration, Git metadata and other worktrees.
+
 ## Coding style
 
 Use C++20 and four-space indentation in C++ and QML. Use PascalCase for types and their files (`CaptionReducer.h`) and lower camelCase for methods (`beginRun`). Private members commonly end in an underscore (`history_`). Preserve the original bytes of `resources/vocabulary.csv` when editing nearby assets.
