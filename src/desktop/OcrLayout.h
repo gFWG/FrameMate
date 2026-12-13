@@ -16,6 +16,7 @@ struct OcrStyle {
     int fontWeight{600};
     double letterSpacing{0};
     double outlineWidth{0};
+    QColor outlineColor;  // Invalid keeps automatic contrast.
     bool shadow{true};
     bool lookupUnderline{true};
     bool operator==(const OcrStyle&) const = default;

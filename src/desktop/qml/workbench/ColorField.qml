@@ -13,6 +13,8 @@ Item {
     required property string key
     required property string hex
     required property string title
+    property bool allowAutomatic: false
+    readonly property string colorLabel: allowAutomatic && hex.length === 0 ? "自动" : hex.toUpperCase()
     signal edited(string value)
     property string beforePicker
     property bool previewing: false
@@ -23,19 +25,26 @@ Item {
     Basic.Button {
         id: colorButton
         objectName: swatch.key
-        Accessible.name: swatch.title + " " + swatch.hex
+        Accessible.name: swatch.title + " " + swatch.colorLabel
         anchors.fill: parent
         horizontalPadding: WorkbenchMetrics.fieldPadding
         background: WorkbenchFieldFrame { emphasized: colorButton.hovered || colorButton.visualFocus }
         contentItem: RowLayout {
             spacing: 8
-            Rectangle { implicitWidth: 26; implicitHeight: 20; radius: 4; color: swatch.hex; border.color: "#66888888" }
-            Label { Layout.fillWidth: true; text: swatch.hex.toUpperCase(); color: WorkbenchTheme.ink; font.pixelSize: WorkbenchMetrics.controlTextSize }
+            Rectangle {
+                implicitWidth: 26
+                implicitHeight: 20
+                radius: 4
+                visible: swatch.hex.length > 0
+                color: visible ? swatch.hex : "transparent"
+                border.color: "#66888888"
+            }
+            Label { Layout.fillWidth: true; text: swatch.colorLabel; color: WorkbenchTheme.ink; font.pixelSize: WorkbenchMetrics.controlTextSize }
             WorkbenchIcon { name: "chevron-down"; size: 14; color: WorkbenchTheme.muted }
         }
         onClicked: {
             swatch.beforePicker = swatch.hex
-            picker.selectedColor = swatch.hex
+            picker.selectedColor = swatch.hex.length > 0 ? swatch.hex : "#161226"
             swatch.previewing = true
             picker.open()
         }
@@ -67,6 +76,18 @@ Item {
             spacing: 9
             padding: 16
             topPadding: 0
+            WorkbenchButton {
+                visible: swatch.allowAutomatic
+                objectName: swatch.key + "Automatic"
+                text: "自动颜色"
+                large: true
+                Basic.DialogButtonBox.buttonRole: Basic.DialogButtonBox.ResetRole
+                onClicked: {
+                    swatch.previewing = false
+                    swatch.edited("")
+                    picker.close()
+                }
+            }
             WorkbenchButton { objectName: swatch.key + "Cancel"; text: "取消"; large: true; Basic.DialogButtonBox.buttonRole: Basic.DialogButtonBox.RejectRole }
             WorkbenchButton { objectName: swatch.key + "Accept"; text: "确定"; enabled: hexInput.acceptableInput; highlighted: true; Basic.DialogButtonBox.buttonRole: Basic.DialogButtonBox.AcceptRole }
         }

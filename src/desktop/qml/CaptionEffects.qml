@@ -8,10 +8,10 @@ Item {
     property font font
     property color foreground: "white"
     property real outlineWidth: 0
+    property string outlineColor
     property bool shadow: false
     property int wrapMode: TextEdit.Wrap
     property int horizontalAlignment: TextEdit.AlignLeft
-    readonly property color outlineColor: foreground.hslLightness > 0.6 ? "#161226" : "#f4f4f4"
     readonly property color shadowColor: foreground.hslLightness > 0.6 ? "#b4000000" : "#b4ffffff"
 
     TextEdit {
@@ -45,7 +45,8 @@ Item {
             width: root.width
             text: root.text
             font: root.font
-            color: root.outlineColor
+            color: root.outlineColor.length > 0 ? root.outlineColor :
+                (root.foreground.hslLightness > 0.6 ? "#161226" : "#f4f4f4")
             wrapMode: root.wrapMode
             horizontalAlignment: root.horizontalAlignment
             textFormat: TextEdit.PlainText

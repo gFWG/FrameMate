@@ -228,6 +228,10 @@ public:
     double outlineWidth() const { return outlineWidth_; }
     void setOutlineWidth(double);
     Q_SIGNAL void outlineWidthChanged();
+    Q_PROPERTY(QString outlineColor READ outlineColor WRITE setOutlineColor NOTIFY outlineColorChanged)
+    QString outlineColor() const { return outlineColor_; }
+    void setOutlineColor(QString);
+    Q_SIGNAL void outlineColorChanged();
     Q_PROPERTY(bool shadow READ shadow WRITE setShadow NOTIFY shadowChanged)
     bool shadow() const { return shadow_; }
     void setShadow(bool);
@@ -372,6 +376,7 @@ private:
     QString background_{};
     double backgroundOpacity_{};
     double outlineWidth_{};
+    QString outlineColor_{};
     bool shadow_{};
     bool lowContrast_{};
 

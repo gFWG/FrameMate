@@ -225,6 +225,18 @@ void resetAndLookup() {
     require(render(layout, input, style, OcrUpdate::Repaint) && close(layout.lockedPx(), original),
             "color change reset calibration");
 
+    style.outlineWidth = 2;
+    require(render(layout, input, style), "automatic outline did not render");
+    const auto automatic = layout.image();
+    const auto outlinedSize = layout.lockedPx();
+    style.outlineColor = QColor("#ed1650");
+    require(render(layout, input, style, OcrUpdate::Repaint), "custom outline did not render");
+    require(layout.image() != automatic && layout.hit(point) == target &&
+            close(layout.lockedPx(), outlinedSize), "outline color did not repaint without changing layout");
+    style.outlineColor = QColor{};
+    require(render(layout, input, style, OcrUpdate::Repaint) && layout.image() == automatic,
+            "reset did not restore automatic outline");
+
     auto invalid = page({{100, 20}}, QStringLiteral("！"));
     for (int change = 0; change < 8; ++change) {
         OcrLayout sample;

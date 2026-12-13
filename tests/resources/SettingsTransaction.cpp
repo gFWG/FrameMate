@@ -83,6 +83,10 @@ private slots:
         QCOMPARE(store.values()["ocr.fontFamilies"].toStringList(),QStringList{"Meiryo"});
         QCOMPARE(store.values()["ocr.fontSizePt"].toDouble(),23.);
         QCOMPARE(store.values()["ocr.foreground"].toString(),QStringLiteral("#AABBCC"));
+        for (const auto* field : {"display.outlineColor", "ocr.outlineColor"}) {
+            QVERIFY(store.values().contains(field));
+            QVERIFY(store.values()[field].toString().isEmpty());
+        }
         QSignalSpy saved(&store,&SettingsStore::saved);
         store.saveMode("ocr");
         store.submit({{"ocr.fontSizePt",25}},KeyEdit::Keep,{});
@@ -242,6 +246,11 @@ private slots:
             QVERIFY(codec::valid(prefix+"outlineWidth",3));
             QVERIFY(!codec::valid(prefix+"outlineWidth",-0.1));
             QVERIFY(!codec::valid(prefix+"outlineWidth",3.1));
+            QVERIFY(codec::valid(prefix+"outlineColor",""));
+            QVERIFY(codec::valid(prefix+"outlineColor","#12aBcD"));
+            QVERIFY(!codec::valid(prefix+"outlineColor","#8012ABCD"));
+            QVERIFY(!codec::valid(prefix+"outlineColor","red"));
+            QVERIFY(!codec::valid(prefix+"outlineColor",0));
             QVERIFY(codec::valid(prefix+"shadow",true));
             QVERIFY(!codec::valid(prefix+"shadow",1));
         }
@@ -258,10 +267,10 @@ private slots:
             QCOMPARE(store.values()["ocr.fontWeight"].toInt(),600);
             QVERIFY(store.values()["display.lookupUnderline"].toBool());
             store.submit({{"display.fontWeight",500},{"display.letterSpacing",1.5},
-                          {"display.outlineWidth",2.0},{"display.shadow",false},
+                          {"display.outlineWidth",2.0},{"display.outlineColor","#224488"},{"display.shadow",false},
                           {"display.lookupUnderline",false},{"ocr.fontWeight",700},
                           {"ocr.letterSpacing",-0.5},{"ocr.outlineWidth",1.0},
-                          {"ocr.shadow",false}},KeyEdit::Keep,{});
+                          {"ocr.outlineColor","#8A2134"},{"ocr.shadow",false}},KeyEdit::Keep,{});
             QTRY_COMPARE(store.pending(),0);
             QCOMPARE(app.snapshot().display.fontWeight,500);
             QCOMPARE(app.snapshot().display.letterSpacing,1.5);
@@ -278,11 +287,13 @@ private slots:
         QCOMPARE(store.values()["display.fontWeight"].toInt(),500);
         QCOMPARE(store.values()["display.letterSpacing"].toDouble(),1.5);
         QCOMPARE(store.values()["display.outlineWidth"].toDouble(),2.0);
+        QCOMPARE(app.desktop().view().value("outlineColor").toString(), QStringLiteral("#224488"));
         QCOMPARE(store.values()["display.shadow"].toBool(),false);
         QCOMPARE(store.values()["display.lookupUnderline"].toBool(),false);
         QCOMPARE(store.values()["ocr.fontWeight"].toInt(),700);
         QCOMPARE(store.values()["ocr.letterSpacing"].toDouble(),-0.5);
         QCOMPARE(store.values()["ocr.outlineWidth"].toDouble(),1.0);
+        QCOMPARE(store.values()["ocr.outlineColor"].toString(), QStringLiteral("#8A2134"));
         QCOMPARE(store.values()["ocr.shadow"].toBool(),false);
         const auto font = app.desktop().view().value("font").value<QFont>();
         QCOMPARE(font.weight(),QFont::Medium);
@@ -692,6 +703,23 @@ private slots:
         QTest::keyClick(form, Qt::Key_Up);
         QTRY_COMPARE(vm->letterSpacing(), 0.5);
         QVERIFY(click("effectsSection"));
+        QVERIFY(click("ocr.outlineColor"));
+        auto* outlineDialog = root->findChild<QObject*>("ocr.outlineColorDialog");
+        QVERIFY(outlineDialog);
+        QTRY_VERIFY(outlineDialog->property("opened").toBool());
+        QVERIFY(vm->outlineColor().isEmpty());
+        QCOMPARE(outlineDialog->property("selectedColor").value<QColor>(), QColor("#161226"));
+        capture(*form, "ocr-outline-picker");
+        QVERIFY(outlineDialog->setProperty("selectedColor", QColor("#125678")));
+        QTRY_COMPARE(vm->outlineColor(), QStringLiteral("#125678"));
+        QVERIFY(click("ocr.outlineColorCancel"));
+        QTRY_VERIFY(!outlineDialog->property("visible").toBool());
+        QVERIFY(vm->outlineColor().isEmpty());
+        QVERIFY(click("ocr.outlineColor"));
+        QTRY_VERIFY(outlineDialog->property("opened").toBool());
+        QVERIFY(outlineDialog->setProperty("selectedColor", QColor("#125678")));
+        QVERIFY(click("ocr.outlineColorAccept"));
+        QTRY_VERIFY(!outlineDialog->property("visible").toBool());
         QVERIFY(click("shadow"));
         QVERIFY(click("dictionaryPage"));
         QVERIFY(!item("lookupAppearanceSample"));
@@ -705,11 +733,21 @@ private slots:
         QCOMPARE(store.values()["display.fontSizePt"].toInt(), 27);
         QVERIFY(!store.values()["display.lookupUnderline"].toBool());
         QCOMPARE(store.values()["ocr.letterSpacing"].toDouble(), 0.5);
+        QCOMPARE(store.values()["ocr.outlineColor"].toString(), QStringLiteral("#125678"));
+        QVERIFY(store.values()["display.outlineColor"].toString().isEmpty());
         QVERIFY(!store.values()["ocr.shadow"].toBool());
         QVERIFY(click("ocrPage"));
         QVERIFY(click("effectsSection"));
         QVERIFY(item("shadow") && !item("shadow")->property("checked").toBool());
         QVERIFY(!save->isVisible());
+        QVERIFY(click("ocr.outlineColor"));
+        outlineDialog = root->findChild<QObject*>("ocr.outlineColorDialog");
+        QVERIFY(outlineDialog);
+        QTRY_VERIFY(outlineDialog->property("opened").toBool());
+        QCOMPARE(outlineDialog->property("selectedColor").value<QColor>(), QColor("#125678"));
+        QVERIFY(click("ocr.outlineColorAutomatic"));
+        QTRY_VERIFY(!outlineDialog->property("visible").toBool());
+        QVERIFY(vm->outlineColor().isEmpty());
         QVERIFY(click("shadow"));
         QVERIFY(click("dictionaryPage"));
         QVERIFY(click("lookupUnderline"));
@@ -718,6 +756,9 @@ private slots:
         QVERIFY(item("lookupUnderline") && !item("lookupUnderline")->property("checked").toBool());
         QVERIFY(click("ocrPage"));
         QVERIFY(!vm->shadow());
+        QCOMPARE(vm->outlineColor(), QStringLiteral("#125678"));
+        vm->restoreStyle();
+        QVERIFY(vm->outlineColor().isEmpty());
         QVERIFY(click("livePage"));
         QVERIFY(vm->shadow());
         QCOMPARE(vm->letterSpacing(), 0.);
@@ -1004,6 +1045,14 @@ private slots:
         QTRY_COMPARE(app.snapshot().display.outlineWidth, 2.);
         QTRY_VERIFY(textImage() != plain);
         QCOMPARE(textImage().size(), plain.size());
+        const auto automatic = textImage();
+        vm->setOutlineColor("#00FF00");
+        QVERIFY(app.snapshot().display.outlineColor.empty());
+        QCOMPARE(textImage(), automatic);
+        QVERIFY(click("saveSettings"));
+        QTRY_COMPARE(app.desktop().view().value("outlineColor").toString(), QStringLiteral("#00FF00"));
+        QTRY_VERIFY(textImage() != automatic);
+        QCOMPARE(textImage().size(), automatic.size());
         capture(app.overlay(), "voice-outline");
 
         const TurnKey lookupTurn{*app.snapshot().run, ++sequence};

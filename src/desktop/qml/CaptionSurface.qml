@@ -144,6 +144,7 @@ Rectangle {
             font: document.font
             foreground: root.foregroundColor
             outlineWidth: root.outlineWidth
+            outlineColor: desktop.view.outlineColor
             shadow: root.textShadow
         }
         TextEdit {

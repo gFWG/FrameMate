@@ -9,6 +9,7 @@ ColumnLayout {
     required property WorkbenchViewModel vm
     required property bool voice
     readonly property string prefix: voice ? "display." : "ocr."
+    readonly property string sizeLabel: voice ? "主字幕字号" : "对白字号上限"
     Layout.fillWidth: true
     Layout.minimumWidth: 0
     enabled: vm.ready && !vm.saving
@@ -32,7 +33,7 @@ ColumnLayout {
             title: "字体与排版"
             glyph: "type"
             summary: editor.vm.fontFamily + " · " + editor.vm.fontSizePt +
-                (editor.voice ? " / " + editor.vm.secondaryFontSizePt : "") + " pt"
+                (editor.voice ? " / " + editor.vm.secondaryFontSizePt + " pt" : " pt 上限")
             content: ColumnLayout {
                 spacing: 0
                 SettingsRow {
@@ -60,10 +61,11 @@ ColumnLayout {
                 }
                 SettingsRow {
                     nested: true
-                    title: editor.voice ? "主字幕字号" : "对白字号"
+                    title: editor.sizeLabel
+                    description: editor.voice ? "" : "根据原画估算字号，最高不超过此值"
                     WorkbenchNumber {
                         objectName: editor.prefix + "fontSizePt"
-                        label: editor.voice ? "主字幕字号" : "对白字号"
+                        label: editor.sizeLabel
                         currentValue: editor.vm.fontSizePt
                         onEdited: value => editor.vm.fontSizePt = value
                     }
@@ -196,6 +198,18 @@ ColumnLayout {
                         from: 0; to: 30; unit: "px"
                         currentValue: editor.vm.outlineWidth
                         onEdited: value => editor.vm.outlineWidth = value
+                    }
+                }
+                SettingsRow {
+                    nested: true
+                    title: "描边颜色"
+                    ColorField {
+                        vm: editor.vm
+                        title: "描边颜色"
+                        key: editor.prefix + "outlineColor"
+                        hex: editor.vm.outlineColor
+                        allowAutomatic: true
+                        onEdited: value => editor.vm.outlineColor = value
                     }
                 }
                 SettingsRow {

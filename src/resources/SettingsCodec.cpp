@@ -49,12 +49,14 @@ QVariantMap fields(const SettingsView& s) {
         {"display.fontSizePt",d.fontSizePt},{"display.secondaryFontSizePt",d.secondaryFontSizePt},
         {"display.fontWeight",d.fontWeight},{"display.letterSpacing",d.letterSpacing},
         {"display.outlineWidth",d.outlineWidth},{"display.shadow",d.shadow},
+        {"display.outlineColor",QString::fromStdString(d.outlineColor)},
         {"display.lookupUnderline",d.lookupUnderline},
         {"display.lookupFontSizePt",d.lookupFontSizePt},{"display.foreground",QString::fromStdString(d.foreground)},
         {"display.background",QString::fromStdString(d.background)},
         {"display.backgroundOpacity",d.backgroundOpacity},{"display.theme",QString::fromStdString(d.theme)}, {"display.geometry",QVariant{}},
         {"display.mode","voice"}, {"ocr.fontFamilies",fonts}, {"ocr.fontSizePt",d.fontSizePt},
         {"ocr.fontWeight",600},{"ocr.letterSpacing",0.0},{"ocr.outlineWidth",0.0},{"ocr.shadow",true},
+        {"ocr.outlineColor",QString{}},
         {"ocr.foreground",QString::fromStdString(d.foreground)}};
     const auto addSegmentation=[&](const QString& route,const SegmentationSettings& value) {
         const auto prefix="segmentation."+route+".";
@@ -130,9 +132,10 @@ bool valid(const QString& name,const QJsonValue& v) {
     if(name=="display.shadow" || name=="ocr.shadow" || name=="display.lookupUnderline") return v.isBool();
     if(name=="display.fontSizePt" || name=="display.secondaryFontSizePt" || name=="display.lookupFontSizePt" || name=="ocr.fontSizePt") return range(v,8,72);
     if(name=="display.backgroundOpacity") return range(v,0,1);
-    if(name=="display.background" || name=="display.foreground" || name=="ocr.foreground") {
+    const bool outlineColor=name=="display.outlineColor" || name=="ocr.outlineColor";
+    if(outlineColor || name=="display.background" || name=="display.foreground" || name=="ocr.foreground") {
         static const QRegularExpression color("^#[a-fA-F0-9]{6}$");
-        return v.isString() && color.match(v.toString()).hasMatch();
+        return v.isString() && ((outlineColor && v.toString().isEmpty()) || color.match(v.toString()).hasMatch());
     }
     if(name=="display.fontFamilies" || name=="ocr.fontFamilies") {
         if(!v.isArray() || v.toArray().isEmpty()) return false;
@@ -187,6 +190,7 @@ SessionSettings decode(const QJsonObject& root) {
     d.fontWeight=get("display.fontWeight").toInt();
     d.letterSpacing=get("display.letterSpacing").toDouble();
     d.outlineWidth=get("display.outlineWidth").toDouble();
+    d.outlineColor=str("display.outlineColor");
     d.shadow=get("display.shadow").toBool();
     d.lookupUnderline=get("display.lookupUnderline").toBool();
     d.foreground=str("display.foreground");

@@ -55,4 +55,4 @@ pwsh -NoProfile -File tools/CompareOcrFontSizing.ps1
 ctest --preset win-debug -R '^ocr\.(replay\.measure|render\.font_sizing|sentence\.)'
 ```
 
-[对比程序](../../tests/ocr/FontComparison.cpp) 使用同一份识别结果驱动新旧布局。输出目录 `out/ocr-font-comparison/` 包含 `overview.png`、原尺寸 `sample-1.png` 至 `sample-8.png`、独立校准数据 `measurements.csv` 和连续排版数据 `sequences.csv`。图片从左到右为原画、旧版、新版。原始截图和生成图留在本机。
+[对比程序](../../tests/ocr/FontComparison.cpp) 使用同一份识别结果驱动新旧布局。可在 `out/ocr-font-comparison/` 重建 `overview.png`、原尺寸 `sample-1.png` 至 `sample-8.png`、独立校准数据 `measurements.csv` 和连续排版数据 `sequences.csv`。图片从左到右为原画、旧版、新版。原始截图保留在本机的 `resources/test_pic/`。

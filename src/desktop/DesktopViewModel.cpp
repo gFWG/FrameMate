@@ -228,6 +228,7 @@ void DesktopViewModel::refresh(const SessionSnapshot& s,bool settingsRepairRequi
         {"lookupFontSize", s.display.lookupFontSizePt},
         {"lookupUnderline", s.display.lookupUnderline},
         {"outlineWidth", s.display.outlineWidth}, {"shadow", s.display.shadow},
+        {"outlineColor", QString::fromStdString(s.display.outlineColor)},
         {"foreground", QString::fromStdString(s.display.foreground)}, {"background", background},
         {"font", font}, {"target", s.pendingTarget ?
             route(s.pendingTarget->route) + " " + QString::fromStdString(s.pendingTarget->model) : QString()}

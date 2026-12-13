@@ -82,6 +82,7 @@ qt_add_resources(myasr_desktop desktop_qml
     FILES src/desktop/qml/Overlay.qml src/desktop/qml/CaptionSurface.qml
           src/desktop/qml/WordTip.qml src/desktop/qml/OcrSurface.qml src/desktop/qml/CaptionEffects.qml
           src/desktop/qml/OverlayButtonVisual.qml src/desktop/qml/WorkbenchIcon.qml
+          src/desktop/qml/ThemePalette.qml
           src/desktop/qml/images/myasr.ico
 )
 qt_add_executable(MyASR WIN32 src/desktop/main.cpp src/desktop/PackageCheck.cpp src/desktop/MyASR.rc)

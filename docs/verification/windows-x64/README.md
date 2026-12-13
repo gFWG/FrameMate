@@ -55,11 +55,21 @@ ctest --preset win-release -L '^package$'
 ./tests/package/ReadOnlyStage.ps1 -Stage out/stage -CMake (Get-Command cmake).Source
 ```
 
+## 2026-12-13 描边颜色与词卡主题
+
+构建 Windows x64 Debug 和 Release，工作台 QML 静态检查通过。设置回归覆盖旧配置自动描边、两种模式独立持久化、取色时取消及恢复自动颜色。字幕回归确认保存后重绘描边。OCR 排版回归确认改色只重绘，保留已锁定的字号和查词命中位置。查词回归在词卡打开时切换深浅主题，并检查长释义滚动。
+
+在 Windows 主机上运行 `ctest --preset win-release --parallel 3`，136 项全部通过，耗时 122.55 秒。包含 8 项原生交互及捕获测试和 3 项发布包检查。目录联接、桌面输入和窗口捕获使用主机环境验证。最终 Debug 构建的 `settings.transaction`、`lexicon.replay` 和 `ocr.render.font_sizing` 也全部通过。
+
+Release 安装于 `out/stage-outline`。`out/FrameMate-win-x64-outline.zip` 与安装目录的 1,115 个文件逐项核对了路径、大小和 SHA-256，展开大小 142,858,298 字节。ZIP 大小为 82,599,111 字节，SHA-256 为 `469092C2E34CD4F98E71BB7F589C7FB3799D5472DC9A1E57896BD9DAE24C5DA9`。
+
+`out/stage-ocr-font` 中的旧版仍在运行。清理期间移除的两个插件已从对应 ZIP 恢复，整个旧目录重新通过逐文件核对。保留该目录及其 ZIP。
+
 ## 2026-12-13 窗口 OCR 字号锁定
 
 在 `6077ccd` 基础上增量构建 Windows x64 Debug 和 Release。使用固定 base-q5_1、六段音频及 quality.wav。两种配置分别运行 `ctest --preset win-debug -LE '^(native|package)$'` 和 `ctest --preset win-release -LE '^(native|package)$'`，均为 125/125 通过，分别耗时 180.72 秒和 128.58 秒。Release 的 OCR 原生测试 `ctest --preset win-release -L '^native$' -R ocr -V` 经修正测试窗口 DPI 感知后 7/7 通过。实际截图、纠偏阈值、跨屏检查及已知限制见[字号实测](../../ocr-overlay/font-sizing.md)。
 
-旧版 `out/stage/FrameMate.exe` 正在运行，保留该目录及对应 ZIP。新版安装在 `out/stage-ocr-font`，本机配置的 `MYASR_PACKAGE_STAGE` 指向该目录，已恢复 `MYASR_OCR_NATIVE_TESTS=OFF`。临时安装目录与最终目录分别通过文件、D3D11、软件渲染三项包检查。新版 1,115 个文件共 142,839,866 字节，与 `out/FrameMate-win-x64-ocr-font.zip` 的逐文件路径、大小和 SHA-256 一致。ZIP 为 82,590,635 字节，SHA-256 为 `9DC6A39043D6564F57C2FB3F33395059C871A28B9FE9B5DDC8FC9C2CB27D3DA0`。
+当次验证时旧版 `out/stage/FrameMate.exe` 正在运行，因此保留该目录及对应 ZIP。字号锁定版安装在 `out/stage-ocr-font`，当时的 `MYASR_PACKAGE_STAGE` 指向该目录，`MYASR_OCR_NATIVE_TESTS` 恢复默认的 `OFF`。临时安装目录与最终目录分别通过文件、D3D11、软件渲染三项包检查。字号锁定版 1,115 个文件共 142,839,866 字节，与 `out/FrameMate-win-x64-ocr-font.zip` 的逐文件路径、大小和 SHA-256 一致。ZIP 为 82,590,635 字节，SHA-256 为 `9DC6A39043D6564F57C2FB3F33395059C871A28B9FE9B5DDC8FC9C2CB27D3DA0`。
 
 ## 历史验证基线
 

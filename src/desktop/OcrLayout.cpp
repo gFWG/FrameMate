@@ -124,7 +124,8 @@ bool OcrLayout::render(const ocr::Page& page, const OcrStyle& style, double dpr,
     QPainter painter(&layer);
     painter.setRenderHint(QPainter::Antialiasing);
     std::vector<Target> targets;
-    const auto outline=bright ? QColor(22,18,38) : QColor(255,255,255,195);
+    const auto outline=style.outlineColor.isValid() ? style.outlineColor :
+        (bright ? QColor(22,18,38) : QColor(255,255,255,195));
     const auto stroke=style.outlineWidth*dpr*2*px/requestedPx;
     const auto shadowOffset=dpr*px/requestedPx;
     for (size_t i=0; i<rows.size(); ++i) {

@@ -9,7 +9,7 @@ set(workbench_qml
     WorkbenchHeading.qml WorkbenchButton.qml WorkbenchCombo.qml WorkbenchNumber.qml WorkbenchSwitch.qml
     WorkbenchFieldFrame.qml WorkbenchTextField.qml WorkbenchSummary.qml)
 list(TRANSFORM workbench_qml PREPEND "src/desktop/qml/workbench/")
-list(APPEND workbench_qml src/desktop/qml/WorkbenchIcon.qml)
+list(APPEND workbench_qml src/desktop/qml/WorkbenchIcon.qml src/desktop/qml/ThemePalette.qml)
 foreach(path IN LISTS workbench_qml)
     get_filename_component(name "${path}" NAME)
     set_source_files_properties("${path}" PROPERTIES QT_RESOURCE_ALIAS "${name}")

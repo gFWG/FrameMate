@@ -22,7 +22,7 @@ using namespace myasr::desktop;
 
 namespace {
 const QStringList ocrFields{"display.mode","ocr.fontFamilies","ocr.fontSizePt","ocr.foreground",
-                            "ocr.fontWeight","ocr.letterSpacing","ocr.outlineWidth","ocr.shadow"};
+                            "ocr.fontWeight","ocr.letterSpacing","ocr.outlineWidth","ocr.outlineColor","ocr.shadow"};
 struct SettingsEdit {
     quint64 id;
     QVariantMap changes;

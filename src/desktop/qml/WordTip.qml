@@ -27,6 +27,10 @@ Window {
     width: wordTip.width
     height: wordTip.height
     visible: wordTip.wordKey.length > 0 && anchorItem.visible && !!anchorItem.Window.window && anchorItem.Window.window.visible
+    ThemePalette {
+        id: theme
+        dark: desktop.view.darkTheme
+    }
     Rectangle {
         id: wordTip
         objectName: "wordTip"
@@ -50,8 +54,8 @@ Window {
                 event.accepted = true
             }
         }
-        color: desktop.view.darkTheme ? "#2d282d" : "#fffefd"
-        border.color: desktop.view.darkTheme ? "#78646c" : "#d8bdb7"
+        color: theme.surface
+        border.color: theme.line
         radius: 6
         Flickable {
             id: tipViewport
@@ -66,6 +70,7 @@ Window {
             clip: true
             ScrollIndicator.vertical: ScrollIndicator {
                 active: tipViewport.contentHeight > tipViewport.height
+                palette.mid: theme.muted
             }
             Column {
                 id: tipContent
@@ -81,7 +86,7 @@ Window {
                         wrapMode: Text.WrapAnywhere
                         text: wordTip.hit.surface || ""
                         textFormat: Text.PlainText
-                        color: desktop.view.darkTheme ? "#fff4ec" : "#39292e"
+                        color: theme.ink
                         font.family: "Yu Gothic UI"
                         font.pointSize: desktop.view.lookupFontSize + 2
                         font.weight: Font.DemiBold
@@ -91,7 +96,7 @@ Window {
                         anchors.verticalCenter: parent.verticalCenter
                         text: wordTip.hit.level || ""
                         visible: text.length > 0
-                        color: desktop.view.darkTheme ? "#ffb2b4" : "#9b333f"
+                        color: theme.accentInk
                         font.family: "Segoe UI"
                         font.pointSize: Math.max(1, desktop.view.lookupFontSize - 2)
                     }
@@ -103,7 +108,7 @@ Window {
                     visible: text.length > 0
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap
-                    color: desktop.view.darkTheme ? "#c9b9bb" : "#756267"
+                    color: theme.muted
                     font.family: "Yu Gothic UI"
                     font.pointSize: desktop.view.lookupFontSize
                 }
@@ -114,7 +119,7 @@ Window {
                     visible: text.length > 0
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap
-                    color: desktop.view.darkTheme ? "#fff4ec" : "#39292e"
+                    color: theme.ink
                     font.family: "Microsoft YaHei UI"
                     font.pointSize: desktop.view.lookupFontSize
                 }

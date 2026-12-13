@@ -405,6 +405,7 @@ void OcrController::setStyle(const QVariantMap& values) {
     next.fontWeight=values.value("ocr.fontWeight",600).toInt();
     next.letterSpacing=values.value("ocr.letterSpacing",0).toDouble();
     next.outlineWidth=values.value("ocr.outlineWidth",0).toDouble();
+    next.outlineColor=QColor(values.value("ocr.outlineColor").toString());
     next.shadow=values.value("ocr.shadow",true).toBool();
     next.lookupUnderline=values.value("display.lookupUnderline",true).toBool();
     if (d->style==next || next.families.isEmpty() || !next.ink.isValid() || next.points<8 || next.points>72) return;

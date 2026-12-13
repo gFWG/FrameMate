@@ -1,4 +1,5 @@
 #include "desktop/AppComposition.h"
+#include "desktop/DesktopViewModel.h"
 #include "desktop/WordHitTest.h"
 #include "lexicon/Tokenizer.h"
 #include "lexicon/LexiconWorker.h"
@@ -732,16 +733,24 @@ private slots:
         QVERIFY(tipWindow->screen()->availableGeometry().contains(tipWindow->geometry()));
         QVERIFY(tipWindow->height() > window.height());
         const auto screenshots = qEnvironmentVariable("MYASR_UI_SCREENSHOTS");
-        if (!screenshots.isEmpty()) {
-            QTest::qWait(120);
-            QVERIFY(tipWindow->grabWindow().save(QDir(screenshots).filePath("lookup-card.png")));
-        }
         const auto labels = tip->findChildren<QQuickItem*>();
         const auto item = std::find_if(labels.begin(), labels.end(), [](const auto* child) {
             return child->property("text").toString().endsWith("Last definition line");
         });
         QVERIFY(item != labels.end());
         auto* text = *item;
+        for (const bool dark : {false, true}) {
+            const QString scheme = dark ? "dark" : "light";
+            app.desktop().previewTheme(scheme);
+            QTRY_COMPARE(tip->property("color").value<QColor>(), QColor(dark ? "#2d282d" : "#fffefd"));
+            QCOMPARE(text->property("color").value<QColor>(), QColor(dark ? "#fff4ec" : "#39292e"));
+            QVERIFY(tipWindow->isVisible());
+            if (!screenshots.isEmpty()) {
+                QTest::qWait(120);
+                QVERIFY(tipWindow->grabWindow().save(QDir(screenshots).filePath("lookup-card-" + scheme + ".png")));
+            }
+        }
+        app.desktop().previewTheme("system");
         const auto textPosition = [&] { return text->mapToItem(tip, QPointF{}).y(); };
         const auto bottom = [&] { return textPosition() + text->property("contentHeight").toReal(); };
         const auto wheel = [&](const QPoint& at, int delta) {

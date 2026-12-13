@@ -260,6 +260,7 @@ void WorkbenchViewModel::refreshDraft() {
     publish(background_, value("display.background").toString(), &WorkbenchViewModel::backgroundChanged);
     publish(backgroundOpacity_, value("display.backgroundOpacity").toDouble(), &WorkbenchViewModel::backgroundOpacityChanged);
     publish(outlineWidth_, value(style + "outlineWidth").toDouble(), &WorkbenchViewModel::outlineWidthChanged);
+    publish(outlineColor_, value(style + "outlineColor").toString(), &WorkbenchViewModel::outlineColorChanged);
     publish(shadow_, value(style + "shadow").toBool(), &WorkbenchViewModel::shadowChanged);
     publish(lowContrast_, page_ == Voice && insufficientContrast(QColor(foreground_), QColor(background_), backgroundOpacity_), &WorkbenchViewModel::lowContrastChanged);
     const QString fontLanguage = page_ == Ocr ? QStringLiteral("ja") : language_;
@@ -336,6 +337,7 @@ void WorkbenchViewModel::setForeground(QString v) { edit(stylePrefix() + "foregr
 void WorkbenchViewModel::setBackground(QString v) { edit("display.background", v); }
 void WorkbenchViewModel::setBackgroundOpacity(double v) { edit("display.backgroundOpacity", v); }
 void WorkbenchViewModel::setOutlineWidth(double v) { edit(stylePrefix() + "outlineWidth", v); }
+void WorkbenchViewModel::setOutlineColor(QString v) { edit(stylePrefix() + "outlineColor", v); }
 void WorkbenchViewModel::setShadow(bool v) { edit(stylePrefix() + "shadow", v); }
 void WorkbenchViewModel::setLookupUnderline(bool v) { edit("display.lookupUnderline", v); }
 void WorkbenchViewModel::setLookupFontSizePt(double v) { edit("display.lookupFontSizePt", v); }
@@ -355,7 +357,7 @@ void WorkbenchViewModel::restoreStyle() {
     const auto defaults = resources::codec::fields({});
     const auto prefix = stylePrefix();
     for (const auto* name : {"fontFamilies", "fontSizePt", "fontWeight", "letterSpacing",
-                            "foreground", "outlineWidth", "shadow"}) {
+                            "foreground", "outlineWidth", "outlineColor", "shadow"}) {
         const auto key = prefix + name;
         stage(key, defaults.value(key));
     }
