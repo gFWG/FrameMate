@@ -287,6 +287,7 @@ int main(int argc, char** argv) {
         painter.end();
         if (!base.save(evidence.filePath("composite.png"))) return 19;
     }
+    const double locked = overlay->fontSizePx();
     for (int turn=0; turn<6; ++turn) {
         QElapsedTimer timer;
         timer.start();
@@ -295,6 +296,10 @@ int main(int argc, char** argv) {
         const auto removed=timer.elapsed();
         QSignalSpy swaps(overlay,&QQuickWindow::frameSwapped);
         if (!waitUntil([&]{return overlay->hasLayout();},10000)) return 26;
+        if (overlay->fontSizePx() != locked) {
+            qWarning() << "Font changed between two and three rows" << locked << overlay->fontSizePx();
+            return 35;
+        }
         const int before=swaps.size();
         overlay->update();
         if (!waitUntil([&] {return swaps.size()>before;},2000)) return 27;

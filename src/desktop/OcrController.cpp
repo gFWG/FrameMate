@@ -81,7 +81,8 @@ struct OcrController::Impl {
     QImage latest,source;
     ocr::Page page;
     std::vector<core::Annotation> words;
-    quint64 sequence{},dictionaryRevision{};
+    quint64 sequence{},dictionaryRevision{},calibrationRevision{};
+    OcrUpdate pendingUpdate{OcrUpdate::Dialogue};
     QSize region;
 
     Impl(OcrController& owner, DesktopViewModel& model) : q(owner), desktop(model) {
@@ -132,12 +133,13 @@ struct OcrController::Impl {
             }
         });
     }
-    void clearPage() {
+    void clearPage(OcrUpdate update = OcrUpdate::Dialogue) {
         ++sequence;
+        pendingUpdate=update;
         page={};
         words.clear();
         source={};
-        if (overlay) overlay->setPage({},{});
+        if (overlay) overlay->setPage({},{},OcrUpdate::Repaint);
     }
     void stop() {
         active=false;
@@ -149,6 +151,11 @@ struct OcrController::Impl {
         if (overlay) overlay->suspend();
     }
     void sync() {
+        if (calibrationRevision!=capture.calibrationRevision()) {
+            calibrationRevision=capture.calibrationRevision();
+            if (active) stop(); // invalidate the old ticket even for an equal-sized ROI
+            if (overlay) overlay->resetCalibration();
+        }
         if (!mode || !allowed || paused || releasing || closing || !capture.running()) {
             if (active) stop();
             return;
@@ -165,7 +172,7 @@ struct OcrController::Impl {
             connect(overlay.get(),&OcrOverlayWindow::pauseRequested,&q,&OcrController::togglePause);
             connect(overlay.get(),&OcrOverlayWindow::refreshRequested,&q,[this] {
                 if (!active || latest.isNull() || !gate.refresh(Clock::now())) return;
-                clearPage();
+                clearPage(OcrUpdate::Refresh);
                 schedule();
             });
             connect(overlay.get(),&OcrOverlayWindow::calibrateRequested,&q,&OcrController::calibrate);
@@ -249,7 +256,7 @@ struct OcrController::Impl {
     void submit(std::optional<Gate::Ticket> ticket) {
         startWorker();
         busy=true;
-        if (!ticket) overlay->setPage({},{}); // remove a stale background immediately
+        if (!ticket) overlay->setPage({},{},OcrUpdate::Repaint); // hide a stale background
         QMetaObject::invokeMethod(worker,[this,ticket,seq=sequence,frame=latest,old=page.patch] {
             ocr::Page result;
             bool ok=false;
@@ -275,7 +282,8 @@ struct OcrController::Impl {
                         submit({});
                         return;
                     }
-                    overlay->setPage(page,words);
+                    // Consume the revision once, after any pending background repair.
+                    overlay->setPage(page,words,std::exchange(pendingUpdate,OcrUpdate::Repaint));
                     if (overlay->hasLayout()) emit q.analysisRequested();
                 }
                 schedule();
@@ -412,7 +420,7 @@ void OcrController::shutdown() {
 void OcrController::dictionaryChanged() {
     ++d->dictionaryRevision;
     d->words.clear();
-    if (d->active) d->overlay->setPage(d->page,{});
+    if (d->active && !d->busy) d->overlay->setPage(d->page,{},OcrUpdate::Repaint);
 }
 bool OcrController::needsAnalysis() const {
     return d->active && d->overlay->hasLayout() && !d->lookingUp && d->words.size()<d->page.rows.size();
@@ -426,7 +434,7 @@ void OcrController::analyzeNext(lexicon::LexiconWorker& worker,core::DictVersion
         d->lookingUp=false;
         if (seq==d->sequence && dict==d->dictionaryRevision && d->active) {
             d->words.push_back({version,std::move(result.spans)});
-            d->overlay->setPage(d->page,d->words);
+            if (!d->busy) d->overlay->setPage(d->page,d->words,OcrUpdate::Repaint);
         }
         emit returned();
         emit analysisRequested();

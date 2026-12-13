@@ -30,6 +30,8 @@ public:
     QString status() const;
     bool running() const;
     QRect screenRect() const;
+    // Changes when the selected source or its calibration geometry changes.
+    quint64 calibrationRevision() const;
 
 signals:
     void changed();

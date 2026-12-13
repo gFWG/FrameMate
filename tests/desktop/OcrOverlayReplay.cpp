@@ -161,7 +161,7 @@ int main(int argc, char** argv) {
     page.patch.fill(Qt::transparent);
     page.rows.push_back({QRect(40, 55, 140, 34), QStringLiteral("猫です。")});
     const std::vector<core::Annotation> words{{{1}, {{0, 1, 1}}}};
-    overlay.setPage(page, words);
+    overlay.setPage(page, words, desktop::OcrUpdate::Dialogue);
     if (!overlay.present(roi) || !waitUntil([&] { return overlay.isExposed() && overlay.hasLayout(); })) return 8;
     const auto expected = renderer == "software" ? QSGRendererInterface::Software : QSGRendererInterface::Direct3D11;
     if (overlay.rendererInterface()->graphicsApi() != expected) return 9;

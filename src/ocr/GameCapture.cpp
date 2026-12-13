@@ -374,10 +374,14 @@ struct GameCapture::Impl {
     // usable screen ROI at the current aspect ratio.
     QRect calibratedArea;
     QSize calibratedSize;
+    QSize observedClientSize;
+    UINT observedDpi{};
+    qreal observedScreenScale{};
     bool enabled{}, requesting{}, failed{};
     quint64 epoch{};
     quint64 geometryVersion{};
     quint64 selectionVersion{};
+    quint64 calibrationRevision{};
     QString message = QStringLiteral("请选择游戏窗口");
     struct Inbox {
         std::mutex mutex;
@@ -531,6 +535,9 @@ struct GameCapture::Impl {
         timer.stop();
         client = bounds = roi = calibratedArea = {};
         calibratedSize = {};
+        observedClientSize = {};
+        observedDpi = 0;
+        observedScreenScale = 0;
         tell(QStringLiteral("请选择游戏窗口"));
         emit q.changed();
     }
@@ -608,6 +615,10 @@ struct GameCapture::Impl {
                 }
                 calibratedArea = selected.translated(-now.topLeft());
                 calibratedSize = now.size();
+                observedClientSize = calibratedSize;
+                observedDpi = GetDpiForWindow(chosen->hwnd);
+                if (const auto* display = selectionScreen(selected)) observedScreenScale = display->devicePixelRatio();
+                ++calibrationRevision;
                 failed = false;
                 roi = selected;
                 emit q.changed();
@@ -684,9 +695,19 @@ struct GameCapture::Impl {
             tell(QStringLiteral("识别区域被其他窗口遮挡"));
             return;
         }
-        if (roi != next) {
+        // DPI-unaware games can report a constant window DPI across monitors.
+        const auto dpi = GetDpiForWindow(chosen->hwnd);
+        const auto* display = selectionScreen(next);
+        const auto scaleFactor = display ? display->devicePixelRatio() : observedScreenScale;
+        const bool recalibrate = observedClientSize != client.size() || (dpi && dpi != observedDpi) ||
+                                 scaleFactor != observedScreenScale;
+        observedClientSize = client.size();
+        if (dpi) observedDpi = dpi;
+        observedScreenScale = scaleFactor;
+        if (roi != next || recalibrate) {
             const bool resized = roi.size() != next.size();
             roi = next;
+            if (recalibrate) ++calibrationRevision;
             ++geometryVersion;
             if (resized) stop();
             else if (capture) capture->setCrop(roi, bounds, geometryVersion);
@@ -742,6 +763,7 @@ void GameCapture::returnToTarget() {
         d->tell(QStringLiteral("请切回目标窗口"));
 }
 void GameCapture::select(int index) {
+    const auto previous = d->chosen;
     d->clear();
     if (index < 0 || static_cast<std::size_t>(index) >= d->windows.size()) return;
     WindowIdentity current;
@@ -750,6 +772,7 @@ void GameCapture::select(int index) {
         return;
     }
     d->chosen = current;
+    if (!previous || !sameWindow(*previous, current)) ++d->calibrationRevision;
     d->timer.start();
     d->destroyHook = SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_DESTROY, nullptr,
         &Impl::onEvent, current.pid, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
@@ -791,4 +814,5 @@ bool GameCapture::calibrated() const { return !d->roi.isEmpty(); }
 QString GameCapture::status() const { return d->message; }
 bool GameCapture::running() const { return bool(d->capture); }
 QRect GameCapture::screenRect() const { return d->roi; }
+quint64 GameCapture::calibrationRevision() const { return d->calibrationRevision; }
 }

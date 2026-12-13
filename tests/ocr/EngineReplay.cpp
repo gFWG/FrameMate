@@ -129,7 +129,8 @@ void checkLimits(const Page& page) {
     myasr::desktop::OcrLayout layout;
     myasr::desktop::OcrStyle style;
     style.points=72;
-    require(layout.render(page,style,1.5,{}) && layout.sizePx()<144., "font did not shrink to fit");
+    require(layout.render(page,style,1.5,{}) && layout.sizePx()==layout.estimatePx() &&
+            layout.lockedPx()==layout.sizePx(), "initial ink estimate was not locked");
     auto overflow=page;
     overflow.rows.back().text=QString(1000,QChar(0x65e5));
     require(!layout.render(overflow,style,1.5,{}) && layout.image().isNull() &&

@@ -3,52 +3,123 @@
 #include <QPainterPath>
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace myasr::desktop {
 namespace {
-constexpr double em=100.;
-QPainterPath shape(const QFont& font,const QString& text) {
+constexpr double em = 100.;
+constexpr double minPx = 12.;
+
+bool atLeast(double value, double threshold) {
+    return value >= threshold || qFuzzyCompare(value, threshold);
+}
+
+struct MeasuredRow {
     QPainterPath path;
-    path.addText(0,0,font,text);
-    return path;
+    QRectF bounds;
+    double left, center;
+};
+
+bool reliable(const QString& text) {
+    int letters = 0;
+    for (auto it = text.cbegin(); it != text.cend();) {
+        const auto ch = *it++;
+        char32_t code = ch.unicode();
+        if (ch.isHighSurrogate() && it != text.cend() && it->isLowSurrogate())
+            code = QChar::surrogateToUcs4(ch, *it++);
+        if (QChar::isLetterOrNumber(code) && ++letters >= 3) return true;
+    }
+    return false;
+}
+
+double median(std::vector<double>& samples) {
+    if (samples.empty()) return 0;
+    std::sort(samples.begin(), samples.end());
+    return (samples[(samples.size() - 1) / 2] + samples[samples.size() / 2]) / 2;
 }
 }
 
-bool OcrLayout::render(const ocr::Page& page,const OcrStyle& style,double dpr,
-                       const std::vector<core::Annotation>& annotations) {
-    image_={};
+void OcrLayout::resetCalibration() {
+    lockedPx_ = pendingPx_ = estimatePx_ = 0;
+}
+
+bool OcrLayout::render(const ocr::Page& page, const OcrStyle& style, double dpr,
+                       const std::vector<core::Annotation>& annotations, OcrUpdate update) {
+    image_ = {};
     targets_.clear();
-    px_=0;
-    if (page.rows.empty() || page.patch.isNull() || !std::isfinite(style.points) ||
-        style.points<=0 || !std::isfinite(dpr) || dpr<=0) return false;
+    px_ = 0;
+    const auto size = page.patch.size();
+    const auto& rows = page.rows;
+    if (!std::isfinite(style.points) || style.points <= 0 || !std::isfinite(dpr) || dpr <= 0)
+        return false;
+    const CalibrationKey key{style.families, style.points, style.fontWeight, style.letterSpacing,
+                             style.outlineWidth, style.shadow, dpr, size.isEmpty() ? key_.region : size};
+    if (key_ != key) {
+        key_ = key;
+        resetCalibration();
+        // A settings or DPI change can reflow a still-visible page.
+        update = OcrUpdate::Dialogue;
+    }
+    const bool observe = update != OcrUpdate::Repaint;
+    const double previous = observe ? std::exchange(pendingPx_, 0.) : 0.;
+    if (observe) estimatePx_ = 0;
+    if (rows.empty() || page.patch.isNull()) return false;
     QFont font(style.families);
     font.setPixelSize(int(em));
     font.setWeight(static_cast<QFont::Weight>(style.fontWeight));
-    // Shape at a fixed em size so the same font and spacing drive both the
-    // painted paths and the retained text layouts used for hit testing.
-    const double requestedPx=style.points*96./72.*dpr;
-    font.setLetterSpacing(QFont::AbsoluteSpacing,style.letterSpacing*dpr*em/requestedPx);
+    const double requestedPx = style.points * 96. / 72. * dpr;
+    font.setLetterSpacing(QFont::AbsoluteSpacing, style.letterSpacing * dpr * em / requestedPx);
     font.setHintingPreference(QFont::PreferNoHinting);
-    const auto size=page.patch.size();
-    const auto& rows=page.rows;
-    const auto center=[&](size_t i){ return QRectF(rows[i].ink).center().y(); };
-    const bool bright=style.ink.lightness()>155;
-    // Reserve the stroke, dots and the intervening half-lines for every row.
-    double px=requestedPx;
-    const double effectMargin=style.outlineWidth*dpr+(style.shadow ? dpr : 0);
-    for (size_t i=0; i<rows.size(); ++i) {
-        const auto& row=rows[i];
-        if (!page.patch.rect().contains(row.ink) || row.ink.x()<2) return false;
-        const auto bounds=shape(font,row.text).boundingRect();
+
+    std::vector<MeasuredRow> measured;
+    measured.reserve(rows.size());
+    std::vector<double> samples;
+    for (const auto& row : rows) {
+        if (!page.patch.rect().contains(row.ink) || row.ink.x() < 2) return false;
+        QPainterPath path;
+        path.addText(0, 0, font, row.text);
+        const auto bounds = path.boundingRect();
         if (bounds.isEmpty()) return false;
-        const double top=i ? (center(i-1)+center(i))/2 : 0;
-        const double bottom=i+1<rows.size() ? (center(i+1)+center(i))/2 : double(size.height());
-        px=std::min({px,(size.width()-row.ink.x()-3-effectMargin)*em/bounds.width(),
-                    (center(i)-top-3-effectMargin)*2*em/bounds.height(),
-                    (bottom-center(i)-5-effectMargin)*2*em/bounds.height()});
+        if (observe && reliable(row.text)) {
+            const double sample = em * row.ink.height() / bounds.height();
+            if (sample >= minPx && std::isfinite(sample)) samples.push_back(sample);
+        }
+        measured.push_back({std::move(path), bounds, double(row.ink.x()), QRectF(row.ink).center().y()});
     }
-    if (px<12 || !std::isfinite(px)) return false;
-    const double scale=px/em;
+    // Preserve the real row centers. Reserve room for dots even before lookup
+    // completes, so delayed annotations cannot invalidate a displayed page.
+    const auto fits = [&](double px) {
+        if (px < minPx || !std::isfinite(px)) return false;
+        const double scale = px / em;
+        const double stroke = style.outlineWidth * dpr * px / requestedPx;
+        const double effect = stroke + (style.shadow ? dpr * px / requestedPx : 0.);
+        double bottom = 0;
+        for (const auto& row : measured) {
+            const double half = row.bounds.height() * scale / 2;
+            if (row.left < stroke || row.left + row.bounds.width() * scale + effect > size.width() ||
+                row.center - half - stroke < bottom) return false;
+            bottom = row.center + half + std::max(5., effect);
+        }
+        return bottom <= size.height();
+    };
+
+    double px = lockedPx_;
+    if (observe) {
+        estimatePx_ = median(samples);
+        const double candidate = std::min(estimatePx_, requestedPx);
+        if (!lockedPx_ || update == OcrUpdate::Refresh) {
+            if (fits(candidate)) px = candidate;
+        } else if (atLeast(candidate, lockedPx_ * 1.30)) {
+            const bool consistent = previous > 0 &&
+                atLeast(std::min(previous, candidate) * 1.10, std::max(previous, candidate));
+            if (consistent && fits(candidate)) px = candidate;
+            else pendingPx_ = candidate;
+        }
+    }
+    if (!fits(px)) return false;
+
+    const bool bright = style.ink.lightness() > 155;
+    const double scale = px / em;
     auto layer=page.patch;
     QPainter painter(&layer);
     painter.setRenderHint(QPainter::Antialiasing);
@@ -58,17 +129,14 @@ bool OcrLayout::render(const ocr::Page& page,const OcrStyle& style,double dpr,
     const auto shadowOffset=dpr*px/requestedPx;
     for (size_t i=0; i<rows.size(); ++i) {
         const auto& row=rows[i];
-        auto path=shape(font,row.text);
-        const auto bounds=path.boundingRect();
+        const auto& path=measured[i].path;
+        const auto& bounds=measured[i].bounds;
         const double x=row.ink.x()-scale*bounds.x();
         QTransform transform;
-        transform.translate(x,center(i)-scale*bounds.center().y());
+        transform.translate(x,measured[i].center-scale*bounds.center().y());
         transform.scale(scale,scale);
         const auto glyph=transform.map(path);
         const auto rect=glyph.boundingRect();
-        if (!QRectF(layer.rect()).contains(rect.adjusted(-stroke/2,-stroke/2,
-                stroke/2+(style.shadow ? shadowOffset : 0),
-                std::max(5.,stroke/2+(style.shadow ? shadowOffset : 0))))) return false;
         if (style.shadow) {
             auto shadow=glyph;
             shadow.translate(shadowOffset,shadowOffset);
@@ -105,6 +173,7 @@ bool OcrLayout::render(const ocr::Page& page,const OcrStyle& style,double dpr,
     image_=std::move(layer);
     targets_=std::move(targets);
     px_=px;
+    lockedPx_=px;
     return true;
 }
 

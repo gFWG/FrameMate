@@ -18,7 +18,8 @@ public:
     ~OcrOverlayWindow() override;
     bool present(QRect screenPx);
     void suspend();
-    void setPage(ocr::Page page, std::vector<core::Annotation> annotations);
+    void setPage(ocr::Page page, std::vector<core::Annotation> annotations, OcrUpdate update);
+    void resetCalibration() { layout_.resetCalibration(); }
     void setStyle(OcrStyle);
     void setContentVisible(bool);
     bool contentVisible() const { return content_; }
@@ -28,6 +29,7 @@ public:
     QRect hoveredButton() const { return hoveredButton_; }
     QVariantMap wordTip() const { return tip_; }
     bool hasLayout() const { return !layout_.image().isNull(); }
+    double fontSizePx() const { return layout_.sizePx(); }
     Q_INVOKABLE void menuAction(int action);
 signals:
     void wordTipChanged();
@@ -43,7 +45,7 @@ protected:
 private:
     struct Input;
     void draw();
-    void reflow();
+    void reflow(OcrUpdate update = OcrUpdate::Repaint);
     void point(QPointF local);
     void leave();
     void click(QPointF local,bool right);

@@ -39,6 +39,9 @@ LRESULT CALLBACK gameProcedure(HWND hwnd, UINT message, WPARAM wparam, LPARAM lp
     }
 }
 int gameMain(const wchar_t* title) {
+    // Keep the test client's physical size controllable to the pixel when
+    // crossing monitors. DPI virtualization otherwise rounds in logical units.
+    SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     WNDCLASSW type{};
     type.lpfnWndProc = gameProcedure;
     type.hInstance = GetModuleHandleW(nullptr);
@@ -165,6 +168,7 @@ int main(int argc, char** argv) {
         pickResult = selected ? 1 : 0;
     });
     capture.startPicking();
+    const auto beforeCancelledPicker = capture.calibrationRevision();
     if (!waitUntil([&] { return capture.picking(); })) {
         qWarning() << "Picker failed to open" << pickResult << capture.status();
         return 24;
@@ -175,7 +179,9 @@ int main(int argc, char** argv) {
                    << GetForegroundWindow();
         return 24;
     }
-    if (capture.selected() != -1) { qWarning() << "Cancel chose a target"; return 24; }
+    if (capture.selected() != -1 || capture.calibrationRevision() != beforeCancelledPicker) {
+        qWarning() << "Cancel chose a target or changed calibration"; return 24;
+    }
     capture.startPicking();
     const POINT chosenPoint{origin.x + 110, origin.y + 110};
     if (!waitUntil([&] { return capture.picking(); }) || !click(chosenPoint)) {
@@ -195,6 +201,7 @@ int main(int argc, char** argv) {
                    << GetPropW(game, L"MyASRTestClicks");
         return 25;
     }
+    if (capture.calibrationRevision() == beforeCancelledPicker) return 34;
     for (int i = 0; i < 3; ++i) {
         const auto again = capture.refreshWindows();
         if (capture.selected() < 0 || capture.selected() >= again.size() ||
@@ -213,7 +220,9 @@ int main(int argc, char** argv) {
         DWORD pid{}; GetWindowThreadProcessId(WindowFromPoint(first), &pid);
         return pid == GetCurrentProcessId();
     })) return 28;
-    if (!drag(game, first, last) || !waitUntil([&] { return capture.calibrated(); })) return 5;
+    const auto beforeFirstSelection = capture.calibrationRevision();
+    if (!drag(game, first, last) || !waitUntil([&] { return capture.calibrated(); }) ||
+        capture.calibrationRevision() == beforeFirstSelection) return 5;
     const QRect original = capture.screenRect();
     if (std::abs(original.x() - first.x) > 1 || std::abs(original.y() - first.y) > 1 ||
         std::abs(original.width() - 201) > 2 || std::abs(original.height() - 101) > 2) {
@@ -233,18 +242,30 @@ int main(int argc, char** argv) {
         qWarning() << "Unexpected captured center" << center << captured.size() << original;
         return 8;
     }
+    const auto beforeCancelledSelection = capture.calibrationRevision();
     capture.calibrate();
     if (!waitUntil([&] {
         DWORD pid{}; GetWindowThreadProcessId(WindowFromPoint(first), &pid);
         return pid == GetCurrentProcessId();
     }) || !rightClick(game, first) || !waitUntil([&] { return capture.running(); }) ||
-        !capture.calibrated() || capture.screenRect() != original || initialCancels != 1) return 9;
+        !capture.calibrated() || capture.screenRect() != original || initialCancels != 1 ||
+        capture.calibrationRevision() != beforeCancelledSelection) return 9;
     capture.calibrate();
     if (!waitUntil([&] {
         DWORD pid{}; GetWindowThreadProcessId(WindowFromPoint(first), &pid);
         return pid == GetCurrentProcessId();
     }) || !keyEscape() || !waitUntil([&] { return capture.running(); }) ||
-        !capture.calibrated() || capture.screenRect() != original || initialCancels != 1) return 26;
+        !capture.calibrated() || capture.screenRect() != original || initialCancels != 1 ||
+        capture.calibrationRevision() != beforeCancelledSelection) return 26;
+    // Selecting the same rectangle again still establishes a new baseline.
+    capture.calibrate();
+    if (!waitUntil([&] {
+        DWORD pid{}; GetWindowThreadProcessId(WindowFromPoint(first), &pid);
+        return pid == GetCurrentProcessId();
+    }) || !drag(game, first, last) || !waitUntil([&] {
+        return capture.calibrationRevision() > beforeCancelledSelection && capture.running();
+    }) || capture.screenRect() != original) return 35;
+    const auto beforeMove = capture.calibrationRevision();
     RECT before{};
     GetWindowRect(game, &before);
     int stopsDuringMove = 0;
@@ -256,7 +277,8 @@ int main(int argc, char** argv) {
     if (!waitUntil([&] { return capture.screenRect().topLeft() == original.topLeft() + QPoint(50, 30); })) return 10;
     InvalidateRect(game, nullptr, FALSE);
     if (!waitUntil([&] { return frames > framesBeforeMove; }) || stopsDuringMove != 0 ||
-        captured.pixelColor(captured.width()/2, captured.height()/2).red() < 150) return 18;
+        captured.pixelColor(captured.width()/2, captured.height()/2).red() < 150 ||
+        capture.calibrationRevision() != beforeMove) return 18;
     QObject::disconnect(observeMove);
     RECT clientBounds{};
     GetClientRect(game, &clientBounds);
@@ -272,7 +294,8 @@ int main(int argc, char** argv) {
     qInfo("resize from %dx%d to %ldx%ld (requested %dx%d)", oldWidth, oldHeight,
           clientBounds.right-clientBounds.left, clientBounds.bottom-clientBounds.top, nextWidth, nextHeight);
     if (!waitUntil([&] { return capture.running() && capture.screenRect().size() != priorScale.size(); }) ||
-        !capture.calibrated() || std::abs(capture.screenRect().width() - priorScale.width()*0.9) > 3 ||
+        !capture.calibrated() || capture.calibrationRevision() == beforeMove ||
+        std::abs(capture.screenRect().width() - priorScale.width()*0.9) > 3 ||
         std::abs(capture.screenRect().height() - priorScale.height()*0.9) > 3) {
         qWarning() << "Equal-ratio resize failed:" << capture.status().toUtf8().toHex()
                    << "previous" << priorScale << "current" << capture.screenRect()
@@ -280,12 +303,13 @@ int main(int argc, char** argv) {
                    << "running" << capture.running() << "calibrated" << capture.calibrated();
         return 23;
     }
+    const auto beforePause = capture.calibrationRevision();
     capture.setEnabled(false);
     if (capture.running() || !capture.calibrated() || capture.selected() < 0) return 11;
     capture.refreshWindows();
     if (capture.selected() < 0) return 19;
     capture.setEnabled(true);
-    if (!waitUntil([&] { return capture.running(); })) return 12;
+    if (!waitUntil([&] { return capture.running(); }) || capture.calibrationRevision() != beforePause) return 12;
     QWindow other;
     other.resize(100, 100);
     other.show();
@@ -322,9 +346,31 @@ int main(int argc, char** argv) {
     // A delayed Qt DPI change used to shrink the selector after it was shown.
     for (auto* screen : app.screens()) {
         if (screen == app.primaryScreen()) continue;
-        capture.clear();
         const QPoint pos = screen->geometry().topLeft() + QPoint(40, 40);
+        const auto beforeDpiChange = capture.calibrationRevision();
+        RECT oldClient{};
+        GetClientRect(game, &oldClient);
         SetWindowPos(game, nullptr, pos.x(), pos.y(), 0, 0, SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE);
+        if (screen->devicePixelRatio() != app.primaryScreen()->devicePixelRatio()) {
+            // Preserve physical client dimensions to isolate the DPI change.
+            RECT moved{}, newClient{};
+            GetWindowRect(game, &moved);
+            GetClientRect(game, &newClient);
+            SetWindowPos(game, nullptr, 0, 0, moved.right - moved.left + oldClient.right - newClient.right,
+                         moved.bottom - moved.top + oldClient.bottom - newClient.bottom,
+                         SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE);
+            if (!waitUntil([&] {
+                    return capture.running() && capture.calibrationRevision() > beforeDpiChange &&
+                           capture.screenRect().size() == beforeTransition.size();
+                })) {
+                qWarning() << "Cross-monitor calibration failed" << capture.status() << beforeTransition
+                           << capture.screenRect() << beforeDpiChange << capture.calibrationRevision();
+                return 36;
+            }
+            qInfo() << "Same-size DPI reset" << app.primaryScreen()->devicePixelRatio()
+                    << screen->devicePixelRatio() << capture.screenRect();
+        }
+        capture.clear();
         ShowWindow(game, SW_MAXIMIZE);
         if (!waitUntil([&] { return IsZoomed(game) && GetForegroundWindow() == game; })) return 30;
         RECT client{};

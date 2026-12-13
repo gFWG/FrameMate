@@ -55,7 +55,17 @@ ctest --preset win-release -L '^package$'
 ./tests/package/ReadOnlyStage.ps1 -Stage out/stage -CMake (Get-Command cmake).Source
 ```
 
+## 2026-12-13 窗口 OCR 字号锁定
+
+在 `6077ccd` 基础上增量构建 Windows x64 Debug 和 Release。使用固定 base-q5_1、六段音频及 quality.wav。两种配置分别运行 `ctest --preset win-debug -LE '^(native|package)$'` 和 `ctest --preset win-release -LE '^(native|package)$'`，均为 125/125 通过，分别耗时 180.72 秒和 128.58 秒。Release 的 OCR 原生测试 `ctest --preset win-release -L '^native$' -R ocr -V` 经修正测试窗口 DPI 感知后 7/7 通过。实际截图、纠偏阈值、跨屏检查及已知限制见[字号实测](../../ocr-overlay/font-sizing.md)。
+
+旧版 `out/stage/FrameMate.exe` 正在运行，保留该目录及对应 ZIP。新版安装在 `out/stage-ocr-font`，本机配置的 `MYASR_PACKAGE_STAGE` 指向该目录，已恢复 `MYASR_OCR_NATIVE_TESTS=OFF`。临时安装目录与最终目录分别通过文件、D3D11、软件渲染三项包检查。新版 1,115 个文件共 142,839,866 字节，与 `out/FrameMate-win-x64-ocr-font.zip` 的逐文件路径、大小和 SHA-256 一致。ZIP 为 82,590,635 字节，SHA-256 为 `9DC6A39043D6564F57C2FB3F33395059C871A28B9FE9B5DDC8FC9C2CB27D3DA0`。
+
 ## 历史验证基线
+
+2026-12-13 从 `6077ccd` 清洁重编 Windows x64 Release，工作台 QML 静态检查通过。首轮常规测试中 `models.transaction` 失败，CTest 未记录具体断言。相同 Qt Test 用例连续独立通过 4 次，随后常规测试完整复跑 127/127 通过，另行启用的原生交互测试 8/8 通过。使用固定 base-q5_1、六段日语音频及 quality.wav。只读中文路径两种渲染、SSE4.2 回退推理均通过。切换到 `out/stage` 后再次通过文件、D3D11 和软件渲染 3 项包检查。
+
+目录共 1,115 个文件、142,834,234 字节。切换前后逐项核对 ZIP 路径、大小和 SHA-256 均一致。`FrameMate-win-x64.zip` 为 82,587,762 字节，SHA-256 为 `6D9E8769B9E8F1049963D83554EAD53F7356B07177B42CBF1CE34CC63411FFC7`。
 
 2026-12-13 FrameMate Windows x64 Release 使用 MSVC 19.44 和 Qt 6.8.3 构建并安装到 `out/stage`。首次运行 `ctest --preset win-release` 时，模型删除按钮测试在切换识别方式后失败。测试改为等待下一帧并断言收到一次点击，原有删除断言保留。该项连续通过三次，随后完整复测 127/127 通过（128.60 秒）。使用固定 base-q5_1、六段日语音频及 quality.wav，未开启可选的原生桌面交互测试。
 

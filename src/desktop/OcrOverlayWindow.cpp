@@ -147,7 +147,7 @@ void OcrOverlayWindow::suspend() {
     hovering_=false;
     hoveredButton_={};
     emit buttonChanged();
-    setPage({},{});
+    setPage({},{},OcrUpdate::Repaint);
 }
 void OcrOverlayWindow::setContentVisible(bool visible) {
     content_=visible;
@@ -160,14 +160,14 @@ void OcrOverlayWindow::setStyle(OcrStyle style) {
     style_=std::move(style);
     reflow();
 }
-void OcrOverlayWindow::setPage(ocr::Page page,std::vector<core::Annotation> annotations) {
+void OcrOverlayWindow::setPage(ocr::Page page,std::vector<core::Annotation> annotations,OcrUpdate update) {
     page_=std::move(page);
     words_=std::move(annotations);
-    reflow();
+    reflow(update);
 }
-void OcrOverlayWindow::reflow() {
+void OcrOverlayWindow::reflow(OcrUpdate update) {
     dismissTip();
-    layout_.render(page_,style_,devicePixelRatio(),words_);
+    layout_.render(page_,style_,devicePixelRatio(),words_,update);
     // Keep both targets in place while recognition clears and replaces the page.
     const int w=std::clamp((width()-2)/2,0,25);
     const int h=std::min(height(),25);
