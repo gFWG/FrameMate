@@ -28,6 +28,7 @@ public:
     bool render(const ocr::Page&, const OcrStyle&, double dpr,
                 const std::vector<core::Annotation>& annotations,
                 OcrUpdate update = OcrUpdate::Dialogue);
+    bool replacePatch(const QImage& patch);
     void resetCalibration();
     std::pair<int,int> hit(QPointF pixel) const;
     const QImage& image() const { return image_; }
@@ -53,7 +54,7 @@ private:
         double left;
     };
     std::vector<Target> targets_;
-    QImage image_;
+    QImage foreground_, image_;
     double px_{};
 };
 }

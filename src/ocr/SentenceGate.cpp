@@ -4,64 +4,57 @@
 
 namespace myasr::ocr {
 
-SentenceGate::SentenceGate(Clock::duration quietPeriod)
-    : quietPeriod_(std::max(quietPeriod, Clock::duration::zero())) {}
-
 void SentenceGate::beginRun() {
+    stop();
     ++run_;
-    revision_ = 0;
-    submitted_ = 0;
-    lastChange_.reset();
     active_ = true;
-    hasResult_ = false;
-    showContent_ = true;
 }
 
 void SentenceGate::stop() {
     active_ = false;
     lastChange_.reset();
-    hasResult_ = false;
+    due_.reset();
+    // An outstanding native call still owns the worker until complete().
 }
 
-bool SentenceGate::observe(TimePoint time, bool changed) {
-    if (!active_ || (lastChange_ && !changed)) return false;
-    ++revision_;
+void SentenceGate::observe(TimePoint time, bool changed) {
+    if (!active_ || (lastChange_ && !changed)) return;
+    // Never push an already due request back, including a queued manual refresh.
+    if (!due_ || time < *due_) {
+        if (!lastChange_ || time - *lastChange_ >= quiet) limit_ = time + interval;
+        due_ = std::min(time + quiet, limit_);
+    }
     lastChange_ = time;
-    hasResult_ = false;
-    return true;
 }
 
 bool SentenceGate::refresh(TimePoint time) {
     if (!active_ || !lastChange_) return false;
-    ++revision_;
-    lastChange_ = time - quietPeriod_;
-    hasResult_ = false;
+    ++run_;
+    due_ = time;
     return true;
+}
+
+void SentenceGate::confirm() {
+    // A small text edit needs one more sample even if capture goes silent.
+    if (active_ && !due_) due_ = limit_;
 }
 
 std::optional<SentenceGate::TimePoint> SentenceGate::deadline() const {
-    if (!active_ || inFlight_ || !lastChange_ || revision_ == submitted_) return {};
-    return *lastChange_ + quietPeriod_;
+    return inFlight_ ? std::nullopt : due_;
 }
 
 std::optional<SentenceGate::Ticket> SentenceGate::takeReady(TimePoint time) {
-    const auto due = deadline();
-    if (inFlight_ || !due || time < *due) return {};
-    submitted_ = revision_;
-    inFlight_ = Ticket{run_, revision_};
+    if (inFlight_ || !due_ || time < *due_) return {};
+    due_.reset();
+    limit_ = time + interval;
+    inFlight_ = Ticket{run_, ++revision_};
     return inFlight_;
 }
 
-bool SentenceGate::complete(Ticket ticket, bool success) {
+bool SentenceGate::complete(Ticket ticket) {
     if (!inFlight_ || *inFlight_ != ticket) return false;
     inFlight_.reset();
-    if (!active_ || ticket.run != run_ || ticket.revision != revision_) return false;
-    hasResult_ = success;
-    return true;
+    return active_ && ticket.run == run_;
 }
-
-void SentenceGate::setShowContent(bool show) { showContent_ = show; }
-bool SentenceGate::hasResult() const { return active_ && hasResult_; }
-bool SentenceGate::shouldDisplay() const { return showContent_ && hasResult(); }
 
 }

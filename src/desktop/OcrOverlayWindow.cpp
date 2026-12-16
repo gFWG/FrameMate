@@ -165,6 +165,11 @@ void OcrOverlayWindow::setPage(ocr::Page page,std::vector<core::Annotation> anno
     words_=std::move(annotations);
     reflow(update);
 }
+void OcrOverlayWindow::replacePatch(const QImage& patch) {
+    if (patch.isNull() || patch.size() != page_.patch.size()) return;
+    page_.patch = patch; // A later style or DPI change must use the latest background.
+    if (layout_.replacePatch(patch) && content_) draw();
+}
 void OcrOverlayWindow::reflow(OcrUpdate update) {
     dismissTip();
     layout_.render(page_,style_,devicePixelRatio(),words_,update);

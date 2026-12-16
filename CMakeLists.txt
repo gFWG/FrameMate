@@ -71,6 +71,7 @@ add_library(myasr_desktop STATIC
     src/desktop/OcrLayout.cpp
     src/desktop/OcrOverlayWindow.cpp
     src/desktop/OcrController.cpp
+    src/ocr/DialogueTracker.cpp
     src/ocr/SentenceGate.cpp
     src/ocr/StrokeChange.cpp
     src/desktop/TrayIcon.cpp
