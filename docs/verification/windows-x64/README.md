@@ -55,6 +55,14 @@ ctest --preset win-release -L '^package$'
 ./tests/package/ReadOnlyStage.ps1 -Stage out/stage -CMake (Get-Command cmake).Source
 ```
 
+## 2026-12-16 动态背景 OCR 合并发布
+
+主分支合并提交 `b8ea18b` 保留了 `c0e0e38` 的深浅配色、描边和词卡改动，并合入 `d800dfa` 的动态背景处理。合并前的视频对照见[动态背景回放](../../ocr-overlay/motion.md)。本次在 main 重新配置 win-x64、构建 win-release 并安装到空目录 `out/stage-motion`。
+
+`ctest --preset win-release -L "^(ocr|package)$"` 通过 15/15，包括动态调度、逐行撤字、贴片合成、自定义描边、模型回放、发布文件、D3D11 和软件渲染。单独执行桌面、工作台生命周期、设置和词典回归，11 项通过，2 项因前台激活跳过。使用普通可见窗口分别执行 Release 的 `desktop_replay.exe foregroundClick` 和 `desktop_replay.exe menuWorkbenchForeground`，两项均通过。未重跑交互式 WGC 测试和视频计时。
+
+`out/FrameMate-win-x64-motion.zip` 与安装目录 1,115 个文件的路径、大小和 SHA-256 逐项一致。解压后共 142,885,946 字节，ZIP 为 82,608,649 字节，SHA-256 为 `86DB2A5E64A3151AD5E415E9A4BC9884CA9FA44204BCC3D114881273E5C99520`。
+
 ## 2026-12-13 深浅配色统一
 
 语音与 OCR 共用词卡。回归打开词卡后切换深浅主题，分别核对珊瑚粉词面标记、金黄读音区、橙色 JLPT 标识、暖色背景和释义文字，同时检查长释义滚动。工作台与语音浮窗回归检查菜单及按钮颜色，OCR 原生回归检查深浅两套菜单及按钮，并继续覆盖选窗、框选、查词和输入释放。
