@@ -200,6 +200,42 @@ void unchangedUpdates() {
             "empty dialogue did not interrupt consecutive candidates");
 }
 
+void backgroundUpdates() {
+    OcrStyle style;
+    style.outlineWidth = 1;
+    auto input = page({{100, 20}}, text, {480, 160});
+    std::vector<myasr::core::Annotation> annotations(1);
+    annotations[0].spans.push_back({0, 3, 1});
+    OcrLayout layout;
+    require(layout.render(input, style, 1, annotations), "background update setup failed");
+    const auto initial = layout.image();
+    const auto size = layout.sizePx();
+    const auto estimate = layout.estimatePx();
+    const QPointF point(45, 100);
+    const auto hit = layout.hit(point);
+    require(hit.first == 0, "background update setup missed the word");
+
+    auto next = input;
+    next.patch.fill(QColor("#304860"));
+    require(layout.replacePatch(next.patch), "valid patch rejected");
+    OcrLayout reference;
+    require(reference.render(next, style, 1, annotations) && layout.image() == reference.image() &&
+            layout.image() != initial, "patch update lost ink, effects or lookup marks");
+    require(layout.hit(point) == hit && layout.sizePx() == size && layout.lockedPx() == size &&
+            layout.estimatePx() == estimate, "background update changed text geometry or calibration");
+    require(!layout.replacePatch({}) && !layout.replacePatch(next.patch.copy(0, 0, 32, 32)) &&
+            layout.image() == reference.image(), "invalid patch changed the displayed page");
+    require(layout.replacePatch(input.patch) && layout.image() == initial,
+            "background updates accumulated pixels from older frames");
+
+    style.ink = QColor("#11ac6a");
+    require(layout.render(input, style, 1, annotations, OcrUpdate::Repaint) &&
+            layout.replacePatch(next.patch) && reference.render(next, style, 1, annotations) &&
+            layout.image() == reference.image(), "background update restored a previous style");
+    require(!render(layout, {}, style, OcrUpdate::Repaint) && !layout.replacePatch(next.patch) &&
+            layout.image().isNull() && layout.hit(point).first < 0, "patch revived a cleared page");
+}
+
 void resetAndLookup() {
     OcrStyle style;
     style.points = 72;
@@ -272,6 +308,7 @@ int main(int argc, char** argv) {
         correctionAndRefresh();
         thresholds();
         unchangedUpdates();
+        backgroundUpdates();
         resetAndLookup();
         std::cout << "OCR font sizing scenarios passed\n";
         return 0;

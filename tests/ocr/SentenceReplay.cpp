@@ -22,67 +22,72 @@ void check(bool condition, const char* message) {
 void stability() {
     SentenceGate gate;
     gate.beginRun();
-    check(gate.observe(origin, true), "first frame must invalidate previous display");
-    check(gate.observe(origin + 100ms, true), "second edit must invalidate display");
-    check(gate.observe(origin + 200ms, true), "third edit must invalidate display");
+    gate.observe(origin, true);
+    gate.observe(origin + 100ms, true);
+    gate.observe(origin + 200ms, true);
     check(!gate.takeReady(origin + 449ms), "must wait until the stability deadline");
     auto first = gate.takeReady(origin + 450ms);
     check(first.has_value(), "last frame must become ready without another frame");
     check(!gate.takeReady(origin + 451ms), "only one task may be in flight");
-    check(gate.complete(*first, true), "current successful result must be accepted");
-    check(gate.hasResult(), "successful current sentence must be available");
-    check(!gate.observe(origin + 451ms, false), "background-only changes must not invalidate");
+    check(gate.complete(*first), "current result must be accepted");
+    gate.observe(origin + 451ms, false);
     check(!gate.takeReady(origin + 60s), "unchanged sentence must not be retried");
-    check(gate.observe(origin + 61s, true), "changing one line invalidates whole sentence");
-    check(!gate.hasResult(), "old sentence must disappear immediately");
+    gate.observe(origin + 61s, true);
     check(!gate.takeReady(origin + 61s + 249ms), "new sentence must wait for stability");
     auto second = gate.takeReady(origin + 61s + 250ms);
     check(second && second->revision != first->revision, "edited sentence needs a new revision");
-    check(gate.complete(*second, false), "failure of current task is a valid completion");
-    check(!gate.hasResult(), "rejected sentence must retain original image");
-    check(!gate.takeReady(origin + 120s), "failed sentence must not repeat without change");
+    check(gate.complete(*second), "second task must settle");
+    gate.confirm();
+    auto retry = gate.takeReady(origin + 61s + 750ms);
+    check(retry && gate.complete(*retry), "minor edits need confirmation even on a static final frame");
+    check(!gate.takeReady(origin + 120s), "no further polling after confirmation");
+}
+
+void motion() {
+    SentenceGate gate;
+    gate.beginRun();
+    for (int i = 0; i < 10; ++i) {
+        const auto start = origin + i * 500ms;
+        for (int j = 0; j < 500; j += 65) {
+            gate.observe(start + j * 1ms, true);
+            check(!gate.takeReady(start + j * 1ms), "unexpected extra recognition");
+        }
+        const auto ticket = gate.takeReady(start + 500ms);
+        check(ticket && gate.complete(*ticket), "continuous changes must not starve recognition");
+    }
+    gate.observe(origin + 5100ms, true);
+    check(gate.deadline() == origin + 5350ms, "quiet tail must settle without another frame");
+    auto last = gate.takeReady(origin + 5350ms);
+    check(last && gate.complete(*last) && !gate.deadline(), "quiet tail must stop polling");
 }
 
 void stale() {
     SentenceGate gate;
     gate.beginRun();
     gate.observe(origin, true);
-    auto old = gate.takeReady(origin + 250ms);
-    check(old.has_value(), "initial task missing");
+    auto first = gate.takeReady(origin + 250ms);
+    check(first.has_value(), "initial task missing");
     gate.observe(origin + 300ms, true);
     gate.observe(origin + 400ms, true);
     gate.observe(origin + 500ms, true);
     check(!gate.takeReady(origin + 750ms), "worker must not start a second task while busy");
     check(!gate.deadline(), "busy worker must not trigger a timer loop");
-    check(!gate.complete(*old, true), "late task must be discarded");
-    check(gate.deadline() == origin + 750ms, "completion must expose latest pending deadline");
-    check(!gate.hasResult(), "late task must not flash on screen");
-    auto latest = gate.takeReady(origin + 750ms);
-    check(latest && latest->revision == old->revision + 3, "only newest stable sentence is pending");
-    check(!gate.complete(*old, true), "duplicate completion must not finish a different task");
-    check(!gate.takeReady(origin + 751ms), "duplicate completion must not release worker slot");
-    gate.setShowContent(false);
-    check(gate.complete(*latest, true), "hidden mode must continue to accept current result");
-    check(gate.hasResult() && !gate.shouldDisplay(), "hidden mode retains but does not display result");
-    gate.setShowContent(true);
-    check(gate.shouldDisplay(), "restoring must display current stable result");
-    gate.setShowContent(false);
-    gate.observe(origin + 800ms, true);
-    gate.setShowContent(true);
-    check(!gate.shouldDisplay(), "restoring while typing must not show previous sentence");
-    auto next = gate.takeReady(origin + 1050ms);
-    check(next.has_value(), "latest hidden-mode sentence must be processed");
+    check(gate.complete(*first), "background motion must not invalidate a running task");
+    gate.observe(origin + 760ms, true);
+    check(gate.deadline() == origin + 750ms, "overdue request must not be delayed again");
+    auto latest = gate.takeReady(origin + 760ms);
+    check(latest && latest->revision != first->revision, "only newest frame is pending");
+    check(!gate.complete(*first), "duplicate completion must not release a different task");
     gate.stop();
-    check(!gate.shouldDisplay(), "stop must clear visible sentence");
     gate.beginRun();
     gate.observe(origin + 1060ms, true);
     check(!gate.takeReady(origin + 2s), "new run must wait until old native call returned");
-    check(!gate.complete(*next, true), "old run completion must be rejected");
+    check(!gate.complete(*latest), "old run completion must be rejected");
     auto current = gate.takeReady(origin + 2s);
-    check(current && current->run != next->run, "new run should proceed after old return");
-    check(gate.complete(*current, true) && gate.shouldDisplay(), "new run should display its own result");
+    check(current && current->run != latest->run, "new run should proceed after old return");
+    check(gate.complete(*current), "new run should accept its own result");
     gate.stop();
-    check(!gate.observe(origin + 3s, true), "stopped gate must ignore frames");
+    gate.observe(origin + 3s, true);
     check(!gate.takeReady(origin + 4s), "stopped gate must not schedule");
 }
 
@@ -93,18 +98,17 @@ void refresh() {
     check(!gate.refresh(origin), "refresh requires a captured frame");
     gate.observe(origin, true);
     auto first = gate.takeReady(origin + 250ms);
-    check(first && gate.complete(*first, true), "initial recognition failed");
+    check(first && gate.complete(*first), "initial recognition failed");
     check(gate.refresh(origin + 300ms), "refresh should accept unchanged frame");
-    check(!gate.hasResult(), "refresh invalidates previous recognition");
     auto second = gate.takeReady(origin + 300ms);
     check(second && second->revision != first->revision, "refresh must schedule immediately");
     check(gate.refresh(origin + 301ms), "refresh should queue behind running inference");
-    check(!gate.complete(*second, true), "refresh must reject an older in-flight result");
-    auto third = gate.takeReady(origin + 301ms);
+    gate.observe(origin + 302ms, true);
+    check(!gate.complete(*second), "refresh must reject an older in-flight result");
+    auto third = gate.takeReady(origin + 303ms);
     check(third && third->revision != second->revision, "queued refresh must run after completion");
     gate.stop();
-    check(!gate.complete(*third, true), "refresh cannot publish after stop");
-    check(!gate.refresh(origin + 302ms), "stopped gate must reject refresh");
+    check(!gate.complete(*third), "refresh cannot publish after stop");
 }
 }
 
@@ -113,6 +117,7 @@ int main(int argc, char** argv) {
     if (std::string_view(argv[1]) == "stability") stability();
     else if (std::string_view(argv[1]) == "stale") stale();
     else if (std::string_view(argv[1]) == "refresh") refresh();
+    else if (std::string_view(argv[1]) == "motion") motion();
     else return 2;
     return 0;
 }

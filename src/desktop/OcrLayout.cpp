@@ -45,6 +45,7 @@ void OcrLayout::resetCalibration() {
 
 bool OcrLayout::render(const ocr::Page& page, const OcrStyle& style, double dpr,
                        const std::vector<core::Annotation>& annotations, OcrUpdate update) {
+    foreground_ = {};
     image_ = {};
     targets_.clear();
     px_ = 0;
@@ -120,7 +121,10 @@ bool OcrLayout::render(const ocr::Page& page, const OcrStyle& style, double dpr,
 
     const bool bright = style.ink.lightness() > 155;
     const double scale = px / em;
-    auto layer=page.patch;
+    // Cache the ink, effects and lookup marks together for background-only updates.
+    QImage layer(size, QImage::Format_ARGB32_Premultiplied);
+    if (layer.isNull()) return false;
+    layer.fill(Qt::transparent);
     QPainter painter(&layer);
     painter.setRenderHint(QPainter::Antialiasing);
     std::vector<Target> targets;
@@ -171,10 +175,25 @@ bool OcrLayout::render(const ocr::Page& page, const OcrStyle& style, double dpr,
         targets.push_back({std::move(layout),rect,x});
     }
     painter.end();
-    image_=std::move(layer);
+    foreground_ = std::move(layer);
+    if (!replacePatch(page.patch)) {
+        foreground_ = {};
+        return false;
+    }
     targets_=std::move(targets);
     px_=px;
     lockedPx_=px;
+    return true;
+}
+
+bool OcrLayout::replacePatch(const QImage& patch) {
+    if (foreground_.isNull() || patch.size() != foreground_.size()) return false;
+    auto combined = patch;
+    QPainter painter(&combined);
+    if (!painter.isActive()) return false;
+    painter.drawImage(0, 0, foreground_);
+    painter.end();
+    image_ = std::move(combined);
     return true;
 }
 

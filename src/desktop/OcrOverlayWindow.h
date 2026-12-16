@@ -19,6 +19,7 @@ public:
     bool present(QRect screenPx);
     void suspend();
     void setPage(ocr::Page page, std::vector<core::Annotation> annotations, OcrUpdate update);
+    void replacePatch(const QImage& patch);
     void resetCalibration() { layout_.resetCalibration(); }
     void setStyle(OcrStyle);
     void setContentVisible(bool);

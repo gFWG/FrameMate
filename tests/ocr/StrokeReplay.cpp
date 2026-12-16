@@ -51,27 +51,27 @@ int main(int argc, char** argv) {
     gate.beginRun();
 
     auto first = frame(QString::fromUtf8("こんにちは"), QString::fromUtf8("今日は"), 0);
-    check(gate.observe(origin, changes.update(first)), "first frame must start a revision");
+    gate.observe(origin, changes.update(first));
     auto second = frame(QString::fromUtf8("こんにちは、"), QString::fromUtf8("今日は"), 1);
-    check(gate.observe(origin + 100ms, changes.update(second)), "added text must reset timer");
+    gate.observe(origin + 100ms, changes.update(second));
+    check(gate.deadline() == origin + 350ms, "added text must reset timer");
     auto third = frame(QString::fromUtf8("こんにちは、"), QString::fromUtf8("今日はいい天気です。"), 2);
-    check(gate.observe(origin + 200ms, changes.update(third)), "second line must reset timer");
+    gate.observe(origin + 200ms, changes.update(third));
+    check(gate.deadline() == origin + 450ms, "second line must reset timer");
 
     for (int i = 0; i < 20; ++i) {
         auto noisy = frame(QString::fromUtf8("こんにちは、"), QString::fromUtf8("今日はいい天気です。"), i);
         check(!changes.update(noisy), "light background noise must not count as text change");
-        check(!gate.observe(origin + 201ms + std::chrono::milliseconds(i), false),
-              "unchanged frame must not reset timer");
+        gate.observe(origin + 201ms + std::chrono::milliseconds(i), false);
     }
     check(!gate.takeReady(origin + 449ms), "250ms quiet time is required");
     auto ready = gate.takeReady(origin + 450ms);
     check(ready.has_value(), "last frame must fire without another frame");
-    check(gate.complete(*ready, true) && gate.shouldDisplay(), "stable sentence must be accepted");
+    check(gate.complete(*ready), "stable sentence must be accepted");
     check(!gate.takeReady(origin + 60s), "static sentence must not repeat");
 
     auto next = frame(QString::fromUtf8("こんにちは、"), QString::fromUtf8("今日は雨です。"), 0);
-    check(gate.observe(origin + 61s, changes.update(next)), "changed second line must be detected");
-    check(!gate.shouldDisplay(), "changed text must immediately clear previous sentence");
+    gate.observe(origin + 61s, changes.update(next));
     auto nextTicket = gate.takeReady(origin + 61s + 250ms);
     check(nextTicket && nextTicket->revision != ready->revision, "next sentence must run as a new revision");
     changes.reset();
