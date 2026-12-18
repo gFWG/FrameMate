@@ -111,6 +111,17 @@ if(BUILD_TESTING)
     add_test(NAME ocr.sentence.dialogue COMMAND ocr_dialogue_replay)
     set_tests_properties(ocr.sentence.dialogue PROPERTIES LABELS "ocr;core")
 
+    add_executable(ocr_restoration_replay tests/ocr/RestorationReplay.cpp src/ocr/Restoration.cpp)
+    target_compile_features(ocr_restoration_replay PRIVATE cxx_std_20)
+    target_compile_options(ocr_restoration_replay PRIVATE /utf-8 /W4 /permissive-)
+    target_compile_definitions(ocr_restoration_replay PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_include_directories(ocr_restoration_replay PRIVATE src)
+    target_include_directories(ocr_restoration_replay SYSTEM PRIVATE "${cv_dir}/include")
+    target_link_libraries(ocr_restoration_replay PRIVATE Qt6::Gui "${cv_lib_dir}/${cv_lib}.lib")
+    add_dependencies(ocr_restoration_replay myasr_ocr_resources)
+    add_test(NAME ocr.restoration.fade COMMAND ocr_restoration_replay)
+    set_tests_properties(ocr.restoration.fade PROPERTIES LABELS "ocr;core")
+
     add_executable(ocr_replay tests/ocr/OcrReplay.cpp tests/ocr/Compare.cpp
         tests/ocr/ComparisonSheet.cpp src/ocr/SmallOcr.cpp src/ocr/Restoration.cpp)
     target_compile_features(ocr_replay PRIVATE cxx_std_20)

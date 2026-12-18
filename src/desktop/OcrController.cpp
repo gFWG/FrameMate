@@ -8,15 +8,20 @@
 #include "ocr/StrokeChange.h"
 #include "resources/ThreadReturn.h"
 #include <QTimer>
+#include <algorithm>
 #include <mutex>
+#include <optional>
 #include <utility>
+#include <vector>
 #include <windows.h>
 
 namespace myasr::desktop {
 namespace {
-using Gate=ocr::SentenceGate;
-using Clock=Gate::Clock;
+using Gate = ocr::SentenceGate;
+using Clock = Gate::Clock;
 using namespace std::chrono_literals;
+constexpr auto stableWindow = 160ms;
+constexpr auto fastRecheckDelay = 120ms;
 
 // Only one request can be posted at a time. Load the optional libraries on
 // this thread, never through PATH. Keep the module resident until process exit
@@ -61,6 +66,7 @@ bool backgroundChanged(const QImage& previous,const QImage& next,const QImage& p
     }
     return false;
 }
+
 }
 
 struct OcrController::Impl {
@@ -84,6 +90,21 @@ struct OcrController::Impl {
     QPoint offset, applied;
     QImage latest,source;
     ocr::Page page;
+    struct Pending {
+        ocr::Page page;
+        ocr::InkPattern pattern;
+        Clock::time_point since{};
+        bool confirmed{};
+        bool needsCheck{};
+        bool repairing{};
+        bool repairedOnce{};
+        quint64 revision{};
+    };
+    std::optional<Pending> pending;
+    quint64 pendingRevision{};
+    bool displayedConfirmed{};
+    bool emptyRetried{};
+    Clock::time_point lastFrameChangeAt{};
     std::vector<core::Annotation> words;
     quint64 sequence{},dictionaryRevision{},calibrationRevision{};
     OcrUpdate pendingUpdate{OcrUpdate::Dialogue};
@@ -123,41 +144,71 @@ struct OcrController::Impl {
             emit q.changed();
             emit q.pickingFinished(selected);
         });
-        connect(&capture,&ocr::GameCapture::frame,&q,[this](QImage frame){
-            if (!active || frame.size()!=region) return;
+        connect(&capture, &ocr::GameCapture::frame, &q, [this](QImage frame) {
+            if (!active || frame.size() != region) return;
             if (latest.isNull()) emit q.dialoguePending();
-            latest=std::move(frame);
-            bool changed=strokes.update(latest);
-            if (!page.rows.empty()) {
-                if (auto position=ink.locate(latest)) {
-                    offset=*position;
-                } else {
-                    clearPage();
-                    changed=true;
-                    emit q.dialoguePending();
+            latest = std::move(frame);
+            const auto now = Clock::now();
+            bool changed = strokes.update(latest);
+            if (changed) emptyRetried = false;
+            if (pending) {
+                const auto match = pending->pattern.locate(latest);
+                if (!match) {
+                    resetPending();
+                } else if (match->strengthening) {
+                    pending->needsCheck = true;
+                    pending->since = now;
+                    gate.requestFollowUp(now, fastRecheckDelay);
+                } else if (!pending->confirmed && pending->pattern.hasNewInk(latest, match->offset)) {
+                    pending->needsCheck = true;
+                    gate.requestFollowUp(now, fastRecheckDelay);
                 }
             }
-            gate.observe(Clock::now(),changed);
+            if (!page.rows.empty()) {
+                const auto match = ink.locate(latest);
+                if (!match) {
+                    clearPage();
+                    gate.onDialogueCleared(now);
+                    changed = true;
+                    emit q.dialoguePending();
+                } else {
+                    offset = match->offset;
+                    if (match->strengthening || (!displayedConfirmed && ink.hasNewInk(latest, offset)))
+                        gate.requestFollowUp(now, fastRecheckDelay);
+                }
+            }
+            if (changed) lastFrameChangeAt = now;
+            gate.observe(now, changed, hasLayout());
             schedule();
         });
     }
+    bool hasLayout() const { return overlay && overlay->hasLayout(); }
+
+    void resetPending() {
+        pending.reset();
+        ++pendingRevision;
+    }
     void clearPage(OcrUpdate update = OcrUpdate::Dialogue) {
         ++sequence;
-        pendingUpdate=update;
-        page={};
-        ink={};
-        dialogue={};
-        offset=applied={};
+        pendingUpdate = update;
+        page = {};
+        ink = {};
+        dialogue = {};
+        resetPending();
+        displayedConfirmed = false;
+        emptyRetried = false;
+        offset = applied = {};
         words.clear();
-        source={};
-        if (overlay) overlay->setPage({},{},OcrUpdate::Repaint);
+        source = {};
+        if (overlay) overlay->setPage({}, {}, OcrUpdate::Repaint);
     }
     void stop() {
-        active=false;
+        active = false;
         timer.stop();
         gate.stop();
         strokes.reset();
-        latest={};
+        latest = {};
+        lastFrameChangeAt = {};
         clearPage();
         if (overlay) overlay->suspend();
     }
@@ -183,6 +234,7 @@ struct OcrController::Impl {
             connect(overlay.get(),&OcrOverlayWindow::refreshRequested,&q,[this] {
                 if (!active || latest.isNull() || !gate.refresh(Clock::now())) return;
                 clearPage(OcrUpdate::Refresh);
+                gate.setSteady(false, Clock::now());
                 schedule();
             });
             connect(overlay.get(),&OcrOverlayWindow::calibrateRequested,&q,&OcrController::calibrate);
@@ -218,18 +270,58 @@ struct OcrController::Impl {
         QTimer::singleShot(0,&q,[this]{enable();emit q.changed();});
     }
     void schedule() {
-        if (!active || busy) return;
-        const auto now=Clock::now();
-        if (const auto ticket=gate.takeReady(now)) {
+        if (!active) return;
+        timer.stop();
+        const auto now = Clock::now();
+        if (pending && !pending->repairing) {
+            const auto match = pending->pattern.locate(latest);
+            if (!match) {
+                resetPending();
+            } else {
+                const bool manualReady = pendingUpdate == OcrUpdate::Refresh &&
+                                         !pending->needsCheck && !match->strengthening;
+                const bool stableReady = !pending->needsCheck && !match->strengthening &&
+                                         (pending->pattern.reliable() || pending->confirmed) &&
+                                         now - pending->since >= stableWindow;
+                if (manualReady || stableReady) {
+                    if (!pending->repairedOnce &&
+                        (!match->offset.isNull() ||
+                         backgroundChanged(pending->pattern.source(), latest, pending->page.patch))) {
+                        if (!busy) {
+                            pending->repairing = true;
+                            pending->repairedOnce = true;
+                            submit({}, pending->revision, match->offset);
+                            return;
+                        }
+                    } else {
+                        auto candidate = std::move(*pending);
+                        resetPending();
+                        publishPending(std::move(candidate), match->offset, {}, {}, false);
+                    }
+                }
+            }
+        }
+        if (busy) return;
+        if (const auto ticket = gate.takeReady(now)) {
             submit(ticket);
             return;
         }
-        if (const auto deadline=gate.deadline())
-            timer.start(std::chrono::ceil<std::chrono::milliseconds>(*deadline-now));
-        // Repairs share the worker with OCR. Coalesce all intermediate frames
-        // in latest, and always give a due recognition the next free slot.
-        if (!page.rows.empty() && (offset!=applied || backgroundChanged(source,latest,page.patch)))
+        auto wakeup = gate.deadline();
+        if (pending && !pending->needsCheck && !pending->repairing) {
+            const auto stable = pending->since + stableWindow;
+            if (!wakeup || stable < *wakeup) wakeup = stable;
+        }
+        if (wakeup) {
+            const auto remaining = *wakeup > now
+                ? std::max(1ms, std::chrono::ceil<std::chrono::milliseconds>(*wakeup - now))
+                : 0ms;
+            timer.start(remaining);
+        }
+        // Repaints share the worker with recognition and use the newest frame.
+        if (!page.rows.empty() && !pending &&
+            (offset != applied || backgroundChanged(source, latest, page.patch))) {
             submit({});
+        }
     }
     void startWorker() {
         if (thread) return;
@@ -265,80 +357,156 @@ struct OcrController::Impl {
             thread->quit();
         }
     }
-    void recognizePage(ocr::Page result, const QImage& frame) {
-        using Action=ocr::DialogueTracker::Action;
-        ocr::InkPattern pattern(frame,result);
-        const auto position=pattern.locate(latest);
-        // A different background is harmless. Never flash a sentence whose
-        // original strokes already disappeared during the native call.
-        if (!result.rows.empty() && !position) return;
-        const auto action=dialogue.compare(page.rows,result.rows,ink.reliable());
-        if (action==Action::Clear) {
-            clearPage();
-            return;
-        }
-        if (action==Action::Confirm) {
-            gate.confirm();
-            return;
-        }
-        if (action==Action::Keep) {
-            if (page.rows.empty())
-                overlay->setPage({}, {}, std::exchange(pendingUpdate,OcrUpdate::Dialogue));
-            return;
-        }
-        ink=std::move(pattern);
-        offset=*position;
-        applied={};
-        source=frame;
-        if (action==Action::Repaint && overlay->hasLayout()) {
-            if (!offset.isNull()) return; // schedule() will repair the shifted mask
-            page.patch=std::move(result.patch);
-            overlay->replacePatch(page.patch);
-            return;
-        }
+    void publishPending(Pending candidate, QPoint currentOffset, const QImage& repairFrame,
+                        QPoint repairOffset, bool repaired) {
+        ink = std::move(candidate.pattern);
+        offset = currentOffset;
+        applied = repaired ? repairOffset : QPoint{};
+        source = repaired ? repairFrame : ink.source();
+        displayedConfirmed = false;
+        dialogue = {};
         ++sequence;
         words.clear();
-        page=std::move(result);
-        overlay->setPage(page,words,std::exchange(pendingUpdate,OcrUpdate::Dialogue));
-        if (overlay->hasLayout()) emit q.analysisRequested();
+        page = std::move(candidate.page);
+        overlay->setPage(page, words, std::exchange(pendingUpdate, OcrUpdate::Dialogue));
+        gate.setSteady(hasLayout(), Clock::now());
+        if (hasLayout()) emit q.analysisRequested();
     }
-    void submit(std::optional<Gate::Ticket> ticket) {
+    void recognizePage(ocr::Page result, const QImage& frame, const Gate::Ticket& ticket) {
+        using Action = ocr::DialogueTracker::Action;
+        using Relation = ocr::DialogueTracker::Relation;
+        const auto now = Clock::now();
+        if (result.rows.empty()) {
+            if (page.rows.empty()) {
+                if (!pending && !emptyRetried) {
+                    emptyRetried = true;
+                    gate.requestFollowUp(now, stableWindow);
+                } else if (!pending) {
+                    overlay->setPage({}, {}, std::exchange(pendingUpdate, OcrUpdate::Dialogue));
+                }
+            } else {
+                const auto action = dialogue.compare(page.rows, result.rows, ink.reliable());
+                if (action == Action::Clear) {
+                    clearPage();
+                    gate.onDialogueCleared(now);
+                } else if (action == Action::Confirm) {
+                    gate.requestFollowUp(now, fastRecheckDelay);
+                }
+            }
+            return;
+        }
+
+        emptyRetried = false;
+        ocr::InkPattern pattern(frame, result);
+        const auto match = pattern.locate(latest);
+        if (!match) return;
+        const bool growing = match->strengthening || pattern.hasNewInk(latest, match->offset);
+        dialogue = {};
+
+        bool isMinorEdit = false;
+        if (!page.rows.empty()) {
+            const auto relation = ocr::DialogueTracker::classify(page.rows, result.rows);
+            if (relation == Relation::Same) {
+                resetPending();
+                displayedConfirmed = !growing;
+                ink = std::move(pattern);
+                offset = match->offset;
+                applied = {};
+                source = frame;
+                if (hasLayout() && offset.isNull()) {
+                    page.patch = std::move(result.patch);
+                    overlay->replacePatch(page.patch);
+                }
+                if (growing) gate.requestFollowUp(now, fastRecheckDelay);
+                gate.setSteady(hasLayout(), now);
+                return;
+            }
+            if (relation == Relation::Growth) {
+                clearPage(pendingUpdate);
+                gate.onDialogueCleared(now);
+            }
+            isMinorEdit = relation == Relation::MinorEdit;
+        }
+
+        const auto newText = ocr::textOf(result.rows);
+        if (pending && ocr::textOf(pending->page.rows) == newText) {
+            pending->page = std::move(result);
+            pending->pattern = std::move(pattern);
+            pending->confirmed = true;
+            pending->needsCheck = match->strengthening;
+            pending->repairing = false;
+            if (match->strengthening) pending->since = now;
+            pending->revision = ++pendingRevision;
+        } else {
+            const auto since = lastFrameChangeAt == ticket.frameChanged ? ticket.frameChanged : ticket.submitted;
+            const bool needsVerify = growing || !pattern.reliable() || isMinorEdit;
+            pending = Pending{std::move(result), std::move(pattern), since, false, needsVerify,
+                              false, false, ++pendingRevision};
+        }
+        if (pending->needsCheck) gate.requestFollowUp(now, fastRecheckDelay);
+    }
+    void completePendingRepair(quint64 revision, QImage patch, const QImage& frame, QPoint shift) {
+        if (!pending || !pending->repairing || pending->revision != revision) return;
+        pending->repairing = false;
+        const auto match = pending->pattern.locate(latest);
+        if (!match) {
+            resetPending();
+            return;
+        }
+        // Capture may have observed more ink while the repair was running.
+        if (pending->needsCheck || match->strengthening) return;
+
+        const bool repaired = !patch.isNull();
+        if (repaired) pending->page.patch = std::move(patch);
+        auto candidate = std::move(*pending);
+        resetPending();
+        publishPending(std::move(candidate), match->offset, frame, shift, repaired);
+    }
+    void submit(std::optional<Gate::Ticket> ticket, std::optional<quint64> repairRevision = {},
+                QPoint repairOffset = {}) {
         startWorker();
-        busy=true;
-        const auto mask=ticket ? QImage{} : ink.maskAt(offset);
-        QMetaObject::invokeMethod(worker,[this,ticket,seq=sequence,frame=latest,shift=offset,mask] {
+        busy = true;
+        const auto shift = repairRevision ? repairOffset : offset;
+        QImage mask;
+        if (!ticket) mask = repairRevision ? pending->pattern.maskAt(shift) : ink.maskAt(shift);
+        QMetaObject::invokeMethod(worker, [this, ticket, repairRevision, seq = sequence, frame = latest, shift, mask] {
             ocr::Page result;
-            bool ok=false;
+            bool ok = false;
             try {
-                if (auto* engine=worker->engine()) {
-                    if (ticket) result=engine->recognize(frame);
-                    else result.patch=engine->repaint(frame,mask);
-                    ok=true;
+                if (auto* engine = worker->engine()) {
+                    if (ticket) result = engine->recognize(frame);
+                    else result.patch = engine->repaint(frame, mask);
+                    ok = true;
                 }
             } catch (...) { /* A backend failure disables this capture, never voice. */ }
-            QMetaObject::invokeMethod(&q,[this,ticket,seq,frame,shift,ok,result=std::move(result)]() mutable {
-                busy=false;
-                const bool current=!ticket || gate.complete(*ticket);
-                if (active && current && seq==sequence) {
+            QMetaObject::invokeMethod(&q, [this, ticket, repairRevision, seq, frame, shift, ok,
+                                          result = std::move(result)]() mutable {
+                busy = false;
+                const bool current = !ticket || gate.complete(*ticket);
+                const bool currentRepair = !repairRevision || (pending && pending->revision == *repairRevision);
+                if (active && current && currentRepair && seq == sequence) {
                     if (!ok) {
                         fail("OCR 引擎或模型不可用，请检查程序文件后继续");
                         return;
                     }
                     if (ticket) {
-                        recognizePage(std::move(result),frame);
+                        recognizePage(std::move(result), frame, *ticket);
+                    } else if (repairRevision) {
+                        completePendingRepair(*repairRevision, std::move(result.patch), frame, shift);
                     } else {
-                        source=frame;
-                        applied=shift;
+                        source = frame;
+                        applied = shift;
                         if (!result.patch.isNull()) {
-                            page.patch=std::move(result.patch);
+                            page.patch = std::move(result.patch);
                             overlay->replacePatch(page.patch);
                         }
                     }
                 }
                 schedule();
-            },Qt::QueuedConnection);
-        },Qt::QueuedConnection);
+            }, Qt::QueuedConnection);
+        }, Qt::QueuedConnection);
     }
+
 };
 
 OcrController::OcrController(DesktopViewModel& model) : d(std::make_unique<Impl>(*this,model)) {}

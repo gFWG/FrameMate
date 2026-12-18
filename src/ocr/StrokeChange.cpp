@@ -17,7 +17,7 @@ bool StrokeChange::update(const QImage& image) {
     // Compare local gradients instead of raw intensities to ignore small
     // brightness shifts. Require several significant changes in one tile.
     constexpr int tile = 16;
-    constexpr int gradientThreshold = 42;
+    constexpr int gradientThreshold = 28;
     constexpr int pixelsPerTile = 5;
     const int width = current.width();
     const int height = current.height();

@@ -298,6 +298,215 @@ void resetAndLookup() {
     layout.resetCalibration();
     require(layout.lockedPx() == 0, "explicit reset left a lock");
 }
+
+void horizontalOverflowShrink() {
+    OcrStyle style;
+    style.points = 36;
+    style.fontWeight = 700;
+    style.letterSpacing = 4;
+    style.outlineWidth = 1;
+    style.shadow = true;
+    const QSize roi(1260, 260);
+    const auto normal = page({{120, 32}}, text, roi);
+    OcrLayout layout;
+    require(render(layout, normal, style), "horizontal overflow setup failed");
+    const double locked = layout.lockedPx();
+    require(close(layout.sizePx(), locked), "initial normal line did not render at lock");
+
+    const QString longText(40, QChar(0x65e5));
+    const auto overflowing = page({{120, 32}}, longText, roi);
+    require(render(layout, overflowing, style), "overflowing long line did not shrink to fit");
+    require(layout.sizePx() >= 12.0 && layout.sizePx() < locked - 1.0,
+            "overflowing long line did not shrink below locked size");
+    require(close(layout.lockedPx(), locked), "temporary overflow shrink altered locked size");
+    const auto startHit = layout.hit({40.0 + layout.sizePx() * 0.35, 120.0});
+    require(startHit.first == 0 && startHit.second == 0,
+            "shrunk overflowing line did not hit at start");
+    const auto endHit = layout.hit({1260.0 - layout.sizePx() * 0.35, 120.0});
+    require(endHit.first == 0 && endHit.second == static_cast<int>(longText.size()) - 1,
+            "shrunk overflowing line did not hit at end");
+
+    require(render(layout, normal, style), "normal line after overflow failed");
+    require(close(layout.sizePx(), locked) && close(layout.lockedPx(), locked),
+            "subsequent normal line did not recover locked size");
+}
+
+void initialOverflowCalibration() {
+    OcrStyle style;
+    style.points = 36;
+    style.fontWeight = 700;
+    style.letterSpacing = 4;
+    style.outlineWidth = 1;
+    style.shadow = true;
+    const QSize roi(1260, 260);
+    const double requestedPx = style.points * 96.0 / 72.0;
+
+    OcrLayout layout;
+    const auto overflowing = page({{120, 32}}, QString(40, QChar(0x65e5)), roi);
+    require(render(layout, overflowing, style), "initial calibration on overflowing line failed");
+    const double expectedLock = std::min(layout.estimatePx(), requestedPx);
+    require(layout.estimatePx() > 0 && close(layout.lockedPx(), expectedLock),
+            "initial overflowing calibration did not lock min(estimate, requested)");
+    require(layout.sizePx() >= 12.0 && layout.sizePx() < layout.estimatePx() - 1.0 &&
+            layout.sizePx() < layout.lockedPx() - 1.0,
+            "initial overflowing calibration did not render at max fitting size");
+
+    const auto shortLine = page({{120, 32}}, text, roi);
+    require(render(layout, shortLine, style), "short line after overflowing calibration failed");
+    require(close(layout.sizePx(), expectedLock) && close(layout.lockedPx(), expectedLock),
+            "subsequent short line did not render at locked size");
+
+    OcrStyle cappedStyle = style;
+    cappedStyle.points = 24;
+    const double cappedRequested = cappedStyle.points * 96.0 / 72.0;
+    OcrLayout capped;
+    const auto cappedOverflow = page({{120, 36}}, QString(45, QChar(0x65e5)), roi);
+    require(render(capped, cappedOverflow, cappedStyle),
+            "capped initial overflowing calibration failed");
+    require(capped.estimatePx() > cappedRequested && close(capped.lockedPx(), cappedRequested),
+            "capped overflowing calibration did not clamp lock to requested size");
+    require(capped.sizePx() >= 12.0 && capped.sizePx() < cappedRequested - 1.0,
+            "capped overflowing calibration did not shrink to fit");
+    require(render(capped, page({{120, 36}}, text, roi), cappedStyle) &&
+            close(capped.sizePx(), cappedRequested),
+            "subsequent short line did not render at capped lock");
+}
+
+void refreshOnOverflow() {
+    OcrStyle style;
+    style.points = 36;
+    style.fontWeight = 700;
+    style.letterSpacing = 4;
+    style.outlineWidth = 1;
+    style.shadow = true;
+    const QSize roi(1260, 260);
+    const double requestedPx = style.points * 96.0 / 72.0;
+
+    OcrLayout layout;
+    require(render(layout, page({{120, 18}}, text, roi), style), "refresh overflow setup failed");
+    const double initialLock = layout.lockedPx();
+
+    const auto longRefresh = page({{120, 34}}, QString(40, QChar(0x65e5)), roi);
+    require(render(layout, longRefresh, style, OcrUpdate::Refresh),
+            "manual refresh on overflowing long line failed");
+    const double expectedLock = std::min(layout.estimatePx(), requestedPx);
+    require(expectedLock > initialLock * 1.3, "refresh test did not raise estimate as expected");
+    require(close(layout.lockedPx(), expectedLock),
+            "manual refresh on overflowing line did not update lock to min(estimate, requested)");
+    require(layout.sizePx() >= 12.0 && layout.sizePx() < expectedLock - 1.0 &&
+            layout.sizePx() < requestedPx,
+            "manual refresh on overflowing line did not render at min(requested, estimate, maxFit)");
+
+    require(render(layout, page({{120, 34}}, text, roi), style),
+            "short line after overflowing refresh failed");
+    require(close(layout.sizePx(), expectedLock) && close(layout.lockedPx(), expectedLock),
+            "short line after overflowing refresh did not use refreshed lock");
+}
+
+void verticalTightAndExtremeOverflow() {
+    OcrStyle style;
+    style.points = 72;
+    style.shadow = false;
+    OcrLayout layout;
+    const auto normal = page({{100, 36}});
+    require(render(layout, normal, style), "vertical tight setup failed");
+    const double locked = layout.lockedPx();
+
+    const auto tight = page({{100, 20}, {125, 20}, {150, 20}});
+    require(render(layout, tight, style), "tightly spaced multi-row page did not shrink to fit");
+    require(layout.sizePx() >= 12.0 && layout.sizePx() < locked - 1.0,
+            "tightly spaced multi-row page did not shrink below locked size");
+    require(close(layout.lockedPx(), locked), "vertical shrink altered locked size");
+    require(layout.hit({50, 100}).first == 0 && layout.hit({50, 125}).first == 1 &&
+            layout.hit({50, 150}).first == 2,
+            "shrunk multi-row lines overlapped or missed hit testing");
+
+    require(!render(layout, page({{100, 20}, {104, 20}}), style),
+            "truly overlapping lines were drawn");
+    require(layout.image().isNull() && close(layout.lockedPx(), locked),
+            "truly overlapping lines damaged lock or left image");
+    require(layout.hit({50, 100}).first < 0, "failed overlap retained hit target");
+
+    require(!render(layout, page({{100, 20}}, QString(200, QChar(0x65e5))), style),
+            "extreme 200-char overflow was drawn");
+    require(layout.image().isNull() && close(layout.lockedPx(), locked),
+            "extreme 200-char overflow damaged lock or left image");
+
+    require(render(layout, normal, style) && close(layout.sizePx(), locked),
+            "locked size did not recover after vertical shrink and extreme failures");
+}
+
+void minimumSizeAndLeftClearance() {
+    OcrStyle style;
+    style.points = 36;
+    style.outlineWidth = 8;
+    style.shadow = false;
+    auto input = page({{40, 32}}, text, {400, 80});
+    auto& ink = input.rows.front().ink;
+    ink.moveLeft(2);
+
+    OcrLayout layout;
+    // At 12 px the outline uses exactly two pixels of left clearance.
+    require(render(layout, input, style) && layout.sizePx() == 12.0,
+            "exact minimum size did not fit");
+    const double locked = layout.lockedPx();
+    require(locked > 12.0, "minimum-size page did not keep its larger calibration");
+    ink.moveLeft(1);
+    require(!render(layout, input, style, OcrUpdate::Refresh) && layout.image().isNull() &&
+            layout.lockedPx() == locked && layout.sizePx() == 0.0,
+            "insufficient clearance at minimum size left an image or changed the lock");
+
+    style.outlineWidth = 0;
+    require(render(layout, input, style) && layout.hit({5, 40}).first == 0,
+            "outline-free row one pixel from the left edge did not render");
+}
+
+void highDpiOverflowRepaint() {
+    constexpr double dpr = 1.5;
+    OcrStyle style;
+    style.points = 36;
+    style.outlineWidth = 3;
+    style.shadow = true;
+    style.letterSpacing = 4;
+    const QString longText(40, QChar(0x65e5));
+    const auto input = page({{60, 36}}, longText, {1000, 120});
+
+    OcrLayout layout;
+    require(render(layout, input, style, OcrUpdate::Dialogue, dpr),
+            "high-DPI overflow did not render");
+    const double px = layout.sizePx();
+    const double locked = layout.lockedPx();
+    require(px >= 12.0 && px < locked - 1.0, "high-DPI overflow did not shrink");
+
+    const double requestedPx = style.points * 96.0 / 72.0 * dpr;
+    QFont font(style.families);
+    font.setPixelSize(100);
+    font.setWeight(static_cast<QFont::Weight>(style.fontWeight));
+    font.setHintingPreference(QFont::PreferNoHinting);
+    font.setLetterSpacing(QFont::AbsoluteSpacing, style.letterSpacing * dpr * 100.0 / requestedPx);
+    QPainterPath path;
+    path.addText(0, 0, font, longText);
+    const double right = input.rows.front().ink.x() + path.boundingRect().width() * (px / 100.0) +
+        style.outlineWidth * dpr * px / requestedPx + dpr * px / requestedPx;
+    require(right <= input.patch.width() + 1e-9 && right > input.patch.width() - 0.01,
+            "high-DPI ink and effects did not fit the available width");
+
+    const auto unmarked = layout.image();
+    std::vector<std::pair<int, int>> hits;
+    for (int x = 0; x < input.patch.width(); ++x)
+        hits.push_back(layout.hit({double(x), 60}));
+    require(hits[45] == std::pair{0, 0}, "high-DPI shrunk text did not hit at start");
+
+    std::vector<myasr::core::Annotation> annotations(1);
+    annotations[0].spans.push_back({0, 3, 1});
+    require(layout.render(input, style, dpr, annotations, OcrUpdate::Repaint),
+            "annotation repaint of shrunk text failed");
+    require(layout.image() != unmarked && layout.sizePx() == px && layout.lockedPx() == locked,
+            "annotation repaint did not draw underlines or changed sizing");
+    for (int x = 0; x < input.patch.width(); ++x)
+        require(layout.hit({double(x), 60}) == hits[static_cast<size_t>(x)],
+                "annotation repaint changed hit coordinates");
+}
 }
 
 int main(int argc, char** argv) {
@@ -310,6 +519,12 @@ int main(int argc, char** argv) {
         unchangedUpdates();
         backgroundUpdates();
         resetAndLookup();
+        horizontalOverflowShrink();
+        initialOverflowCalibration();
+        refreshOnOverflow();
+        verticalTightAndExtremeOverflow();
+        minimumSizeAndLeftClearance();
+        highDpiOverflowRepaint();
         std::cout << "OCR font sizing scenarios passed\n";
         return 0;
     } catch (const std::exception& error) {

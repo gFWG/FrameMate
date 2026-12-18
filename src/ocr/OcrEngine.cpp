@@ -25,7 +25,7 @@ public:
         if (!rejection(lines,image.size()).isEmpty()) return {};
         try {
             auto visual=analyze(image,lines);
-            return {makePatch(image,visual.erase),std::move(visual.rows)};
+            return {makePatch(image,visual.erase),std::move(visual.rows),visual.color};
         } catch (const Unusable&) {
             return {};
         }

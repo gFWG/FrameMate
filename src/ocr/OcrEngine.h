@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QColor>
 #include <QImage>
 #include <QString>
 #include <vector>
@@ -14,6 +15,7 @@ struct Row {
 struct Page {
     QImage patch; // physical ROI pixels, alpha zero outside the current strokes
     std::vector<Row> rows;
+    QColor inkColor;
 };
 
 class Engine {

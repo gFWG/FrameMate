@@ -76,7 +76,7 @@ bool OcrLayout::render(const ocr::Page& page, const OcrStyle& style, double dpr,
     measured.reserve(rows.size());
     std::vector<double> samples;
     for (const auto& row : rows) {
-        if (!page.patch.rect().contains(row.ink) || row.ink.x() < 2) return false;
+        if (!page.patch.rect().contains(row.ink) || row.ink.x() < 1) return false;
         QPainterPath path;
         path.addText(0, 0, font, row.text);
         const auto bounds = path.boundingRect();
@@ -104,20 +104,35 @@ bool OcrLayout::render(const ocr::Page& page, const OcrStyle& style, double dpr,
         return bottom <= size.height();
     };
 
-    double px = lockedPx_;
+    const auto fitAtMost = [&](double target) {
+        if (target < minPx || !std::isfinite(target)) return 0.;
+        if (fits(target)) return target;
+        if (!fits(minPx)) return 0.;
+        double lo = minPx;
+        double hi = target;
+        for (int i = 0; i < 18; ++i) {
+            const double mid = (lo + hi) / 2;
+            if (fits(mid)) lo = mid;
+            else hi = mid;
+        }
+        return lo;
+    };
+
+    double base = lockedPx_;
     if (observe) {
         estimatePx_ = median(samples);
         const double candidate = std::min(estimatePx_, requestedPx);
         if (!lockedPx_ || update == OcrUpdate::Refresh) {
-            if (fits(candidate)) px = candidate;
+            if (fitAtMost(candidate) >= minPx) base = candidate;
         } else if (atLeast(candidate, lockedPx_ * 1.30)) {
             const bool consistent = previous > 0 &&
                 atLeast(std::min(previous, candidate) * 1.10, std::max(previous, candidate));
-            if (consistent && fits(candidate)) px = candidate;
+            if (consistent && fits(candidate)) base = candidate;
             else pendingPx_ = candidate;
         }
     }
-    if (!fits(px)) return false;
+    const double px = fitAtMost(std::min(requestedPx, base));
+    if (px < minPx) return false;
 
     const bool bright = style.ink.lightness() > 155;
     const double scale = px / em;
@@ -181,8 +196,8 @@ bool OcrLayout::render(const ocr::Page& page, const OcrStyle& style, double dpr,
         return false;
     }
     targets_=std::move(targets);
-    px_=px;
-    lockedPx_=px;
+    px_ = px;
+    lockedPx_ = base;
     return true;
 }
 

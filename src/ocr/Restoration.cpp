@@ -2,6 +2,7 @@
 #include <opencv2/imgproc.hpp>
 #include <opencv2/photo.hpp>
 #include <algorithm>
+#include <cmath>
 #include <unordered_map>
 
 namespace myasr::ocr {
@@ -62,21 +63,57 @@ Visual analyze(const QImage& image, const std::vector<Line>& lines) {
     Visual out;
     out.color = QColor::fromRgb(peak);
     cv::Scalar ink(out.color.blue(), out.color.green(), out.color.red());
+    const cv::Vec3f inkVec(float(out.color.blue()), float(out.color.green()), float(out.color.red()));
     cv::Mat near;
     cv::inRange(bgr, ink - cv::Scalar::all(43), ink + cv::Scalar::all(43), near);
+    cv::Mat bg;
+    cv::GaussianBlur(bgr, bg, {17, 17}, 0);
     out.erase = cv::Mat::zeros(bgr.size(), CV_8U);
     for (const auto& line : lines) {
         auto r = line.box;
         cv::Rect rect(r.left(), r.top(), r.width(), r.height());
-        cv::Mat mask = near(rect);
-        auto box = cv::boundingRect(mask);
-        if (box.empty()) throw Unusable("line without ink");
-        QRect tight(box.x + r.left(), box.y + r.top(), box.width, box.height);
+        cv::Mat nearSlice = near(rect);
+        const auto nearBox = cv::boundingRect(nearSlice);
+        cv::Mat mask = nearSlice.clone();
+        const int yBegin = nearBox.empty() ? 0 : std::max(0, nearBox.y - 1);
+        const int yEnd = nearBox.empty() ? rect.height : std::min(rect.height, nearBox.y + nearBox.height + 1);
+        for (int y = yBegin; y < yEnd; ++y) {
+            const auto* bgrRow = bgr.ptr<cv::Vec3b>(rect.y + y);
+            const auto* blurRow = blur.ptr<cv::Vec3b>(rect.y + y);
+            const auto* bgRow = bg.ptr<cv::Vec3b>(rect.y + y);
+            auto* maskRow = mask.ptr<uchar>(y);
+            for (int x = 0; x < rect.width; ++x) {
+                if (maskRow[x] != 0) continue;
+                const int sx = rect.x + x;
+                const cv::Vec3f b{static_cast<float>(bgRow[sx][0]), static_cast<float>(bgRow[sx][1]),
+                                  static_cast<float>(bgRow[sx][2])};
+                const cv::Vec3f p{static_cast<float>(bgrRow[sx][0]), static_cast<float>(bgrRow[sx][1]),
+                                  static_cast<float>(bgrRow[sx][2])};
+                const cv::Vec3f m{static_cast<float>(blurRow[sx][0]), static_cast<float>(blurRow[sx][1]),
+                                  static_cast<float>(blurRow[sx][2])};
+                const cv::Vec3f u = inkVec - b;
+                const float u2 = u.dot(u);
+                if (u2 < 50.f * 50.f) continue;
+                const cv::Vec3f d = p - b;
+                const float t = d.dot(u) / u2;
+                if (t < 0.22f || t > 1.25f) continue;
+                const cv::Vec3f e = d - t * u;
+                if (std::max({std::abs(e[0]), std::abs(e[1]), std::abs(e[2])}) > 22.f) continue;
+                const cv::Vec3f hp = p - m;
+                if (hp.dot(u) < 18.f * std::sqrt(u2)) continue;
+                maskRow[x] = 255;
+            }
+        }
+        if (nearBox.empty() && cv::countNonZero(mask) < 24) throw Unusable("line without ink");
+        const auto maskBox = cv::boundingRect(mask);
+        // Prefer full-strength ink bounds for layout and keep faded strokes for spacing and erasure.
+        const auto tightBox = nearBox.empty() ? maskBox : nearBox;
+        const QRect tight(tightBox.x + r.left(), tightBox.y + r.top(), tightBox.width, tightBox.height);
         if (tight.left() == 0 || tight.top() == 0 || tight.right() == image.width() - 1 ||
             tight.bottom() == image.height() - 1)
             throw Unusable("ink touches edge");
-        out.rows.push_back({tight, layoutText(line.value.text, mask(box))});
-        mask.copyTo(out.erase(rect));
+        out.rows.push_back({tight, layoutText(line.value.text, mask(maskBox))});
+        cv::bitwise_or(out.erase(rect), mask, out.erase(rect));
     }
     // Reject a substantial unclaimed band of similar high-contrast strokes.
     // Flat background pixels of the same hue are not evidence of a lost row.
