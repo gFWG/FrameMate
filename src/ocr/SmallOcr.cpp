@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 
 namespace myasr::ocr {
@@ -70,22 +71,49 @@ Recognition decodeCtc(std::span<const float> probabilities, int classes, const Q
     return result;
 }
 
-QString rejection(const std::vector<Line>& lines, QSize region) {
-    if (lines.empty()) return "empty";
+namespace {
+constexpr float boxThreshold = 0.45f;
+
+bool topToBottom(const Line& a, const Line& b) {
+    return a.box.center().y() < b.box.center().y();
+}
+}
+
+FilterResult filterLines(const std::vector<Line>& lines, QSize region) {
+    FilterResult result;
     const QRect bounds(QPoint(), region);
-    QRect previous;
+    std::vector<Line> candidates;
+    const auto skip = [&](const Line& line, const QString& reason) {
+        result.skipped.push_back({line.box, reason, line.detection, line.value.score});
+    };
     for (const auto& line : lines) {
-        if (line.clipped || !line.box.isValid() || !bounds.contains(line.box)) return "clipped";
-        if (previous.isValid() && line.box.center().y() - previous.center().y() <
-                                      std::min(previous.height(), line.box.height()) / 2)
-            return "fragmented rows";
-        previous = line.box;
-        if (line.value.text.trimmed().isEmpty()) return "empty line";
-        if (!std::isfinite(line.detection) || !std::isfinite(line.value.score) || line.detection < 0.45f ||
-            line.value.score < 0.85f)
-            return "low score";
+        if (line.clipped || !line.box.isValid() || !bounds.contains(line.box))
+            skip(line, "clipped");
+        else if (line.value.text.trimmed().isEmpty())
+            skip(line, "empty_line");
+        else if (!std::isfinite(line.detection) || !std::isfinite(line.value.score) ||
+                 line.detection < boxThreshold || line.value.score < 0.85f)
+            skip(line, "low_score");
+        else
+            candidates.push_back(line);
     }
-    return {};
+
+    std::stable_sort(candidates.begin(), candidates.end(), [](const Line& a, const Line& b) {
+        const auto aScore = a.value.score * a.detection;
+        const auto bScore = b.value.score * b.detection;
+        if (aScore != bScore) return aScore > bScore;
+        return a.box.width() > b.box.width();
+    });
+    for (auto& line : candidates) {
+        const bool overlaps = std::any_of(result.kept.begin(), result.kept.end(), [&](const Line& kept) {
+            return 2 * std::abs(line.box.center().y() - kept.box.center().y()) <
+                   std::min(line.box.height(), kept.box.height());
+        });
+        if (overlaps) skip(line, "overlap");
+        else result.kept.push_back(std::move(line));
+    }
+    std::stable_sort(result.kept.begin(), result.kept.end(), topToBottom);
+    return result;
 }
 
 namespace {
@@ -119,59 +147,135 @@ Ort::Value infer(Ort::Session& session, const cv::Mat& bgr, bool detect, int wid
     return std::move(out.front());
 }
 
-std::vector<Line> detectLines(Ort::Session& det, const cv::Mat& image) {
+std::vector<Line> detectLines(Ort::Session& det, const cv::Mat& image, int padPx) {
     const auto align = [](int n) { return std::max(32, ((n + 16) / 32) * 32); };
+    cv::Mat work = image;
+    if (padPx > 0)
+        cv::copyMakeBorder(image, work, padPx, padPx, padPx, padPx, cv::BORDER_REPLICATE);
     cv::Mat scaled;
-    cv::resize(image, scaled, {align(image.cols), align(image.rows)});
+    cv::resize(work, scaled, {align(work.cols), align(work.rows)});
     auto out = infer(det, scaled, true, scaled.cols);
     const auto info = out.GetTensorTypeAndShapeInfo();
     const auto shape = info.GetShape();
     if (info.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT || shape.size() != 4 || shape[0] != 1 ||
         shape[1] != 1 || shape[2] <= 0 || shape[3] <= 0)
         throw std::runtime_error("bad det shape");
-    cv::Mat map(int(shape[2]), int(shape[3]), CV_32F, out.GetTensorMutableData<float>());
+    const cv::Mat map(int(shape[2]), int(shape[3]), CV_32F, out.GetTensorMutableData<float>());
     if (!cv::checkRange(map, true, nullptr, 0, 1.0001)) throw std::runtime_error("bad DB map");
-    const float sx = float(image.cols) / map.cols, sy = float(image.rows) / map.rows;
+    return detail::postProcessDb(map, {image.cols, image.rows}, padPx);
+}
+
+bool sameRow(const QRect& a, const QRect& b) {
+    const int overlap = std::min(a.bottom(), b.bottom()) - std::max(a.top(), b.top()) + 1;
+    return 2 * overlap > std::min(a.height(), b.height()) ||
+           2 * std::abs(a.center().y() - b.center().y()) < std::max(a.height(), b.height());
+}
+}
+
+std::vector<Line> detail::postProcessDb(const cv::Mat& map, QSize region, int padPx) {
+    const double sx = double(region.width() + 2 * padPx) / map.cols;
+    const double sy = double(region.height() + 2 * padPx) / map.rows;
+    const QRect bounds(QPoint(), region);
     std::vector<std::vector<cv::Point>> contours;
     cv::findContours(map > 0.2f, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
-    std::vector<Line> result;
+    std::vector<Line> parts;
     for (const auto& points : contours) {
-        auto r = cv::boundingRect(points);
+        const auto r = cv::boundingRect(points);
         if (r.height < 3 || r.width < 5) continue;
-        const double score = cv::mean(map(r))[0];
-        // Small's horizontal DB boxes are shrunken. Expand a rectangle by
-        // area * unclip_ratio / perimeter. A little extra padding (1.75 vs
-        // the reference 1.4) leaves more context for small kana and shadows.
-        const float pad = 1.75f * r.width * r.height / (2.f * (r.width + r.height));
-        QRect box(QPoint(qRound((r.x - pad) * sx), qRound((r.y - pad) * sy)),
-                  QPoint(qRound((r.br().x + pad) * sx) - 1, qRound((r.br().y + pad) * sy) - 1));
-        box &= QRect(0, 0, image.cols, image.rows);
-        const bool touchesEdge = r.x == 0 || r.y == 0 || r.br().x == map.cols || r.br().y == map.rows;
-        result.push_back({box, float(score), {}, touchesEdge});
+        const std::vector<std::vector<cv::Point>> polygon{points};
+        cv::Mat mask = cv::Mat::zeros(r.size(), CV_8U);
+        cv::fillPoly(mask, polygon, cv::Scalar(255), cv::LINE_8, 0, -r.tl());
+        const float score = float(cv::mean(map(r), mask)[0]);
+        if (score < boxThreshold) continue;
+
+        // Expand the shrunken DB core to leave context for small kana and shadows.
+        const double pad = 1.75 * r.area() / (2. * (r.width + r.height));
+        QRect box(QPoint(qRound((r.x - pad) * sx) - padPx, qRound((r.y - pad) * sy) - padPx),
+                  QPoint(qRound((r.br().x + pad) * sx) - padPx - 1,
+                         qRound((r.br().y + pad) * sy) - padPx - 1));
+        box &= bounds;
+        if (!box.isValid()) continue;
+        const bool touchesEdge = padPx == 0
+            ? r.x == 0 || r.y == 0 || r.br().x == map.cols || r.br().y == map.rows
+            : r.x * sx - padPx <= 0 || r.y * sy - padPx <= 0 ||
+              (r.br().x - 1) * sx - padPx >= region.width() - 1 ||
+              (r.br().y - 1) * sy - padPx >= region.height() - 1;
+        parts.push_back({box, score, {}, touchesEdge});
     }
-    std::sort(result.begin(), result.end(),
-              [](const Line& a, const Line& b) { return a.box.center().y() < b.box.center().y(); });
-    // Dialogue often has an ideographic space after a question or exclamation.
-    // DB may return two islands. Crop across the gap once, preserving spacing.
-    std::vector<Line> rows;
-    for (const auto& part : result) {
-        if (!rows.empty()) {
-            auto& back = rows.back();
-            const auto& a = back.box;
-            const auto& b = part.box;
-            const int height = std::min(a.height(), b.height());
-            const int gap = std::max(a.left(), b.left()) - std::min(a.right(), b.right());
-            if (std::abs(a.center().y() - b.center().y()) < height / 3 && gap < 3 * height) {
-                back.box |= b;
-                back.clipped |= part.clipped;
-                back.detection = std::min(back.detection, part.detection);
-                continue;
+
+    std::stable_sort(parts.begin(), parts.end(), topToBottom);
+    struct RowGroup {
+        std::vector<Line> parts;
+        QRect span;
+        double meanY;
+        double meanHeight;
+    };
+    std::vector<RowGroup> groups;
+    for (const auto& part : parts) {
+        const int center = part.box.center().y();
+        RowGroup* best = nullptr;
+        double bestDistance = std::numeric_limits<double>::infinity();
+        for (auto& group : groups) {
+            const int height = qRound(group.meanHeight);
+            const int bandTop = qRound(group.meanY) - (height - 1) / 2;
+            const QRect band(group.span.x(), bandTop, group.span.width(), height);
+            // Keep the first island as a vertical anchor so a chain of
+            // progressively lower islands cannot move the row into the next one.
+            if (!sameRow(part.box, band) || !sameRow(part.box, group.parts.front().box)) continue;
+            const int gap = std::max(part.box.left() - group.span.right(), group.span.left() - part.box.right()) - 1;
+            const double distance = std::abs(center - group.meanY);
+            if (gap >= 4 * std::max(height, part.box.height()) &&
+                distance >= std::min(height, part.box.height()) / 4.0) continue;
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                best = &group;
             }
         }
-        rows.push_back(part);
+        if (!best) {
+            groups.push_back({{part}, part.box, double(center), double(part.box.height())});
+        } else {
+            best->parts.push_back(part);
+            best->span |= part.box;
+            const auto count = double(best->parts.size());
+            best->meanY += (center - best->meanY) / count;
+            best->meanHeight += (part.box.height() - best->meanHeight) / count;
+        }
     }
+
+    std::vector<Line> rows;
+    for (auto& row : groups) {
+        auto& group = row.parts;
+        std::stable_sort(group.begin(), group.end(), [](const Line& a, const Line& b) {
+            return a.box.left() < b.box.left();
+        });
+        auto current = group.front();
+        double area = double(current.box.width()) * current.box.height();
+        double weighted = current.detection * area;
+        int maxHeight = current.box.height();
+        for (size_t i = 1; i < group.size(); ++i) {
+            const auto& part = group[i];
+            const double partArea = double(part.box.width()) * part.box.height();
+            const int gap = part.box.left() - current.box.right() - 1;
+            if (gap >= 4 * std::max(maxHeight, part.box.height())) {
+                current.detection = float(weighted / area);
+                rows.push_back(current);
+                current = part;
+                area = partArea;
+                weighted = part.detection * partArea;
+                maxHeight = part.box.height();
+            } else {
+                current.box |= part.box;
+                current.clipped |= part.clipped;
+                area += partArea;
+                weighted += part.detection * partArea;
+                maxHeight = std::max(maxHeight, part.box.height());
+            }
+        }
+        current.detection = float(weighted / area);
+        rows.push_back(current);
+    }
+    std::stable_sort(rows.begin(), rows.end(), topToBottom);
     return rows;
-}
 }
 
 struct SmallOcr::Impl {
@@ -206,12 +310,12 @@ SmallOcr::SmallOcr(const QString& root) {
 }
 SmallOcr::~SmallOcr() = default;
 
-std::vector<Line> SmallOcr::read(const QImage& region) {
+std::vector<Line> SmallOcr::read(const QImage& region, int padPx) {
     if (region.isNull() || region.width() > 4096 || region.height() > 2048)
         throw std::runtime_error("invalid ROI");
     auto pixels = region.convertToFormat(QImage::Format_BGR888);
     cv::Mat bgr(pixels.height(), pixels.width(), CV_8UC3, pixels.bits(), pixels.bytesPerLine());
-    auto lines = detectLines(impl_->det, bgr);
+    auto lines = detectLines(impl_->det, bgr, padPx);
     for (auto& line : lines) {
         const auto b = line.box;
         const int width = qCeil(48. * b.width() / b.height());

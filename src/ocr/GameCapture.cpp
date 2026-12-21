@@ -741,6 +741,13 @@ struct GameCapture::Impl {
 
 GameCapture::GameCapture(QObject* parent) : QObject(parent), d(std::make_unique<Impl>(*this)) {}
 GameCapture::~GameCapture() { d->stop(); }
+void GameCapture::recoverCapture() {
+    if (!d->enabled || !d->chosen || d->roi.isEmpty()) return;
+    if (d->capture) d->stop();
+    d->failed = false;
+    d->poll();
+}
+
 QStringList GameCapture::refreshWindows() {
     d->windows = availableWindows();
     if (d->chosen) {

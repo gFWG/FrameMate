@@ -4,7 +4,7 @@
 
 [日语对白 OCR 浮窗](ocr-overlay/README.md) 与语音模式互斥。生产入口在读取设置前关闭语音准入，确认模式后再启动对应会话。切换模式时等待原会话归还资源。OCR 通过 [GameCapture](../src/ocr/GameCapture.cpp) 捕获选定窗口，由 [OcrController](../src/desktop/OcrController.cpp) 等待整框稳定，再在工作线程调用本地模型和当前帧修补。OCR 和语音共用词表、分词器和词卡，OCR 结果不进入语音历史。详见[实现与验证](ocr-overlay/T3-T6.md)。
 
-工作台页面导航独立于当前运行的识别方式。OCR 开始选窗时暂停语音，直接选窗并拖框，取消后保持 OCR 待选状态。恢复语音需要在「语音字幕」页点击「切换到语音」。两种模式分别保存文字样式，查词下划线、词卡字号及词表共享，三页共用一份草稿。显式保存时一次提交所有页面的草稿和密钥操作。主题即时生效。主题、识别模式和浮窗位置的自动写入各自提交对应字段。
+工作台页面导航独立于当前运行的识别方式。OCR 开始选窗时暂停语音，直接选窗并拖框，取消后保持 OCR 待选状态。恢复语音需要在「语音字幕」页点击「切换到语音」。两种模式分别保存文字样式，查词下划线、词卡字号及词表共享，语音字幕、窗口 OCR 与日语查词三页共用一份草稿；独立的「日志」页只展示与管理 OCR 诊断记录，不参与设置草稿提交。显式保存时一次提交所有页面的草稿和密钥操作。主题即时生效。主题、识别模式和浮窗位置的自动写入各自提交对应字段。
 
 [工作台窗口](../src/desktop/WorkbenchWindow.cpp) 在首次打开、恢复 OCR 或需要修复配置时才创建。窗口用 `QQuickView::loadFromModule` 加载静态模块 `MyASR.Workbench`，通过必需属性注入 [WorkbenchViewModel](../src/desktop/WorkbenchViewModel.cpp)。[工作台](../src/desktop/qml/workbench/Workbench.qml) 只实例化当前页，折叠的样式编辑器按需加载。视图模型管理草稿、主题和命令，利用现有的设置、模型与识别控制器保存数据。语音状态单独通知，不向工作台传送逐句文本或历史列表。浮窗继续负责回看和查词。
 
@@ -63,5 +63,7 @@ WASAPI 以共享模式采集默认 `eRender/eMultimedia` 端点。每段音频�
 ## 排障与验证
 
 字幕延迟或跳段时，查看用户数据目录的 `logs/diagnostics.jsonl`。每 5 秒的汇总包含输入帧数、各队列峰值和缺口原因。用 `session`、`generation`、`seq` 关联同一轮的识别与显示事件。日志按 1 MiB 轮换，上一份为 `diagnostics.1.jsonl`。[诊断字段](../src/resources/Diagnostics.cpp)
+
+窗口 OCR 的跳过行原因、置信度区间与耗时记录在 `logs/ocr-events.jsonl`（同样按 1 MiB 轮换至 `ocr-events.1.jsonl`，可在工作台「日志」页实时查看和管理），不保存画面、窗口标题、屏幕坐标或对白原文。[OCR 日志存储](../src/resources/OcrLogStore.cpp)
 
 `tests/core/` 覆盖会话与字幕回放，各模块测试位于 `tests/` 的同名子目录。跨模块问题可用 `tests/integration/` 的组合层夹具注入设备、解码器和传输替身。实机与真实云账户的验收范围、性能数据和待测事项见 [Windows 构建与验证](verification/windows-x64/README.md)。

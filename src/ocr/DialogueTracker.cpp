@@ -201,16 +201,23 @@ InkPattern::InkPattern(const QImage& frame, const Page& page)
     for (const auto& row : page.rows) {
         const auto area = safe.intersected(row.ink);
         std::vector<Edge> edges;
-        for (int y = area.top(); y <= area.bottom(); y += 3) {
-            const auto* line = reinterpret_cast<const QRgb*>(frame.constScanLine(y));
-            const auto* mask = reinterpret_cast<const QRgb*>(patch_.constScanLine(y));
-            for (int x = area.left(); x <= area.right(); x += 3) {
-                if (qAlpha(mask[x]) == 0) continue;
-                const int dx = contrast(line + x, 1), dy = contrast(line + x, stride);
-                const bool useY = std::abs(dy) > std::abs(dx);
-                const int diff = useY ? dy : dx;
-                if (std::abs(diff) >= 64) edges.push_back({x, y, diff, useY});
+        const auto sample = [&](int step) {
+            for (int y = area.top(); y <= area.bottom(); y += step) {
+                const auto* line = reinterpret_cast<const QRgb*>(frame.constScanLine(y));
+                const auto* mask = reinterpret_cast<const QRgb*>(patch_.constScanLine(y));
+                for (int x = area.left(); x <= area.right(); x += step) {
+                    if (qAlpha(mask[x]) == 0) continue;
+                    const int dx = contrast(line + x, 1), dy = contrast(line + x, stride);
+                    const bool useY = std::abs(dy) > std::abs(dx);
+                    const int diff = useY ? dy : dx;
+                    if (std::abs(diff) >= 64) edges.push_back({x, y, diff, useY});
+                }
             }
+        };
+        sample(3);
+        if (edges.size() < 24) {
+            edges.clear();
+            sample(1);
         }
         if (edges.size() < 24) continue;
         auto& samples = lines_.emplace_back();

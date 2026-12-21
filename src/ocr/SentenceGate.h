@@ -30,7 +30,6 @@ public:
     void onDialogueCleared(TimePoint time);
     void requestFollowUp(TimePoint time, std::chrono::milliseconds delay);
     bool refresh(TimePoint time);
-    void confirm();
 
     std::optional<TimePoint> deadline() const;
     std::optional<Ticket> takeReady(TimePoint time);

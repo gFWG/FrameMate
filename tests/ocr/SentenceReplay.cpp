@@ -36,12 +36,7 @@ void stability() {
     check(gate.complete(*first), "current result must be accepted");
     gate.observe(origin + 176ms, false);
     check(!gate.takeReady(origin + 423ms), "unchanged sentence must not be retried");
-
-    gate.confirm();
-    check(!gate.takeReady(origin + 424ms), "compatibility confirmation must wait for the probe limit");
-    const auto retry = gate.takeReady(origin + 425ms);
-    check(retry && gate.complete(*retry), "compatibility confirmation must run on a quiet frame");
-    check(!gate.deadline(), "confirmation must run once");
+    check(!gate.deadline(), "unchanged sentence must leave no pending deadline");
 }
 
 void motion() {

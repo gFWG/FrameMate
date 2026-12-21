@@ -38,6 +38,7 @@ Pane {
     Component { id: voicePage; VoicePage { vm: root.vm } }
     Component { id: ocrPage; OcrPage { vm: root.vm } }
     Component { id: dictionaryPage; DictionaryPage { vm: root.vm } }
+    Component { id: logsPage; LogsPage { vm: root.vm } }
 
     GridLayout {
         anchors.fill: parent
@@ -109,7 +110,8 @@ Pane {
                             width: Math.max(0, viewport.width - 2 * root.margin)
                             active: root.vm.active
                             sourceComponent: root.page === WorkbenchViewModel.Voice ? voicePage
-                                : root.page === WorkbenchViewModel.Ocr ? ocrPage : dictionaryPage
+                                : root.page === WorkbenchViewModel.Ocr ? ocrPage
+                                : root.page === WorkbenchViewModel.Logs ? logsPage : dictionaryPage
                             onLoaded: viewport.contentY = 0
                         }
                     }

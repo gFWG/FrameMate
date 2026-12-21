@@ -1,5 +1,6 @@
 #pragma once
 #include "lexicon/LexiconWorker.h"
+#include "resources/OcrLogStore.h"
 #include <QObject>
 #include <QVariantMap>
 
@@ -38,6 +39,8 @@ public:
     void restore(bool enabled);
     void setStyle(const QVariantMap& values);
     void setAvailable(bool allow);
+    resources::OcrLogStore& logStore();
+    void setLogDirectory(const QString& dir);
     bool idle() const;
     void shutdown();
     void dictionaryChanged();
@@ -51,6 +54,8 @@ signals:
     void returned();
     void pickingFinished(bool selected);
 private:
+    friend class OcrControllerReplay;
+    resources::OcrLogStore logStore_;
     struct Impl;
     std::unique_ptr<Impl> d;
 };

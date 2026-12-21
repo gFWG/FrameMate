@@ -25,6 +25,9 @@
 
 using namespace myasr::ocr;
 
+// The replay executable itself stands in for a pre-V2 module whose self-test passes.
+extern "C" __declspec(dllexport) bool myasrOcrSelfTest() noexcept { return true; }
+
 namespace {
 struct Sample {
     QSize source;
@@ -77,6 +80,12 @@ QImage synthetic() {
 
 void checkPage(const Page& page, const QImage& input, size_t expectedRows) {
     require(page.rows.size() == expectedRows, "unexpected number of recognized rows");
+    const auto& diagnostics = page.diagnostics;
+    require(diagnostics.keptLines == int(page.rows.size()) &&
+                diagnostics.detectedLines == diagnostics.keptLines + diagnostics.skippedLines &&
+                diagnostics.reason == (diagnostics.skippedLines > 0 ? "partial_kept" : "ok") &&
+                !diagnostics.paddedFallback && diagnostics.elapsedMs >= 0,
+            "recognition diagnostics do not match the rendered page");
     require(page.patch.size() == input.size(), "missing full-size repair layer");
     require(page.patch.format() == QImage::Format_ARGB32_Premultiplied, "incorrect patch format");
     require(page.patch.pixel(0, 0) == 0, "pixel outside the text mask is not transparent");
@@ -168,9 +177,10 @@ int main(int argc, char** argv) {
     QGuiApplication app(argc, argv);
     try {
         const auto baseline = memory();
+        require(!verifyEngineModule(GetModuleHandleW(nullptr)), "package probe accepted a pre-V2 OCR module");
         const auto module = loadEngineModule();
         require(module != nullptr, "OCR module could not be loaded");
-        const auto create = reinterpret_cast<CreateEngine>(GetProcAddress(module, "myasrCreateOcr"));
+        const auto create = reinterpret_cast<CreateEngine>(GetProcAddress(module, createEngineSymbol));
         require(create != nullptr, "OCR factory export is missing");
         QElapsedTimer loadTimer;
         loadTimer.start();
@@ -228,8 +238,17 @@ int main(int argc, char** argv) {
                   << " peak_working_set_bytes=" << current.PeakWorkingSetSize << '\n';
         checkLimits(last);
         checkStyleAndLookup(last);
+        {
+            QImage blank(320, 96, QImage::Format_RGB32);
+            blank.fill(Qt::black);
+            const auto empty = engine->recognize(blank, true);
+            require(empty.rows.empty() && empty.patch.isNull() && empty.diagnostics.paddedFallback &&
+                        empty.diagnostics.reason == "empty" && empty.diagnostics.keptLines == 0,
+                    "padded recognition must report diagnostics on an empty ROI");
+        }
         last={};
         engine.reset();
+        require(verifyEngineModule(module), "package probe rejected the current OCR engine");
         FreeLibrary(module);
         return 0;
     } catch (const std::exception& error) {

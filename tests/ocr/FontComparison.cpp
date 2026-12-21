@@ -53,8 +53,9 @@ int main(int argc, char** argv) {
         if (full.isNull() || !full.rect().contains(rois[i])) return 2;
         const auto image = full.copy(rois[i]);
         const auto lines = reader.read(image);
-        if (!ocr::rejection(lines, image.size()).isEmpty()) return 3;
-        const auto visual = ocr::analyze(image, lines);
+        const auto filtered = ocr::filterLines(lines, image.size());
+        const auto visual = ocr::analyzeLines(image, filtered.kept, filtered.skipped);
+        if (visual.rows.empty()) return 3;
         // Use the same foreground for both versions. Samples 5 and 6 use a
         // dark foreground for readability on their light backgrounds.
         style.ink = i == 4 || i == 5 ? QColor("#353535") : visual.color;

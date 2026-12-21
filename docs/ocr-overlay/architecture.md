@@ -1,8 +1,8 @@
 # 接入现有架构
 
-[产品决定](README.md) · [实现顺序](roadmap.md) · 基线 `f7e7aa4`
+[产品决定](README.md) · [图像处理](pipeline.md) · [实现与实测](T3-T6.md)
 
-采用一个桌面模式开关、一个 OCR 浮窗、一条整句处理路径。保留现有音频会话、设置写入者和日语查词服务。生产路径与可重复验证见 [T3–T6](T3-T6.md)。
+采用一个桌面模式开关、一个 OCR 浮窗、一条逐行选择性识别与修补路径。保留现有音频会话、设置写入者和日语查词服务。生产路径与可重复验证见 [T3–T6](T3-T6.md)。
 
 ## 1. 模式互斥放在桌面组合层
 
@@ -33,7 +33,7 @@ AppComposition（GUI，模式和目标）
 | --- | --- |
 | `src/desktop/` | 在组合层接入一个轻量 OCR 状态对象。跟踪目标与标定、控制显隐和暂停、校验回执。`OcrOverlayWindow` 固定在框选区。`OcrLayout` 按物理像素绘制，`OcrSurface.qml` 提供专用菜单和共享词卡 |
 | `src/ocr/` | `WgcCapture` 独占 D3D11 上下文，在捕获线程输出自有 ROI 像素。`StrokeChange` 在 GUI 接收最新帧时做轻量变化判断。推理线程通过独立 DLL 串行完成 Small 检测、各行识别和当前帧背景修补 |
-| `src/resources/` | 只扩展设置编解码、校验和打包资源检查。计时与样例图只由测试工具输出。生产诊断不记录 OCR 图像、标题、路径或原文 |
+| `src/resources/` | 扩展设置编解码、校验、打包资源检查及 [OcrLogStore](../../src/resources/OcrLogStore.cpp) 隐私合规日志存储。生产日志不记录 OCR 图像、窗口标题、屏幕坐标或原文 |
 
 [RuntimeOptions](../../src/desktop/AppRuntime.h) 用于语音与桌面环境替身。OCR 回放单独控制 `SentenceGate` 的时间，端到端测试使用真实 WGC 和模型。`myasr_ocr_engine.dll` 按应用目录的绝对路径延迟加载，隔离 ONNX Runtime 和 OpenCV 的导入依赖。
 
@@ -47,7 +47,7 @@ AppComposition（GUI，模式和目标）
 
 ## 3. 工作台、浮窗与查词
 
-[Workbench.qml](../../src/desktop/qml/workbench/Workbench.qml) 提供语音字幕、窗口 OCR 和日语查词三页。语音历史只在浮窗回看。浏览页面不改变识别会话。在「窗口 OCR」页点击「开始」后，工作台最小化，此时点击目标窗口并直接拖框。Esc 或右键取消时不自动恢复语音。两种模式共享查词设置，分别保存排版、配色和效果。
+[Workbench.qml](../../src/desktop/qml/workbench/Workbench.qml) 提供语音字幕、窗口 OCR、日语查词及独立日志四页。语音历史只在浮窗回看。浏览页面不改变识别会话。在「窗口 OCR」页点击「开始」后，工作台最小化，此时点击目标窗口并直接拖框。Esc 或右键取消时不自动恢复语音。两种模式共享查词设置，分别保存排版、配色和效果；「日志」页独立展示和清理 OCR 诊断记录，不参与设置草稿。
 
 [CaptionSurface.qml](../../src/desktop/qml/CaptionSurface.qml) 有拖动、调宽和回看逻辑。只提取可共用的词卡内容和菜单交互，OCR 不实例化这些手柄或历史区域。沿用 [OverlayWindow](../../src/desktop/OverlayWindow.cpp) 的非激活行为、延迟关闭、移入词卡和滚动。菜单项的建议见[首页](README.md)。弹出自己的菜单不应误判成切出游戏，打开工作台则按失焦处理。
 

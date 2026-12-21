@@ -239,6 +239,108 @@ void overlappingLinesPreserveMask() {
     check(cv::norm(combined.erase, expected, cv::NORM_INF) == 0,
           "overlapping OCR boxes did not preserve the union of both row masks");
 }
+
+void rejectedRowPreservesOriginalInk() {
+    auto image = grayscaleTexture();
+    {
+        QPainter painter(&image);
+        const QColor ink(60, 60, 60);
+        painter.fillRect(30, 20, 5, 8, ink);
+        painter.fillRect(55, 20, 5, 8, ink);
+        painter.fillRect(30, 30, 5, 6, ink);
+        painter.fillRect(55, 30, 5, 6, ink);
+    }
+    const Line kept{QRect(20, 15, 55, 20), 0.95f, {QStringLiteral("川川"), 0.95f}, false};
+    // A clipped detection overlaps the kept crop and extends outside the ROI.
+    const std::vector<LineSkip> skipped{{QRect(-5, 29, 85, 13), "clipped", 0.95f, 0.95f},
+                                        {QRect(-30, 5, 10, 15), "clipped", 0.95f, 0.95f}};
+    const auto unprotected = analyzeLines(image, {kept});
+    check(!unprotected.erase.empty() && unprotected.erase.at<uchar>(32, 31) != 0,
+          "fixture must include rejected ink in the kept crop's core mask");
+    const auto protectedRow = analyzeLines(image, {kept}, skipped);
+    check(protectedRow.rows.size() == 1 && protectedRow.rows.front().ink.bottom() < 29 &&
+              protectedRow.erase.at<uchar>(24, 31) != 0 &&
+              cv::countNonZero(protectedRow.erase(cv::Rect(0, 29, 80, 13))) == 0,
+          "rejected box must block both core erasure and neighboring dilation");
+}
+
+void lateRejectedRowPreservesOriginalInk() {
+    auto image = grayscaleTexture();
+    {
+        QPainter painter(&image);
+        const QColor ink(60, 60, 60);
+        painter.fillRect(30, 20, 5, 8, ink);
+        painter.fillRect(55, 20, 5, 8, ink);
+        painter.fillRect(0, 30, 4, 8, ink);
+        painter.fillRect(30, 30, 5, 8, ink);
+    }
+    const Line kept{QRect(20, 15, 55, 20), 0.95f, {QStringLiteral("川川"), 0.95f}, false};
+    const Line edge{QRect(0, 29, 40, 13), 0.95f, {QStringLiteral("川"), 0.95f}, false};
+    const auto unprotected = analyzeLines(image, {kept});
+    check(unprotected.erase.at<uchar>(32, 31) != 0,
+          "fixture must include edge-row ink in the retained row's core mask");
+    const auto result = analyzeLines(image, {kept, edge});
+    check(result.skipped.size() == 1 && result.skipped.front().reason == "ink_touches_edge",
+          "overlapping row must be rejected during restoration");
+    check(result.rows.size() == 1 && result.rows.front().ink.bottom() < edge.box.top() &&
+              result.erase.at<uchar>(24, 31) != 0 &&
+              cv::countNonZero(result.erase(cv::Rect(0, 29, 40, 13))) == 0,
+          "late rejection must protect ink and update the retained row bounds");
+}
+
+void selectiveLines() {
+    QImage image(300, 175, QImage::Format_RGB32);
+    // Vary the background shade so foreground voting tests the strokes.
+    for (int y = 0; y < image.height(); ++y) {
+        for (int x = 0; x < image.width(); ++x) {
+            const int shade = 30 + (3 * x + 5 * y) % 31;
+            image.setPixel(x, y, qRgb(shade, shade, shade));
+        }
+    }
+    QPainter painter(&image);
+    for (int x = 24; x < 64; x += 8) {
+        painter.fillRect(x, 22, 3, 14, Qt::white);
+        // A whole line of unclaimed ink that used to trip the missing-line fuse.
+        painter.fillRect(x, 135, 3, 14, Qt::white);
+    }
+    painter.fillRect(0, 58, 4, 14, Qt::white);
+    painter.fillRect(12, 58, 4, 14, Qt::white);
+    // Two ellipses followed by the closing bracket, detected on its own.
+    for (int x = 105; x <= 145; x += 8) painter.fillRect(x, 111, 3, 3, Qt::white);
+    painter.fillRect(169, 99, 3, 18, Qt::white);
+    painter.fillRect(161, 114, 11, 3, Qt::white);
+    painter.end();
+
+    const Line valid{{20, 16, 80, 28}, .95f, {"川川", .95f}};
+    const Line edge{{0, 53, 25, 26}, .95f, {"川", .95f}};
+    const Line missing{{30, 78, 70, 20}, .95f, {"空", .95f}};
+    const Line bracket{{158, 96, 20, 25}, .95f, {"」", .95f}};
+    const auto result = analyzeLines(image, {valid, edge, missing, bracket});
+    check(result.reason.isEmpty() && result.rows.size() == 1 && result.rows[0].text == valid.value.text &&
+              result.color == Qt::white, "only the valid line should be rendered");
+    check(result.skipped.size() == 3 && result.skipped[0].reason == "ink_touches_edge" &&
+              result.skipped[1].reason == "line_without_ink" &&
+              result.skipped[2].reason == "partial_punctuation", "restoration skip diagnostics");
+    check(result.erase.at<uchar>(25, 24) != 0 &&
+              cv::countNonZero(result.erase.rowRange(53, image.height())) == 0,
+          "edge ink, unclaimed line and punctuation fragment must remain intact");
+
+    const auto orphan = analyzeLines(image, {bracket});
+    check(orphan.rows.empty() && orphan.reason == "no_valid_lines" &&
+              orphan.skipped.size() == 1 && orphan.skipped[0].reason == "partial_punctuation",
+          "zero surviving rows must preserve their skip reasons");
+    QPainter(&image).fillRect(100, 106, 55, 14, QColor(30, 30, 30));
+    check(analyze(image, {bracket}).rows.size() == 1, "isolated punctuation can be rendered");
+    check(hasLetterOrNumber(QString::fromUcs4(U"𠮷")) && hasLetterOrNumber("１２") &&
+              !hasLetterOrNumber("……」"), "classify Unicode scalars including supplementary ideographs");
+    check(analyzeLines(image, {missing}).reason == "no_foreground", "report global foreground failure");
+    try {
+        analyze(image, {missing});
+    } catch (const Unusable&) {
+        return;
+    }
+    check(false, "analyze must reject a line with no consistent foreground");
+}
 }
 
 int main(int argc, char** argv) {
@@ -247,5 +349,8 @@ int main(int argc, char** argv) {
     colorfulPortraitNotOverErased();
     grayscaleTextureCleanup();
     overlappingLinesPreserveMask();
+    rejectedRowPreservesOriginalInk();
+    lateRejectedRowPreservesOriginalInk();
+    selectiveLines();
     return 0;
 }

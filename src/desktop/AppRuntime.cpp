@@ -12,6 +12,7 @@ AppRuntime::AppRuntime(QString directory,bool writable,std::unique_ptr<net::Tran
       composition_({},std::move(options.clock),std::move(options.desktop),std::move(options.analyze)),
       models_(writable ? std::make_unique<resources::ModelStore>(directory,*transport_,std::move(options.catalog)) : nullptr),
       settings_(composition_,QDir(directory).filePath("settings.json"),writable,std::move(options.validateDictionary)) {
+    if (writable) composition_.ocr().setLogDirectory(QDir(directory).filePath("logs"));
     if(QNetworkInformation::loadDefaultBackend()) {
         auto* network=QNetworkInformation::instance();
         using Reachability=QNetworkInformation::Reachability;

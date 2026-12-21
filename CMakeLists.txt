@@ -64,6 +64,7 @@ find_package(Qt6 6.8.3 EXACT REQUIRED COMPONENTS Quick QuickControls2 Network)
 add_library(myasr_desktop STATIC
     src/resources/SettingsCodec.cpp
     src/resources/SettingsStore.cpp
+    src/resources/OcrLogStore.cpp
     src/resources/ThreadReturn.cpp
     src/desktop/AppComposition.cpp
     src/desktop/DesktopViewModel.cpp

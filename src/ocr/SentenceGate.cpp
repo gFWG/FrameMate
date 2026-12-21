@@ -76,10 +76,6 @@ bool SentenceGate::refresh(TimePoint time) {
     return true;
 }
 
-void SentenceGate::confirm() {
-    if (active_ && !nextDue()) followUp_ = limit_;
-}
-
 std::optional<SentenceGate::TimePoint> SentenceGate::nextDue() const {
     if (!due_) return followUp_;
     if (!followUp_) return due_;

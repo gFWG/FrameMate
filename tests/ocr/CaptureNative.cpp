@@ -242,6 +242,17 @@ int main(int argc, char** argv) {
         qWarning() << "Unexpected captured center" << center << captured.size() << original;
         return 8;
     }
+    const auto beforeRecovery = capture.calibrationRevision();
+    const int framesBeforeRecovery = frames;
+    bool stoppedForRecovery = false;
+    const auto observeRecovery = QObject::connect(&capture, &GameCapture::changed, &app, [&] {
+        if (!capture.running()) stoppedForRecovery = true;
+    });
+    capture.recoverCapture();
+    InvalidateRect(game, nullptr, FALSE);
+    if (!stoppedForRecovery || !waitUntil([&] { return capture.running() && frames > framesBeforeRecovery; }, 6000) ||
+        capture.calibrationRevision() != beforeRecovery || capture.screenRect() != original) return 36;
+    QObject::disconnect(observeRecovery);
     const auto beforeCancelledSelection = capture.calibrationRevision();
     capture.calibrate();
     if (!waitUntil([&] {

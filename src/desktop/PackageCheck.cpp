@@ -150,9 +150,7 @@ int checkPackage(AppRuntime& runtime, bool software) {
     // must continue to work even if it cannot be loaded.
     const auto ocrModule = myasr::ocr::loadEngineModule();
     if (!ocrModule) return 28;
-    using SelfTest = bool (*)() noexcept;
-    const auto selfTest = reinterpret_cast<SelfTest>(GetProcAddress(ocrModule, "myasrOcrSelfTest"));
-    const bool ocrOk = selfTest && selfTest();
+    const bool ocrOk = myasr::ocr::verifyEngineModule(ocrModule);
     FreeLibrary(ocrModule);
     if (!ocrOk) return 28;
     if (!waitUntil(trayRegistered)) return 13;

@@ -4,7 +4,7 @@ qt_policy(SET QTP0001 NEW)
 qt_policy(SET QTP0004 NEW)
 set(workbench_qml
     Workbench.qml WorkbenchMetrics.qml WorkbenchTheme.qml NavigationPane.qml
-    VoicePage.qml OcrPage.qml DictionaryPage.qml StyleEditor.qml ColorField.qml
+    VoicePage.qml OcrPage.qml DictionaryPage.qml LogsPage.qml StyleEditor.qml ColorField.qml
     SettingsGroup.qml SettingsRow.qml SettingsExpander.qml PageHeading.qml SaveBar.qml
     WorkbenchHeading.qml WorkbenchButton.qml WorkbenchCombo.qml WorkbenchNumber.qml WorkbenchSwitch.qml
     WorkbenchFieldFrame.qml WorkbenchTextField.qml WorkbenchSummary.qml)

@@ -8,7 +8,7 @@ GridLayout {
     id: root
     required property WorkbenchViewModel vm
     required property bool compact
-    columns: compact ? 7 : 1
+    columns: compact ? 8 : 1
     rowSpacing: 4
     columnSpacing: 4
 
@@ -96,6 +96,12 @@ GridLayout {
         pageIndex: WorkbenchViewModel.Dictionary
         glyph: "book-open"
         text: "日语查词"
+    }
+    Tab {
+        objectName: "logsPage"
+        pageIndex: WorkbenchViewModel.Logs
+        glyph: "history"
+        text: "日志"
     }
     Item { Layout.fillHeight: !root.compact; Layout.fillWidth: root.compact }
     Basic.Button {

@@ -1,7 +1,10 @@
 #include "ocr/Restoration.h"
 
 #include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QPainter>
+#include <algorithm>
+#include <cmath>
 #include <memory>
 
 namespace myasr::ocr {
@@ -20,15 +23,50 @@ QImage makePatch(const QImage& image, const cv::Mat& mask) {
 class SmallEngine final : public Engine {
     SmallOcr reader{QCoreApplication::applicationDirPath()+"/resources/ocr"};
 public:
-    Page recognize(const QImage& image) override {
-        const auto lines=reader.read(image);
-        if (!rejection(lines,image.size()).isEmpty()) return {};
+    Page recognize(const QImage& image, bool paddedFallback) override {
+        QElapsedTimer timer;
+        timer.start();
+        Page page;
+        auto& diagnostics = page.diagnostics;
+        diagnostics.paddedFallback = paddedFallback;
+        const auto collect = [&](const std::vector<LineSkip>& skipped) {
+            for (const auto& line : skipped)
+                if (!diagnostics.skipReasons.contains(line.reason)) diagnostics.skipReasons.append(line.reason);
+        };
+
         try {
-            auto visual=analyze(image,lines);
-            return {makePatch(image,visual.erase),std::move(visual.rows),visual.color};
-        } catch (const Unusable&) {
-            return {};
+            const auto lines = reader.read(image, paddedFallback ? 16 : 0);
+            diagnostics.detectedLines = int(lines.size());
+            if (lines.empty()) {
+                diagnostics.reason = "empty";
+            } else {
+                const auto score = [](float value) { return std::isfinite(value) ? value : 0.f; };
+                diagnostics.minDetection = score(lines.front().detection);
+                diagnostics.minRecognition = score(lines.front().value.score);
+                for (const auto& line : lines) {
+                    diagnostics.minDetection = std::min(diagnostics.minDetection, score(line.detection));
+                    diagnostics.minRecognition = std::min(diagnostics.minRecognition, score(line.value.score));
+                }
+                const auto filtered = filterLines(lines, image.size());
+                collect(filtered.skipped);
+                auto visual = analyzeLines(image, filtered.kept, filtered.skipped);
+                collect(visual.skipped);
+                if (visual.rows.empty()) {
+                    diagnostics.reason = visual.reason;
+                } else {
+                    page.patch = makePatch(image, visual.erase);
+                    page.rows = std::move(visual.rows);
+                    page.inkColor = visual.color;
+                    diagnostics.reason = diagnostics.detectedLines == int(page.rows.size()) ? "ok" : "partial_kept";
+                }
+            }
+        } catch (...) {
+            diagnostics.reason = "recognition_failed";
         }
+        diagnostics.keptLines = int(page.rows.size());
+        diagnostics.skippedLines = diagnostics.detectedLines - diagnostics.keptLines;
+        diagnostics.elapsedMs = int(timer.elapsed());
+        return page;
     }
     QImage repaint(const QImage& image, const QImage& previous) override {
         if (image.size()!=previous.size() || previous.format()!=QImage::Format_ARGB32_Premultiplied)
@@ -44,14 +82,14 @@ public:
 };
 }
 
-extern "C" __declspec(dllexport) Engine* myasrCreateOcr() noexcept {
+extern "C" __declspec(dllexport) Engine* myasrCreateOcrV2() noexcept {
     try { return new SmallEngine; }
     catch (...) { return nullptr; }
 }
 
 extern "C" __declspec(dllexport) bool myasrOcrSelfTest() noexcept {
     try {
-        std::unique_ptr<Engine> engine(myasrCreateOcr());
+        std::unique_ptr<Engine> engine(myasrCreateOcrV2());
         if (!engine) return false;
         QImage sample(680,178,QImage::Format_RGB32);
         sample.fill(QColor("#222541"));

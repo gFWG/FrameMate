@@ -1,10 +1,15 @@
 #pragma once
 
+#include "resources/OcrLogStore.h"
+
+#include <QAbstractListModel>
 #include <QHash>
 #include <QObject>
 #include <QUrl>
 #include <QVariantMap>
 #include <QtQml/qqmlregistration.h>
+#include <memory>
+#include <optional>
 #include <utility>
 
 namespace myasr::resources {
@@ -16,6 +21,7 @@ namespace myasr::desktop {
 class AppComposition;
 class DesktopViewModel;
 class OcrController;
+class OcrLogModel;
 
 // A single draft outlives all page loaders. No transcript or saved secret is
 // part of the workbench's QML interface.
@@ -24,11 +30,12 @@ class WorkbenchViewModel : public QObject {
     QML_ELEMENT
     QML_UNCREATABLE("Provided by the workbench window")
 public:
-    enum Page { Voice, Ocr, Dictionary };
+    enum Page { Voice, Ocr, Dictionary, Logs };
     Q_ENUM(Page)
 
     WorkbenchViewModel(AppComposition&, resources::SettingsStore&, resources::ModelStore*,
                        OcrController*, QObject* parent = nullptr);
+    ~WorkbenchViewModel() override;
     void setActive(bool);
     void setMinimized(bool);
 
@@ -192,6 +199,30 @@ public:
     QString ocrMessage() const { return ocrMessage_; }
     Q_SIGNAL void ocrMessageChanged();
 
+    Q_PROPERTY(QString logFilter READ logFilter WRITE setLogFilter NOTIFY logFilterChanged)
+    QString logFilter() const { return logFilter_; }
+    void setLogFilter(QString);
+    Q_SIGNAL void logFilterChanged();
+    Q_PROPERTY(QObject* logModel READ logModelObject CONSTANT)
+    QAbstractListModel* logModel() const;
+    QObject* logModelObject() const { return logModel(); }
+    Q_PROPERTY(int filteredLogCount READ filteredLogCount NOTIFY logCountsChanged)
+    int filteredLogCount() const;
+    Q_PROPERTY(int logTotalCount READ logTotalCount NOTIFY logCountsChanged)
+    int logTotalCount() const { return logTotalCount_; }
+    Q_PROPERTY(int logIssueCount READ logIssueCount NOTIFY logCountsChanged)
+    int logIssueCount() const { return logIssueCount_; }
+    Q_PROPERTY(bool hasLogDirectory READ hasLogDirectory NOTIFY logCountsChanged)
+    bool hasLogDirectory() const { return hasLogDirectory_; }
+    Q_SIGNAL void logCountsChanged();
+    Q_PROPERTY(QString logProblem READ logProblem NOTIFY logProblemChanged)
+    QString logProblem() const { return logProblem_; }
+    Q_SIGNAL void logProblemChanged();
+
+    Q_INVOKABLE void copyLogs() const;
+    Q_INVOKABLE void clearLogs();
+    Q_INVOKABLE void openLogDirectory() const;
+
     Q_PROPERTY(QString fontFamily READ fontFamily WRITE setFontFamily NOTIFY fontFamilyChanged)
     QString fontFamily() const { return fontFamily_; }
     void setFontFamily(QString);
@@ -309,6 +340,7 @@ private:
     void refreshVoice();
     void refreshModels();
     void refreshOcr();
+    void refreshLogs();
     void refreshDirty();
     void refreshRuntime();
     void discardDraft();
@@ -316,6 +348,7 @@ private:
     void changeKey(const QString& intent, const QString& text, bool clearEditor);
 
     Page page_{};
+    bool ocrStyle_{};
     bool active_{};
     bool ready_{};
     bool saving_{};
@@ -366,6 +399,14 @@ private:
     QString targetTitle_{};
     QString ocrStatus_{};
     QString ocrMessage_{};
+
+    QString logFilter_{QStringLiteral("all")};
+    QString logProblem_;
+    std::unique_ptr<OcrLogModel> logModel_;
+    std::optional<resources::OcrLogStore::Change> pendingLogChange_{resources::OcrLogStore::Change::Reload};
+    int logTotalCount_{};
+    int logIssueCount_{};
+    bool hasLogDirectory_{};
 
     QString fontFamily_{};
     int fontWeight_{};

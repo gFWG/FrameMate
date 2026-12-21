@@ -7,11 +7,17 @@
 #include "resources/SettingsCodec.h"
 #include "resources/SettingsStore.h"
 
+#include <QClipboard>
 #include <QColor>
+#include <QDateTime>
+#include <QDesktopServices>
+#include <QDir>
 #include <QGuiApplication>
 #include <QStyleHints>
 #include <algorithm>
 #include <cmath>
+#include <deque>
+#include <iterator>
 
 namespace myasr::desktop {
 namespace {
@@ -34,14 +40,90 @@ bool insufficientContrast(const QColor& text, const QColor& background, double a
     if (fg <= min) return (min + 0.05) / (fg + 0.05) < 4.5;
     return true;
 }
+
+bool isLogIssue(const resources::OcrLogEntry& entry) {
+    return entry.level == "warning" || entry.level == "error";
 }
+}
+
+class OcrLogModel final : public QAbstractListModel {
+public:
+    explicit OcrLogModel(QObject* parent) : QAbstractListModel(parent) {}
+
+    int rowCount(const QModelIndex& parent = {}) const override {
+        return parent.isValid() ? 0 : static_cast<int>(entries_.size());
+    }
+
+    QVariant data(const QModelIndex& index, int role) const override {
+        if (!index.isValid() || index.row() >= rowCount()) return {};
+        const auto& entry = entries_[index.row()];
+        switch (role) {
+        case Timestamp: {
+            const auto time = QDateTime::fromMSecsSinceEpoch(entry.timestampMs);
+            return time.toString(time.date() == QDate::currentDate() ? "HH:mm:ss" : "MM-dd HH:mm:ss");
+        }
+        case Level: return entry.level;
+        case Category: return entry.category;
+        case Reason: return entry.reason;
+        case Summary: return entry.summary;
+        case Detail: return entry.detail;
+        case RepeatCount: return entry.repeatCount;
+        default: return {};
+        }
+    }
+
+    QHash<int, QByteArray> roleNames() const override {
+        return {{Timestamp, "timestamp"}, {Level, "level"}, {Category, "category"},
+                {Reason, "reason"}, {Summary, "summary"}, {Detail, "detail"}, {RepeatCount, "repeatCount"}};
+    }
+
+    void update(const std::vector<resources::OcrLogEntry>& entries, const QString& filter,
+                resources::OcrLogStore::Change change) {
+        using Change = resources::OcrLogStore::Change;
+        const auto matches = [&](const resources::OcrLogEntry& entry) {
+            if (filter == "issues") return isLogIssue(entry);
+            return filter != "ocr" || entry.category == "ocr";
+        };
+        if (change == Change::Reload) {
+            beginResetModel();
+            entries_.clear();
+            std::copy_if(entries.rbegin(), entries.rend(), std::back_inserter(entries_), matches);
+            endResetModel();
+        } else if (change == Change::Repeat) {
+            const auto& newest = entries.back();
+            if (matches(newest)) {
+                entries_.front() = newest;
+                emit dataChanged(index(0), index(0), {Timestamp, Detail, RepeatCount});
+            }
+        } else {
+            if (change == Change::EvictAndAppend && oldestMatches_) {
+                const int last = rowCount() - 1;
+                beginRemoveRows({}, last, last);
+                entries_.pop_back();
+                endRemoveRows();
+            }
+            if (matches(entries.back())) {
+                beginInsertRows({}, 0, 0);
+                entries_.push_front(entries.back());
+                endInsertRows();
+            }
+        }
+        oldestMatches_ = !entries.empty() && matches(entries.front());
+    }
+
+private:
+    enum Role { Timestamp = Qt::UserRole + 1, Level, Category, Reason, Summary, Detail, RepeatCount };
+    std::deque<resources::OcrLogEntry> entries_;
+    bool oldestMatches_{};
+};
 
 WorkbenchViewModel::WorkbenchViewModel(AppComposition& app, resources::SettingsStore& store,
                                        resources::ModelStore* models, OcrController* ocr, QObject* parent)
     : QObject(parent), store_(store), models_(models), ocr_(ocr),
-      desktop_(app.desktop()), options_(store.options()) {
+      desktop_(app.desktop()), options_(store.options()), logModel_(std::make_unique<OcrLogModel>(this)) {
     ocrMode_ = ocr_ && ocr_->ocrMode();
     page_ = ocrMode_ ? Ocr : Voice;
+    ocrStyle_ = page_ == Ocr;
     connect(&store_, &resources::SettingsStore::changed, this, [this] {
         if (active_ && !minimized_) refreshStore();
     });
@@ -63,6 +145,12 @@ WorkbenchViewModel::WorkbenchViewModel(AppComposition& app, resources::SettingsS
         });
     }
     if (ocr_) {
+        connect(&ocr_->logStore(), &resources::OcrLogStore::changed, this,
+                [this](resources::OcrLogStore::Change change) {
+            // Catch up from the store if multiple changes accumulated while hidden.
+            pendingLogChange_ = pendingLogChange_ ? resources::OcrLogStore::Change::Reload : change;
+            refreshLogs();
+        });
         connect(ocr_, &OcrController::changed, this, [this] {
             if (active_ && !minimized_) refreshOcr();
         });
@@ -81,6 +169,8 @@ WorkbenchViewModel::WorkbenchViewModel(AppComposition& app, resources::SettingsS
     reset();
     refreshStore(true);
 }
+
+WorkbenchViewModel::~WorkbenchViewModel() = default;
 
 void WorkbenchViewModel::setActive(bool active) {
     if (active_ == active) return;
@@ -111,14 +201,68 @@ void WorkbenchViewModel::refreshRuntime() {
     refreshOcr();
     refreshVoice();
     refreshModels();
+    refreshLogs();
 }
 
 void WorkbenchViewModel::setPage(Page page) {
-    if (page < Voice || page > Dictionary || page_ == page) return;
+    if (page < Voice || page > Logs || page_ == page) return;
     page_ = page;
-    refreshDraft();
-    refreshModels();
+    if (page_ == Logs) {
+        refreshLogs();
+    } else {
+        ocrStyle_ = page_ == Ocr;
+        refreshDraft();
+        refreshModels();
+    }
     emit pageChanged();
+}
+
+void WorkbenchViewModel::setLogFilter(QString filter) {
+    if (filter == logFilter_ || (filter != "all" && filter != "issues" && filter != "ocr")) return;
+    publish(logFilter_, std::move(filter), &WorkbenchViewModel::logFilterChanged);
+    pendingLogChange_ = resources::OcrLogStore::Change::Reload;
+    refreshLogs();
+}
+
+QAbstractListModel* WorkbenchViewModel::logModel() const { return logModel_.get(); }
+int WorkbenchViewModel::filteredLogCount() const { return logModel_->rowCount(); }
+
+void WorkbenchViewModel::refreshLogs() {
+    if (!ocr_ || !active_ || minimized_ || !pendingLogChange_) return;
+    const auto change = *std::exchange(pendingLogChange_, std::nullopt);
+    const auto& store = ocr_->logStore();
+    const auto& entries = store.entries();
+    const int previousFilteredCount = filteredLogCount();
+    logModel_->update(entries, logFilter_, change);
+    if (change == resources::OcrLogStore::Change::Repeat) return;
+    const int total = static_cast<int>(entries.size());
+    const int issues = static_cast<int>(std::count_if(entries.begin(), entries.end(), isLogIssue));
+    const bool hasDirectory = !store.logDirectory().isEmpty();
+    if (logTotalCount_ == total && logIssueCount_ == issues && hasLogDirectory_ == hasDirectory &&
+        previousFilteredCount == filteredLogCount()) return;
+    logTotalCount_ = total;
+    logIssueCount_ = issues;
+    hasLogDirectory_ = hasDirectory;
+    emit logCountsChanged();
+}
+
+void WorkbenchViewModel::copyLogs() const {
+    if (!ocr_) return;
+    const auto text = ocr_->logStore().formatPlainText(logFilter_);
+    if (!text.isEmpty()) QGuiApplication::clipboard()->setText(text);
+}
+
+void WorkbenchViewModel::clearLogs() {
+    if (!ocr_) return;
+    const bool cleared = ocr_->logStore().clear();
+    publish(logProblem_, cleared ? QString{} : QStringLiteral("部分本地日志文件未能删除，请稍后重试"),
+            &WorkbenchViewModel::logProblemChanged);
+}
+
+void WorkbenchViewModel::openLogDirectory() const {
+    if (!hasLogDirectory()) return;
+    const auto dir = ocr_->logStore().logDirectory();
+    if (QDir().mkpath(dir)) QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
 }
 
 void WorkbenchViewModel::refreshStore(bool force) {
@@ -211,7 +355,7 @@ QVariant WorkbenchViewModel::value(const QString& key) const {
 }
 
 QString WorkbenchViewModel::stylePrefix() const {
-    return page_ == Ocr ? QStringLiteral("ocr.") : QStringLiteral("display.");
+    return ocrStyle_ ? QStringLiteral("ocr.") : QStringLiteral("display.");
 }
 
 QString WorkbenchViewModel::segmentationPrefix() const {

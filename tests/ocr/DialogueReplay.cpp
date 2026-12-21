@@ -160,9 +160,26 @@ void recognition() {
     check(tracker.compare(prefix, sameWidthExtra, true) == Action::Replace,
           "prefix growth does not depend on a wider ink rectangle");
 }
+
+void punctuationTracking() {
+    QImage frame(100, 60, QImage::Format_RGB32);
+    frame.fill(Qt::black);
+    QImage patch(frame.size(), QImage::Format_ARGB32_Premultiplied);
+    patch.fill(Qt::transparent);
+    QPainter(&frame).fillRect(23, 20, 3, 14, Qt::white);
+    QPainter(&frame).fillRect(16, 31, 10, 3, Qt::white);
+    const QRect bounds(16, 20, 10, 14);
+    QPainter(&patch).fillRect(bounds, Qt::black);
+    const InkPattern ink(frame, {patch, {{bounds, "」"}}, Qt::white});
+    check(ink.reliable() && ink.locate(frame) == InkPattern::Match{},
+          "short punctuation needs the dense sampling pass to become reliable");
+    frame.fill(Qt::black);
+    check(!ink.locate(frame), "short punctuation disappearance must be detected");
+}
 }
 
 int main() {
     tracking();
     recognition();
+    punctuationTracking();
 }

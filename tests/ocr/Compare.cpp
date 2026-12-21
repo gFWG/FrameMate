@@ -197,9 +197,9 @@ void checkLayout() {
     for (const auto color : {QColor("#343050"), QColor("#194f69")}) {
         const auto frame = synthetic(color);
         const auto visual = analyze(frame, lines);
-        const auto patch = clean(frame, visual.erase);
         if (visual.rows.size() != 2 || visual.rows[0].ink.left() < 23 || visual.rows[0].ink.left() > 40)
             throw std::runtime_error("unexpected line placement");
+        const auto patch = clean(frame, visual.erase);
         int repaired = 0;
         for (int y = 0; y < frame.height(); ++y) {
             for (int x = 0; x < frame.width(); ++x) {
@@ -216,13 +216,12 @@ void checkLayout() {
         }
         if (repaired < 200) throw std::runtime_error("empty repair");
     }
+    const auto frame = synthetic(QColor("#343050"));
+    const auto secondBox = lines.back().box;
     lines.pop_back();
-    try {
-        analyze(synthetic(QColor("#343050")), lines);
-    } catch (const Unusable&) {
-        return;
-    }
-    throw std::runtime_error("visible second line went missing");
+    const auto visual = analyze(frame, lines);
+    if (visual.rows.size() != 1 || cv::countNonZero(visual.erase.rowRange(secondBox.top(), secondBox.bottom() + 1)))
+        throw std::runtime_error("keep the detected line and preserve the unclaimed second line");
 }
 
 int compare(const QString& input, const QString& output) {
@@ -245,11 +244,17 @@ int compare(const QString& input, const QString& output) {
                                     {"rec", l.value.score},
                                     {"det", l.detection},
                                     {"clipped", l.clipped}});
-        auto reject = rejection(lines, roi.size());
+        const auto filtered = filterLines(lines, roi.size());
+        const auto visual = analyzeLines(roi, filtered.kept, filtered.skipped);
+        auto reject = lines.empty() ? QStringLiteral("empty") : visual.reason;
+        QJsonArray skipped;
+        for (const auto* skips : {&filtered.skipped, &visual.skipped})
+            for (const auto& skip : *skips)
+                skipped.append(QJsonObject{{"box", coords(skip.box)}, {"reason", skip.reason},
+                                           {"det", skip.detection}, {"rec", skip.recognition}});
         Pair pair{roi, roi, roi, {}};
         if (reject.isEmpty()) {
             try {
-                const auto visual = analyze(roi, lines);
                 pair = render(roi, visual, tokenizer, *vocab, sizeFactor);
             } catch (const Unusable& ex) {
                 reject = QString::fromUtf8(ex.what());
@@ -260,6 +265,7 @@ int compare(const QString& input, const QString& output) {
             !pair.b.save(prefix + "B.png") || !pair.restored.save(prefix + "clean.png"))
             throw std::runtime_error("save comparison failed");
         return QJsonObject{{"name", name}, {"title", title},   {"lines", rows},
+                           {"kept", qint64(visual.rows.size())}, {"skipped", skipped},
                            {"ocrMs", ms},  {"reject", reject}, {"render", pair.stats}};
     };
     QElapsedTimer timer;
@@ -271,7 +277,10 @@ int compare(const QString& input, const QString& output) {
     if (reference.size() != 2 || !extra.first().toObject()["reject"].toString().isEmpty())
         throw std::runtime_error("synthetic visual reference rejected");
     reference.back().value.score = .2f;
-    extra.append(run(example, "reject", "自制样图    /    模拟第二行低分", reference, elapsed));
+    const auto partial = run(example, "reject", "自制样图    /    模拟第二行低分", reference, elapsed);
+    if (partial["kept"].toInt() != 1 || !partial["reject"].toString().isEmpty())
+        throw std::runtime_error("weak second row must leave the first row visible");
+    extra.append(partial);
 
     for (const auto& sample : samples) {
         const QString name = QString::number(sample.id);

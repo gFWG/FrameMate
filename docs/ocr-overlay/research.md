@@ -1,6 +1,6 @@
 # 实现依据与固定模型
 
-[产品决定](README.md) · [图像处理](pipeline.md) · [验收清单](verification.md)
+[产品决定](README.md) · [图像处理](pipeline.md) · [实现与实测](T3-T6.md)
 
 2026-12-12 用 Context7 检索 PaddleOCR、Microsoft Learn 和 OpenCV，以下引用上游文档及实际文件核验结果。当前仓库的构建基线见 [Windows x64 指南](../verification/windows-x64/README.md)。
 
@@ -34,10 +34,10 @@
 
 本次逐行计数，识别 `inference.yml` 的 `PostProcess.character_dict` 有 18,708 个列表项，含假名和非 BMP 字符。[PaddleX 解码参考](https://github.com/PaddlePaddle/PaddleX/blob/develop/paddlex/inference/models/text_recognition/processors.py)前置 blank、末尾添加空格后共 18,710 类。数量一致仍需以日文、空格、连续相同字符和标点的逐项对照确认顺序。两个仓库里的 `inference.json` 本次读到的根字段为 `base_code` 与 `program`，属于 Paddle 图描述。**从固定 YAML 生成字符表，禁止拿旧版通用字表、MeCab 词典或这个 JSON 代替。** [检测后处理参考](https://github.com/PaddlePaddle/PaddleX/blob/develop/paddlex/inference/models/text_detection/processors.py)与识别参考均随分支变化，执行时将对照工具修订与测试输入一同锁定。
 
-## 3. Codex 接入时核对
+## 3. 集成与打包约束
 
-1. [官方模型说明](https://www.paddleocr.ai/latest/en/version3.x/algorithm/PP-OCRv6/PP-OCRv6.html)覆盖日语。det 采用 BGR、float32 NCHW，按 `(v/255 - mean)/std` 归一化，均值 `[0.485,0.456,0.406]`，标准差 `[0.229,0.224,0.225]`。保留缩放与补边信息。DB 参数按该版本 YAML 起步，`thresh=0.20`、`box_thresh=0.45`、`unclip_ratio=1.4`。模型框阈值和整句可靠性阈值分开校准。
-2. rec 从原始帧裁行，高 48、参考宽 320，等比动态扩宽。按 `(v/255 - 0.5)/0.5` 后右侧补零。CTC 先合并连续重复，再去 blank。保留由 blank 隔开的同字。用保留步最高分的均值计行分数，空串单独处理。检验索引 0、1–18708 和 18709 分别对应 blank、字符表和空格。
-3. ONNX Runtime CPU 顺序执行，按[线程说明](https://onnxruntime.ai/docs/performance/tune-performance/threading.html)先测 1–2 线程。使用随包匹配的 DLL，[限定加载位置](https://learn.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi-loadlibraryexw)并检查 [GetApi](https://onnxruntime.ai/docs/api/c/struct_ort_api_base.html)。延迟加载 OCR 专用依赖，失败只影响 OCR。
-4. 构建准备阶段获取并校验上述四个文件，离线构建可指定已有缓存。由固定 YAML 生成字符表和参数，记录生成物摘要。两份上游权重同名，建议分别部署为 `resources/ocr/det.onnx` 和 `resources/ocr/rec.onnx`，字符表和参数放在同一目录。Debug 测试和 Release 使用同一清单，按相对程序目录的路径读取。
-5. 在 [VerifyStage.cmake](../../tests/package/VerifyStage.cmake) 按精确路径及摘要核验这两份 ONNX，拒绝其他 ONNX。继续禁止发布目录内的 `models/` 和多余程序。运行库、许可和实际保留的 OpenCV 模块计入包增量。应用运行时不下载、不安装、不写模型目录。
+1. [官方模型说明](https://www.paddleocr.ai/latest/en/version3.x/algorithm/PP-OCRv6/PP-OCRv6.html)覆盖日语。det 采用 BGR、float32 NCHW，按 `(v/255 - mean)/std` 归一化，均值 `[0.485,0.456,0.406]`，标准差 `[0.229,0.224,0.225]`。DB 后处理采用 `thresh=0.20`、轮廓掩码均值 `box_thresh=0.45`、`unclip_ratio=1.75`（较参考 1.4 略放宽，保留小假名与阴影上下文）。
+2. rec 从原始帧裁行，高 48、参考宽 320，等比动态扩宽。按 `(v/255 - 0.5)/0.5` 后右侧补零。CTC 先合并连续重复，再去 blank，保留由 blank 隔开的同字，用保留步最高分的均值计行分数。
+3. ONNX Runtime CPU 顺序执行（2 线程，禁用自旋），使用随包匹配的 DLL，[限定加载位置](https://learn.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi-loadlibraryexw)并检查 [GetApi](https://onnxruntime.ai/docs/api/c/struct_ort_api_base.html)。延迟加载 OCR 专用依赖，失败只影响 OCR。
+4. 构建准备阶段获取并校验上述四个文件，离线构建可指定已有缓存，分别部署为 `resources/ocr/det/inference.{onnx,yml}` 与 `resources/ocr/rec/inference.{onnx,yml}`。
+5. 在 [VerifyStage.cmake](../../tests/package/VerifyStage.cmake) 按精确路径及摘要核验这两份 ONNX，拒绝其他 ONNX。继续禁止发布目录内的 `models/` 和多余程序。应用运行时不下载、不安装、不写模型目录。

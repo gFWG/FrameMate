@@ -2,6 +2,9 @@
 
 #include <QGuiApplication>
 #include <QPainter>
+#include <opencv2/imgproc.hpp>
+#include <array>
+#include <cmath>
 #include <iostream>
 #include <limits>
 
@@ -63,27 +66,93 @@ void reference() {
     require(lines.size() == 2 && lines[0].value.text == QStringLiteral("今日はいい天気です") &&
                 lines[1].value.text == QStringLiteral("日本語の勉強"),
             "synthetic Japanese reference");
-    require(rejection(lines, sample.size()).isEmpty(), "clear sentence rejected");
+    require(filterLines(lines, sample.size()).kept.size() == 2, "clear sentence rejected");
     require(lines[0].box.contains(120, 45) && lines[1].box.contains(120, 117),
             "wrong reference line locations");
-    require(!rejection({}, sample.size()).isEmpty(), "empty sentence accepted");
-    const auto known = lines[1];
-    lines[1].value.text.clear();
-    require(!rejection(lines, sample.size()).isEmpty(), "missing recognition accepted");
-    lines[1] = lines[0];
-    require(!rejection(lines, sample.size()).isEmpty(), "overlapping rows accepted");
-    lines[1] = known;
-    lines[1].clipped = true;
-    require(!rejection(lines, sample.size()).isEmpty(), "edge-touching DB core accepted");
-    lines[1] = known;
-    lines[1].detection = std::numeric_limits<float>::infinity();
-    require(!rejection(lines, sample.size()).isEmpty(), "nonfinite score accepted");
-    lines[1] = known;
-    lines[1].value.score = 0.2f;
-    require(!rejection(lines, sample.size()).isEmpty(), "one weak line must reject the whole sentence");
-    lines[1].value.score = 1;
-    lines[1].box.moveLeft(-2);
-    require(!rejection(lines, sample.size()).isEmpty(), "clipped line accepted");
+}
+
+void filtering() {
+    const QSize size(300, 160);
+    const Line first{{20, 20, 80, 24}, 0.9f, {"first", 0.95f}};
+    const Line last{{20, 120, 120, 26}, 0.8f, {"last", 0.95f}};
+    const Line weak{{20, 50, 80, 24}, 0.7f, {"weak", 0.84f}};
+    const Line clipped{{20, 78, 80, 24}, 0.8f, {"clipped", 0.95f}, true};
+    const Line empty{{20, 94, 80, 24}, 0.8f, {"  ", 0.95f}};
+    const Line nonfinite{{40, 44, 80, 24}, std::numeric_limits<float>::infinity(), {"invalid", 1.f}};
+    const Line outside{{-2, 94, 80, 24}, 0.9f, {"outside", 1.f}};
+    const Line overlap{{35, 23, 95, 24}, 0.88f, {"overlap", 0.96f}};
+    const auto result = filterLines({last, clipped, overlap, weak, first, empty, nonfinite, outside}, size);
+    require(result.kept.size() == 2 && result.kept[0].value.text == "first" &&
+                result.kept[1].value.text == "last",
+            "line filtering must preserve valid rows in reading order");
+    require(result.skipped.size() == 6 && result.skipped[0].reason == "clipped" &&
+                result.skipped[1].reason == "low_score" && result.skipped[2].reason == "empty_line" &&
+                result.skipped[3].reason == "low_score" && result.skipped[4].reason == "clipped" &&
+                result.skipped[5].reason == "overlap" && result.skipped[5].box == overlap.box,
+            "per-line rejection reasons");
+    require(filterLines({weak, clipped, empty, nonfinite}, size).kept.empty(), "all-invalid result");
+    Line wider = first;
+    wider.box.setWidth(100);
+    require(filterLines({first, wider}, size).kept.front().box == wider.box, "confidence tie keeps wider line");
+}
+
+void detection() {
+    const QSize size(180, 100);
+    cv::Mat map = cv::Mat::zeros(size.height(), size.width(), CV_32F);
+    const std::array<cv::Rect, 4> regions{{{14, 19, 15, 14}, {44, 15, 19, 14},
+                                           {85, 22, 17, 14}, {120, 19, 12, 13}}};
+    map(cv::Rect(14, 19, 3, 14)).setTo(.55f);
+    map(cv::Rect(14, 30, 15, 3)).setTo(.55f);
+    map(regions[1]).setTo(.92f);
+    map(regions[2]).setTo(.72f);
+    map(regions[3]).setTo(.44f);
+    map(cv::Rect(12, 64, 25, 13)).setTo(.78f);
+    require(cv::mean(map(regions[0]))[0] < .45, "contour fixture must fail a rectangular mean");
+    const auto rows = detail::postProcessDb(map, size, 0);
+    require(rows.size() == 2, "three islands must merge into one row with another row kept separately");
+    QRect joined;
+    double scoreSum = 0;
+    double areaSum = 0;
+    for (size_t i = 0; i < regions.size(); ++i) {
+        cv::Mat single = cv::Mat::zeros(map.size(), map.type());
+        map(regions[i]).copyTo(single(regions[i]));
+        const auto part = detail::postProcessDb(single, size, 0);
+        if (i == 3) {
+            require(part.empty(), "weak DB contour must be rejected before merging");
+            continue;
+        }
+        require(part.size() == 1, "each strong DB island must survive");
+        if (i == 0) require(std::abs(part[0].detection - .55f) < .001f, "score must use contour mask");
+        joined |= part[0].box;
+        const double area = part[0].box.width() * part[0].box.height();
+        scoreSum += part[0].detection * area;
+        areaSum += area;
+    }
+    require(rows[0].box == joined && rows[0].box.center().y() < rows[1].box.center().y() &&
+                std::abs(rows[0].detection - scoreSum / areaSum) < .001,
+            "keep all strong islands with an area-weighted score in reading order");
+
+    const QSize bridgeSize(460, 80);
+    cv::Mat bridge = cv::Mat::zeros(bridgeSize.height(), bridgeSize.width(), CV_32F);
+    bridge(cv::Rect(20, 19, 35, 13)).setTo(.9f);
+    bridge(cv::Rect(320, 29, 35, 13)).setTo(.9f);
+    bridge(cv::Rect(62, 39, 35, 13)).setTo(.9f);
+    const auto separated = detail::postProcessDb(bridge, bridgeSize, 0);
+    require(separated.size() == 3 && separated[0].box.contains(37, 25) &&
+                separated[1].box.contains(337, 35) && separated[2].box.contains(79, 45),
+            "distant middle island at y=35 must not bridge rows at y=25 and y=45");
+
+    map.setTo(0);
+    map(cv::Rect(0, 15, 20, 15)).setTo(.8f);
+    require(detail::postProcessDb(map, size, 0).front().clipped, "unpadded core at the edge is clipped");
+    cv::Mat padded = cv::Mat::zeros(map.rows + 32, map.cols + 32, map.type());
+    padded(cv::Rect(16, 31, 20, 15)).setTo(.8f);
+    padded(cv::Rect(19, 75, 20, 15)).setTo(.8f);
+    const auto recovered = detail::postProcessDb(padded, size, 16);
+    require(recovered.size() == 2 && recovered[0].box.left() == 0 && recovered[0].clipped &&
+                recovered[1].box.left() == 0 && !recovered[1].clipped,
+            "padded coordinates clamp to ROI with clipping based on the original core");
+
 }
 }
 
@@ -93,6 +162,10 @@ int main(int argc, char** argv) {
     try {
         if (args.size() == 2 && args[1] == "reference")
             reference();
+        else if (args.size() == 2 && args[1] == "filtering")
+            filtering();
+        else if (args.size() == 2 && args[1] == "db")
+            detection();
         else if (args.size() == 2 && args[1] == "fit")
             checkLayout();
         else if (args.size() == 4 && args[1] == "compare")

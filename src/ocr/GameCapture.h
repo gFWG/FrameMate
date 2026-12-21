@@ -24,6 +24,7 @@ public:
     void returnToTarget();
     void calibrate();
     void setEnabled(bool enabled);
+    void recoverCapture();
     void clear();
     int selected() const;
     bool calibrated() const;

@@ -55,6 +55,14 @@ ctest --preset win-release -L '^package$'
 ./tests/package/ReadOnlyStage.ps1 -Stage out/stage -CMake (Get-Command cmake).Source
 ```
 
+## 2026-12-21 按行 OCR 稳定性改进与工作台日志页发布
+
+改进窗口 OCR 为按行选择性识别与局部修补（标准轮廓掩码 DB 后处理、`box_thresh=0.45` 前置去噪、非链式同行合并、孤立残缺纯标点静默保留原画及跳过行掩码保护），修复 `OcrController` 待确认死锁、同文异位几何复用、引擎失败暂停与捕获恢复，并新增基于增量 `QAbstractListModel` + 虚拟化 `ListView` 的工作台独立「日志」页（不保存画面、窗口标题、屏幕坐标或对白原文）。同步精简了过时的开发期设计草稿与冗余 `SentenceGate::confirm()` 接口。
+
+Windows x64 Debug 与 Release 构建通过，`myasr_workbench_qmllint` 静态检查通过。Debug 运行 `ctest --preset win-debug -L "^(ocr|desktop|settings|core)$"` 44/44 通过；Release 运行 `ctest --preset win-release -L "^(package|ocr|desktop|settings|core)$"` 47/47 通过（含 `package.contents`、`package.d3d11`、`package.software` 三项发布包检查及新增的 `ocr.controller.recovery`、`ocr.log_store.persistence`、`ocr.model.filtering`、`ocr.model.db_postprocess`）。另以 Release `myasr_ocr_engine.dll` 复测四张 Aokana 问题截图（含 `003329` 25 组偏移与 `154650`/`154703` 共 324 组选区网格）零空页、零孤立引号残留且 `inkReliable` 全部通过，仓库既有 8 张实机截图 8/8 行数精确匹配。未在真实游戏窗口上重跑交互式 WGC 捕获测试。
+
+Release 安装于空目录 `out/stage`。`out/FrameMate-win-x64.zip` 与安装目录 1,115 个文件的路径、大小和 SHA-256 逐项一致。解压后共 142,984,338 字节，ZIP 为 82,645,187 字节，SHA-256 为 `BD354CDABC274D99074E8D1515D9D2E85B61672E35C50791E2972302D5416155`。确认新包全部校验通过后，清理了 `out/build/win-x64` 中的 Debug 产物及临时测试目录（释放约 3.17 GiB）。当次清理时旧版 `out/stage-ocr-stable` 仍被运行中的程序占用，清理探测期间移除的两个插件已从 `out/FrameMate-win-x64-ocr-stable.zip` 完整恢复（共 1,115 个文件），因此暂保留旧目录及对应 ZIP，待退出旧程序后可安全删除。
+
 ## 2026-12-16 动态背景 OCR 合并发布
 
 主分支合并提交 `b8ea18b` 保留了 `c0e0e38` 的深浅配色、描边和词卡改动，并合入 `d800dfa` 的动态背景处理。合并前的视频对照见[动态背景回放](../../ocr-overlay/motion.md)。本次在 main 重新配置 win-x64、构建 win-release 并安装到空目录 `out/stage-motion`。

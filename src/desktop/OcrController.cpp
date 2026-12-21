@@ -9,6 +9,7 @@
 #include "resources/ThreadReturn.h"
 #include <QTimer>
 #include <algorithm>
+#include <cmath>
 #include <mutex>
 #include <optional>
 #include <utility>
@@ -28,6 +29,8 @@ constexpr auto fastRecheckDelay = 120ms;
 // since Qt image/character storage can outlive the worker that produced it.
 class Inference final : public QObject {
 public:
+    explicit Inference(std::unique_ptr<ocr::Engine> backend) : backend_(std::move(backend)) {}
+
     ocr::Engine* engine() {
         if (!backend_) {
             static std::mutex lock;
@@ -36,7 +39,7 @@ public:
             if (!create) {
                 const auto module=ocr::loadEngineModule();
                 if (!module) return nullptr;
-                create=reinterpret_cast<ocr::CreateEngine>(GetProcAddress(module,"myasrCreateOcr"));
+                create=reinterpret_cast<ocr::CreateEngine>(GetProcAddress(module, ocr::createEngineSymbol));
                 if (!create) {
                     FreeLibrary(module);
                     return nullptr;
@@ -98,12 +101,15 @@ struct OcrController::Impl {
         bool needsCheck{};
         bool repairing{};
         bool repairedOnce{};
+        bool paddedFallback{};
         quint64 revision{};
     };
     std::optional<Pending> pending;
     quint64 pendingRevision{};
     bool displayedConfirmed{};
     bool emptyRetried{};
+    bool refreshFallbackPending{};
+    int staleRetries{};
     Clock::time_point lastFrameChangeAt{};
     std::vector<core::Annotation> words;
     quint64 sequence{},dictionaryRevision{},calibrationRevision{};
@@ -184,6 +190,25 @@ struct OcrController::Impl {
     }
     bool hasLayout() const { return overlay && overlay->hasLayout(); }
 
+    void logEvent(const QString& level, const QString& category, const QString& reason,
+                  QSize size, const ocr::PageDiagnostics* diagnostics = nullptr) {
+        QString detail;
+        if (size.isValid()) {
+            detail = QStringLiteral("roi=%1x%2").arg(size.width()).arg(size.height());
+            if (diagnostics) {
+                detail += QStringLiteral(" detected=%1 kept=%2 skipped=%3 reasons=%4 detMin=%5 recMin=%6 elapsedMs=%7")
+                              .arg(diagnostics->detectedLines).arg(diagnostics->keptLines)
+                              .arg(diagnostics->skippedLines)
+                              .arg(diagnostics->skipReasons.isEmpty() ? QStringLiteral("-")
+                                                                    : diagnostics->skipReasons.join(u','))
+                              .arg(diagnostics->minDetection, 0, 'f', 3)
+                              .arg(diagnostics->minRecognition, 0, 'f', 3)
+                              .arg(diagnostics->elapsedMs);
+            }
+        }
+        q.logStore().record({0, level, category, reason, {}, detail});
+    }
+
     void resetPending() {
         pending.reset();
         ++pendingRevision;
@@ -197,6 +222,8 @@ struct OcrController::Impl {
         resetPending();
         displayedConfirmed = false;
         emptyRetried = false;
+        refreshFallbackPending = false;
+        staleRetries = 0;
         offset = applied = {};
         words.clear();
         source = {};
@@ -231,12 +258,7 @@ struct OcrController::Impl {
                 overlay->setContentVisible(show);
             });
             connect(overlay.get(),&OcrOverlayWindow::pauseRequested,&q,&OcrController::togglePause);
-            connect(overlay.get(),&OcrOverlayWindow::refreshRequested,&q,[this] {
-                if (!active || latest.isNull() || !gate.refresh(Clock::now())) return;
-                clearPage(OcrUpdate::Refresh);
-                gate.setSteady(false, Clock::now());
-                schedule();
-            });
+            connect(overlay.get(), &OcrOverlayWindow::refreshRequested, &q, [this] { refresh(); });
             connect(overlay.get(),&OcrOverlayWindow::calibrateRequested,&q,&OcrController::calibrate);
             overlay->setStyle(style);
         }
@@ -247,6 +269,20 @@ struct OcrController::Impl {
             overlay->setContentVisible(show);
         }
         if (!overlay->present(rect)) fail("无法创建 OCR 浮窗，请检查显示环境");
+    }
+    void refresh() {
+        if (latest.isNull() || !capture.running()) {
+            logEvent("info", "refresh", "capture_recover", capture.screenRect().size());
+            capture.recoverCapture();
+            return;
+        }
+        const auto now = Clock::now();
+        if (!active || !gate.refresh(now)) return;
+        logEvent("info", "refresh", "refresh_requested", latest.size());
+        clearPage(OcrUpdate::Refresh);
+        refreshFallbackPending = true;
+        gate.setSteady(false, now);
+        schedule();
     }
     void enable() {
         const bool enabled=mode && allowed && !paused && !closing && !releasing;
@@ -303,7 +339,8 @@ struct OcrController::Impl {
         }
         if (busy) return;
         if (const auto ticket = gate.takeReady(now)) {
-            submit(ticket);
+            const bool usePadded = pending && pending->paddedFallback;
+            submit(ticket, {}, {}, usePadded);
             return;
         }
         auto wakeup = gate.deadline();
@@ -323,11 +360,11 @@ struct OcrController::Impl {
             submit({});
         }
     }
-    void startWorker() {
+    void startWorker(std::unique_ptr<ocr::Engine> backend = {}) {
         if (thread) return;
         thread=new QThread(&q);
         auto fence=std::make_shared<resources::ThreadReturn>(*thread);
-        worker=new Inference;
+        worker=new Inference(std::move(backend));
         worker->moveToThread(thread);
         connect(thread,&QThread::finished,worker,&QObject::deleteLater);
         connect(thread,&QThread::finished,&q,[this,fence]{
@@ -369,20 +406,45 @@ struct OcrController::Impl {
         words.clear();
         page = std::move(candidate.page);
         overlay->setPage(page, words, std::exchange(pendingUpdate, OcrUpdate::Dialogue));
+        refreshFallbackPending = false;
         gate.setSteady(hasLayout(), Clock::now());
-        if (hasLayout()) emit q.analysisRequested();
+        if (!hasLayout()) {
+            logEvent("warning", "layout", "layout_failed", region, &page.diagnostics);
+            page = {};
+            ink = {};
+            source = {};
+            applied = offset = {};
+            words.clear();
+            overlay->setPage({}, {}, OcrUpdate::Repaint);
+            return;
+        }
+        emit q.analysisRequested();
     }
     void recognizePage(ocr::Page result, const QImage& frame, const Gate::Ticket& ticket) {
         using Action = ocr::DialogueTracker::Action;
         using Relation = ocr::DialogueTracker::Relation;
         const auto now = Clock::now();
+        const bool refreshing = pendingUpdate == OcrUpdate::Refresh;
+        const auto& diagnostics = result.diagnostics;
+        if (refreshing || diagnostics.reason != "ok") {
+            const bool failed = diagnostics.reason == "recognition_failed" || diagnostics.reason == "engine_unavailable";
+            logEvent(failed ? "error" : diagnostics.reason == "ok" ? "info" : "warning",
+                     refreshing ? "refresh" : "ocr", diagnostics.reason, frame.size(), &diagnostics);
+        }
         if (result.rows.empty()) {
             if (page.rows.empty()) {
-                if (!pending && !emptyRetried) {
+                resetPending();
+                if (refreshing) {
+                    if (std::exchange(refreshFallbackPending, false)) {
+                        logEvent("info", "refresh", "refresh_fallback", latest.size());
+                        gate.requestFollowUp(now, 0ms);
+                        if (const auto next = gate.takeReady(now)) submit(next, {}, {}, true);
+                    } else {
+                        overlay->setPage({}, {}, std::exchange(pendingUpdate, OcrUpdate::Dialogue));
+                    }
+                } else if (!emptyRetried) {
                     emptyRetried = true;
                     gate.requestFollowUp(now, stableWindow);
-                } else if (!pending) {
-                    overlay->setPage({}, {}, std::exchange(pendingUpdate, OcrUpdate::Dialogue));
                 }
             } else {
                 const auto action = dialogue.compare(page.rows, result.rows, ink.reliable());
@@ -399,14 +461,29 @@ struct OcrController::Impl {
         emptyRetried = false;
         ocr::InkPattern pattern(frame, result);
         const auto match = pattern.locate(latest);
-        if (!match) return;
+        if (!match) {
+            if (!gate.deadline() && staleRetries < 2) {
+                ++staleRetries;
+                gate.requestFollowUp(now, fastRecheckDelay);
+            }
+            return;
+        }
+        staleRetries = 0;
         const bool growing = match->strengthening || pattern.hasNewInk(latest, match->offset);
         dialogue = {};
 
         bool isMinorEdit = false;
         if (!page.rows.empty()) {
             const auto relation = ocr::DialogueTracker::classify(page.rows, result.rows);
-            if (relation == Relation::Same) {
+            if (relation == Relation::Same &&
+                std::equal(page.rows.begin(), page.rows.end(), result.rows.begin(), result.rows.end(),
+                           [&](const ocr::Row& displayed, const ocr::Row& incoming) {
+                    constexpr int tolerance = 8;
+                    const auto aligned = incoming.ink.translated(-match->offset);
+                    return std::abs(displayed.ink.x() - aligned.x()) <= tolerance &&
+                           std::abs(displayed.ink.center().y() - aligned.center().y()) <= tolerance &&
+                           std::abs(displayed.ink.height() - aligned.height()) <= tolerance;
+                })) {
                 resetPending();
                 displayedConfirmed = !growing;
                 ink = std::move(pattern);
@@ -429,19 +506,21 @@ struct OcrController::Impl {
         }
 
         const auto newText = ocr::textOf(result.rows);
+        const bool paddedFallback = diagnostics.paddedFallback;
         if (pending && ocr::textOf(pending->page.rows) == newText) {
             pending->page = std::move(result);
             pending->pattern = std::move(pattern);
             pending->confirmed = true;
             pending->needsCheck = match->strengthening;
             pending->repairing = false;
+            pending->paddedFallback = paddedFallback;
             if (match->strengthening) pending->since = now;
             pending->revision = ++pendingRevision;
         } else {
             const auto since = lastFrameChangeAt == ticket.frameChanged ? ticket.frameChanged : ticket.submitted;
             const bool needsVerify = growing || !pattern.reliable() || isMinorEdit;
             pending = Pending{std::move(result), std::move(pattern), since, false, needsVerify,
-                              false, false, ++pendingRevision};
+                              false, false, paddedFallback, ++pendingRevision};
         }
         if (pending->needsCheck) gate.requestFollowUp(now, fastRecheckDelay);
     }
@@ -463,22 +542,29 @@ struct OcrController::Impl {
         publishPending(std::move(candidate), match->offset, frame, shift, repaired);
     }
     void submit(std::optional<Gate::Ticket> ticket, std::optional<quint64> repairRevision = {},
-                QPoint repairOffset = {}) {
+                QPoint repairOffset = {}, bool paddedFallback = false) {
         startWorker();
         busy = true;
         const auto shift = repairRevision ? repairOffset : offset;
         QImage mask;
         if (!ticket) mask = repairRevision ? pending->pattern.maskAt(shift) : ink.maskAt(shift);
-        QMetaObject::invokeMethod(worker, [this, ticket, repairRevision, seq = sequence, frame = latest, shift, mask] {
+        QMetaObject::invokeMethod(worker, [this, ticket, repairRevision, seq = sequence, frame = latest, shift, mask,
+                                           paddedFallback] {
             ocr::Page result;
             bool ok = false;
             try {
                 if (auto* engine = worker->engine()) {
-                    if (ticket) result = engine->recognize(frame);
+                    if (ticket) result = engine->recognize(frame, paddedFallback);
                     else result.patch = engine->repaint(frame, mask);
-                    ok = true;
+                    ok = result.diagnostics.reason != "recognition_failed" &&
+                         result.diagnostics.reason != "engine_unavailable";
+                } else {
+                    result.diagnostics.reason = "engine_unavailable";
                 }
-            } catch (...) { /* A backend failure disables this capture, never voice. */ }
+            } catch (...) {
+                result.diagnostics.reason = "recognition_failed";
+            }
+            result.diagnostics.paddedFallback = paddedFallback;
             QMetaObject::invokeMethod(&q, [this, ticket, repairRevision, seq, frame, shift, ok,
                                           result = std::move(result)]() mutable {
                 busy = false;
@@ -486,20 +572,31 @@ struct OcrController::Impl {
                 const bool currentRepair = !repairRevision || (pending && pending->revision == *repairRevision);
                 if (active && current && currentRepair && seq == sequence) {
                     if (!ok) {
-                        fail("OCR 引擎或模型不可用，请检查程序文件后继续");
+                        if (ticket) {
+                            logEvent("error", pendingUpdate == OcrUpdate::Refresh ? "refresh" : "ocr",
+                                     result.diagnostics.reason, frame.size(), &result.diagnostics);
+                        } else {
+                            logEvent("error", "layout", "repair_failed", frame.size());
+                        }
+                        fail(QStringLiteral("OCR 引擎或模型不可用，请检查程序文件后继续"));
                         return;
                     }
                     if (ticket) {
                         recognizePage(std::move(result), frame, *ticket);
                     } else if (repairRevision) {
                         completePendingRepair(*repairRevision, std::move(result.patch), frame, shift);
-                    } else {
+                    } else if (!result.patch.isNull()) {
                         source = frame;
                         applied = shift;
-                        if (!result.patch.isNull()) {
-                            page.patch = std::move(result.patch);
-                            overlay->replacePatch(page.patch);
-                        }
+                        page.patch = std::move(result.patch);
+                        overlay->replacePatch(page.patch);
+                    } else {
+                        logEvent("error", "layout", "repair_failed", frame.size());
+                        clearPage();
+                        const auto now = Clock::now();
+                        gate.onDialogueCleared(now);
+                        gate.observe(now, true);
+                        emit q.dialoguePending();
                     }
                 }
                 schedule();
@@ -524,6 +621,8 @@ bool OcrController::calibrated() const { return d->capture.calibrated(); }
 bool OcrController::paused() const { return d->paused; }
 bool OcrController::picking() const { return d->pendingPicker || d->capture.picking(); }
 QString OcrController::targetTitle() const { return d->capture.targetTitle(); }
+resources::OcrLogStore& OcrController::logStore() { return logStore_; }
+void OcrController::setLogDirectory(const QString& dir) { logStore_.setDirectory(dir); }
 QString OcrController::status() const {
     if (!d->error.isEmpty()) return d->error;
     if (d->paused) return "识别已暂停，继续后切回游戏";
@@ -600,6 +699,7 @@ void OcrController::returnToTarget() {
     d->paused=false;
     d->error.clear();
     d->enable();
+    if (calibrated() && !d->paused) d->capture.recoverCapture();
     d->capture.returnToTarget();
     emit changed();
 }
